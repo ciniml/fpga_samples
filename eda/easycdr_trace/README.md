@@ -160,6 +160,37 @@ make run TARGET=tangnano9k_pmod
 の送信波形を記録し、25K RXネットリスト (GW5A simライブラリ) に再生する
 2段方式で、-1000ppmオフセット込みのロックとボタンイベントの記録を確認。
 
+## Tang Primer 20K 送信側 (TARGET=tangprimer20k)
+
+Nano9K 送信側と同じ構成 (デモ信号 → `easycdr_trace_tx` → OSER10 → LVPECL33E、
+Manchester 逆方向制御チャネル付き) を GW2A-18C (Primer 20K Dock) に移したもの。
+riscv-veryl (同じボードで Linux が動く RISC-V コア) の CPU トレース出力の
+物理層をこの構成で先に確かめる (riscv-veryl 側は同じクロック・ピンを流用する)。
+
+- ラインレート: 27MHz × 37/2 × 2 = **999Mbps** (`RATE=742M5` で 27 × 55/4 × 2 = 742.5Mbps)。
+  rPLL (VCO 999 / 742.5MHz) + CLKDIV /5
+- ExtEasyCDR モジュールは Dock の **pmod1** (`eda/targets/tangprimer20k/pmod_ports.csv` の番号。
+  FPGA ピン P11/R11/M15/J16 + T11/T12/M14/J14 で確認する)
+  - TX: pmod1 ピン 2/8 = レーン L1 = **IOR17 真性ペア** (R11 = A パッド = ピン 2 = L1_P)。
+    A パッドが正側なので Nano9K と違い**極性反転なし** (`TX_INVERT=0`)
+  - 逆方向制御 RX: pmod1 ピン 1/7 = レーン L0 = IOR24 (T11 = A パッド = ピン 7 = L0_N) → `CTRL_INVERT=1`
+  - Dock の pmod0 / pmod1 はピン 1/7・2/8・3/9・4/10 がすべて真性ペア (bank 3 / bank 2、3.3V)。
+    pmod2 / pmod3 は一部だけ
+- リセットボタン無し (コンフィグ直後のパワーオンリセット + PLL ロック、ホストの `P` / 制御チャネルで
+  ソフトリセット)。Dock のボタン T10 (SSPI ピン、`use_sspi_as_gpio`) がデモのトレース入力
+  (マップ `maps/primer20k_demo.map` = `count:8:dec, btn:1, spare:7`)
+- LED: L16 = PLL ロック、L14 = ハートビート
+- 実績 (Gowin 1.9.12、2026-11-14): Logic 992/20736 (5%)、Fmax clk_in 197MHz / txclk_par 205MHz
+  (制約 27 / 99.9MHz)。**実機未確認**
+
+```sh
+DISPLAY= QT_QPA_PLATFORM=offscreen make synthesis TARGET=tangprimer20k GW_SH=~/gowin/1.9.12/IDE/bin/gw_sh
+make run TARGET=tangprimer20k
+```
+
+接続: Primer 20K Dock の pmod1 の ExtEasyCDR ⇔ USB-C ケーブル ⇔ 25K の pmod2 の ExtEasyCDR
+(25K は既存の tangprimer25k ビットストリームのまま)。確認手順は下の「診断と自己試験」の 2〜3。
+
 ## ロードマップ
 
 - ~~Phase 1: 8b10bリンク層~~ 済 (実機確認済み)
@@ -169,7 +200,7 @@ make run TARGET=tangnano9k_pmod
 - ~~トレースIP化 + チャネル幅パラメータ化 + トリガ/プリトリガ~~ 済 (sim検証済み)
 - UART帯域強化 → USB FSソフトデバイス (計画中)
 - Phase 3: トレースフロントエンド (トリガ・圧縮、debug_probe_core資産流用)
-- TX移植: GW1N (Tang Nano 9K) / GW2A (Tang Primer 20K) 用PLLラッパ追加。
+- TX移植: GW1N (Tang Nano 9K) 済 / GW2A (Tang Primer 20K) 合成済み・実機未確認。
   CDRが±5000ppmを許容するため27MHz水晶の999Mbps (-1000ppm) でも
   RX側1Gbps設定のまま受信可能
 
