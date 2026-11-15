@@ -234,7 +234,18 @@ module top(
             btn_sync <= {btn_sync[0], trace_btn_n};
         end
     end
+`ifdef TRACE_STRESS
+    // Link stress test (make STRESS=1 TRACE_WIDTH=64): a new value every sclk
+    // cycle (Weyl sequence, all bits toggling), so the link runs saturated
+    // with records and overflow markers like a CPU retire trace.
+    reg [63:0] stress;
+    always @(posedge clk_in or negedge rst_btn_n)
+        if (!rst_btn_n) stress <= 64'd0;
+        else if (btn_sync[1]) stress <= stress + 64'h9E37_79B9_7F4A_7C15;   // hold T10: pause
+    wire [TRACE_WIDTH-1:0] trace_sig = stress[TRACE_WIDTH-1:0];
+`else
     wire [TRACE_WIDTH-1:0] trace_sig = {{(TRACE_WIDTH-9){1'b0}}, ~btn_sync[1], demo_cnt};
+`endif
 
     //------------------------------------------------------------------
     // Frontend + link core + serializer

@@ -9,6 +9,10 @@ ifeq ($(CTRL_PULSE),1)
 BUILD_SUFFIX := $(BUILD_SUFFIX)_pulse
 export CTRL_PULSE
 endif
+ifeq ($(STRESS),1)
+BUILD_SUFFIX := $(BUILD_SUFFIX)_stress
+export STRESS
+endif
 ifneq ($(TRACE_WIDTH),)
 BUILD_SUFFIX := $(BUILD_SUFFIX)_w$(TRACE_WIDTH)
 export TRACE_WIDTH

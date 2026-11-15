@@ -191,6 +191,17 @@ make run TARGET=tangprimer20k
 接続: Primer 20K Dock の pmod1 の ExtEasyCDR ⇔ USB-C ケーブル ⇔ 25K の pmod2 の ExtEasyCDR
 (25K は既存の tangprimer25k ビットストリームのまま)。確認手順は下の「診断と自己試験」の 2〜3。
 
+**実機確認 (2026-11-16)**: `ctrl_test.py` ALL OK (逆方向制御チャネル含む)。8b10b 誤り率 (`link_ber.py` / 毎秒集計):
+
+| 送信内容 | 999 Mbps | 742.5 Mbps |
+|---|---|---|
+| デモ (リンク使用率 ~1%、ほぼコンマ/アイドル) | 4e-9 (30 s で 12) | 0 (2.2e9 シンボル) |
+| `STRESS=1 TRACE_WIDTH=64` (毎 sclk 新値 = リンク飽和) | **~1e-5** (1000〜3800/s) | 0 (20 s、~1.5e9 シンボル) |
+
+飽和時のランダムなデータパターンで 999 Mbps は余裕がない (25K 自己ループの 1G 誤り 0 は軽負荷での値)。
+同じ送信コアを CPU + DDR3 の大きなデザイン (riscv-veryl の CPU トレース) に入れると 999 Mbps では
+6e-3 超まで悪化したため、高負荷用途は 742.5 Mbps を使う。`STRESS=1` は T10 押下中に値を止める。
+
 ## ロードマップ
 
 - ~~Phase 1: 8b10bリンク層~~ 済 (実機確認済み)
@@ -200,7 +211,7 @@ make run TARGET=tangprimer20k
 - ~~トレースIP化 + チャネル幅パラメータ化 + トリガ/プリトリガ~~ 済 (sim検証済み)
 - UART帯域強化 → USB FSソフトデバイス (計画中)
 - Phase 3: トレースフロントエンド (トリガ・圧縮、debug_probe_core資産流用)
-- TX移植: GW1N (Tang Nano 9K) 済 / GW2A (Tang Primer 20K) 合成済み・実機未確認。
+- TX移植: GW1N (Tang Nano 9K) 済 / GW2A (Tang Primer 20K) 済 (実機確認済み 2026-11-16、高負荷は 742.5M)。
   CDRが±5000ppmを許容するため27MHz水晶の999Mbps (-1000ppm) でも
   RX側1Gbps設定のまま受信可能
 
