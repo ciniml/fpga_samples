@@ -11,6 +11,8 @@ omit_project_prefix = true
 include_files = [
     "test/tx_link_core_body.sv",
     "test/rvt_decoder_body.sv",
+    "test/rvt_hist_body.sv",
+    "test/rvt_stats_body.sv",
     "test/rvt/boot_in.mem",
     "test/rvt/boot_exp.mem",
     "test/rvt/lxerr_in.mem",
@@ -35,6 +37,8 @@ include_files = [
 compile_args = [
     "tx_link_core_body.sv",
     "rvt_decoder_body.sv",
+    "rvt_hist_body.sv",
+    "rvt_stats_body.sv",
     "encoder_8b10b.sv",
     "decoder_8b10b.sv",
     "-Wno-WIDTHEXPAND",

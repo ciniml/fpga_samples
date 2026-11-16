@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_hist.veryl
+ * @brief 2^AW x 32-bit event histogram with snapshot readout from another
+ *        clock domain (CPU trace statistics, rvt_stats).
+ *
+ * Counting (clk): one increment per clock (inc_valid / inc_idx) through a
+ * read-modify-write pipeline over block RAM; an increment of the same bin in
+ * the next clock is forwarded, so back-to-back hits count correctly.
+ * Two banks: increments go to the active one. snap_req swaps the banks and
+ * then sweeps the now inactive bank (2^AW + a few clocks): every bin is
+ * copied to a shadow RAM and cleared. snap_busy is high until the sweep is
+ * done; after that the shadow RAM holds the counts accumulated between the
+ * previous snapshot and this one and can be read from hclk (h_addr ->
+ * h_data one hclk later) until the next snap_req. Nothing is lost across a
+ * swap (the counts are deltas per snapshot interval).
+ * Saturating counters (no wrap at 2^32 - 1).
+ */
+pub module rvt_hist #(
+    param AW: u32 = 10,
+) (
+    clk      : input  'p clock_posedge       ,
+    rst      : input  'p reset_async_high    ,
+    inc_valid: input  'p logic               ,
+    inc_idx  : input  'p logic           <AW>,
+    snap_req : input  'p logic               , // pulse
+    snap_busy: output 'p logic               ,
+
+    hclk  : input  'h clock_posedge    ,
+    h_addr: input  'h logic        <AW>,
+    h_data: output 'h logic        <32>,
+) {
+    const N: u32 = 2 ** AW;
+
+    var act: 'p logic; // active bank
+    // increment pipeline: read issued last clock (p_*), write this clock
+    var p_val: 'p logic    ;
+    var p_idx: 'p logic<AW>;
+    var p_bnk: 'p logic    ;
+    // the write applied at the last edge (forwarding: the read issued at
+    // that edge returned the value before it)
+    var f_val: 'p logic    ;
+    var f_idx: 'p logic<AW>;
+    var f_bnk: 'p logic    ;
+    var f_dat: 'p logic<32>;
+    // sweep of the inactive bank
+    var sw_st : 'p logic<2> ; // 0 idle, 1 wait (pipeline drains), 2 sweeping
+    var sw_ra : 'p logic<AW>; // read address
+    var sw_rv : 'p logic    ; // read issued last clock
+    var sw_wa : 'p logic<AW>; // address of that read
+    var sw_cnt: 'p logic<AW>;
+    var sw_end: 'p logic    ;
+
+    var dout0: 'p logic<32>;
+    var dout1: 'p logic<32>;
+
+    let pdat : 'p logic<32> = if p_bnk ? dout1 : dout0;
+    let base : 'p logic<32> = if f_val && f_idx == p_idx && f_bnk == p_bnk ? f_dat : pdat;
+    let incv : 'p logic<32> = if base == 32'hFFFF_FFFF ? base : base + 32'd1;
+    let swdat: 'p logic<32> = if act ? dout0 : dout1; // inactive bank output
+
+    assign snap_busy = sw_st != 2'd0;
+
+    // bank RAM ports
+    var we0: 'p logic    ;
+    var wa0: 'p logic<AW>;
+    var wd0: 'p logic<32>;
+    var ra0: 'p logic<AW>;
+    var we1: 'p logic    ;
+    var wa1: 'p logic<AW>;
+    var wd1: 'p logic<32>;
+    var ra1: 'p logic<AW>;
+    always_comb {
+        we0 = 1'b0;
+        wa0 = p_idx;
+        wd0 = incv;
+        ra0 = inc_idx;
+        we1 = 1'b0;
+        wa1 = p_idx;
+        wd1 = incv;
+        ra1 = inc_idx;
+        // increments (the pending write may still target the old bank right
+        // after a swap: it carries its own bank bit)
+        if p_val {
+            if p_bnk {
+                we1 = 1'b1;
+            } else {
+                we0 = 1'b1;
+            }
+        }
+        // sweep: read / clear the inactive bank
+        if sw_st == 2'd2 {
+            if act {
+                ra0 = sw_ra;
+                if sw_rv {
+                    we0 = 1'b1;
+                    wa0 = sw_wa;
+                    wd0 = 32'd0;
+                }
+            } else {
+                ra1 = sw_ra;
+                if sw_rv {
+                    we1 = 1'b1;
+                    wa1 = sw_wa;
+                    wd1 = 32'd0;
+                }
+            }
+        }
+    }
+
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var mem0: 'p logic<32> [N];
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var mem1: 'p logic<32> [N];
+    always_ff (clk) {
+        if we0 {
+            mem0[wa0] = wd0;
+        }
+        dout0 = mem0[ra0];
+    }
+    always_ff (clk) {
+        if we1 {
+            mem1[wa1] = wd1;
+        }
+        dout1 = mem1[ra1];
+    }
+
+    // shadow RAM (written by the sweep, read from hclk)
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var shadow: 'p logic<32> [N];
+    always_ff (clk) {
+        if sw_st == 2'd2 && sw_rv {
+            shadow[sw_wa] = swdat;
+        }
+    }
+    unsafe (cdc) {
+        always_ff (hclk) {
+            h_data = shadow[h_addr];
+        }
+    }
+
+    always_ff (clk, rst) {
+        if_reset {
+            act    = 1'b0;
+            p_val  = 1'b0;
+            p_idx  = '0;
+            p_bnk  = 1'b0;
+            f_val  = 1'b0;
+            f_idx  = '0;
+            f_bnk  = 1'b0;
+            f_dat  = 32'd0;
+            sw_st  = 2'd0;
+            sw_ra  = '0;
+            sw_rv  = 1'b0;
+            sw_wa  = '0;
+            sw_cnt = '0;
+            sw_end = 1'b0;
+        } else {
+            // the write of this clock becomes the forwarding source
+            f_val = p_val;
+            f_idx = p_idx;
+            f_bnk = p_bnk;
+            f_dat = incv;
+            // new read
+            p_val = inc_valid;
+            p_idx = inc_idx;
+            p_bnk = if snap_req && sw_st == 2'd0 ? ~act : act;
+            case sw_st {
+                2'd0: if snap_req {
+                    act   = ~act;
+                    sw_st = 2'd1;
+                }
+                2'd1: {
+                    // the last increment of the old bank is written now
+                    sw_st  = 2'd2;
+                    sw_ra  = '0;
+                    sw_rv  = 1'b0;
+                    sw_cnt = '0;
+                    sw_end = 1'b0;
+                }
+                default: {
+                    sw_rv = !sw_end;
+                    sw_wa = sw_ra;
+                    if !sw_end {
+                        sw_ra = sw_ra + 1;
+                        if sw_ra == '1 {
+                            sw_end = 1'b1;
+                        }
+                    } else {
+                        sw_st = 2'd0;
+                        sw_rv = 1'b0;
+                    }
+                }
+            }
+        }
+    }
+}
