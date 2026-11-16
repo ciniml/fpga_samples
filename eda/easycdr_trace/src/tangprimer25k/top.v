@@ -498,6 +498,61 @@ module top(
     ELVDS_OBUF u_st_obuf(.I(st_serial), .O(o_selftest_p), .OB(o_selftest_n));
 `endif
 
+    // Host reply stream: trace_capture, or rvt_host while it sends (RVT=1).
+    wire       cap_tx_valid, cap_tx_ready;
+    wire [7:0] cap_tx_data;
+`ifdef RVT_STATS
+    //------------------------------------------------------------------
+    // RVT=1: riscv-veryl RVT CPU trace (doc/cpu_trace.md) decoder and
+    // statistics; host commands 'V' (snapshot dump) / 'H' (hotspot window),
+    // host/rvt_stats.py. The capture buffer / raw mode keep working.
+    //------------------------------------------------------------------
+    wire        rv_rec_valid, rv_rec_trap, rv_rec_c32, rv_rec_wv, rv_rec_tv, rv_rec_lost;
+    wire [31:0] rv_rec_pc, rv_rec_word, rv_rec_tval, rv_time_icount, rv_time_cycle;
+    wire [1:0]  rv_rec_priv;
+    wire [2:0]  rv_rec_cls;
+    wire [5:0]  rv_rec_cause;
+    wire        rv_time_valid, rv_time_wmode, rv_sync, rv_err, rv_synced;
+    rvt_decoder u_rvt_dec(
+        .clk(pclk_rx), .rst(rx_reset),
+        .in_valid(rx_word_en), .in_word(rx_data[8:0]), .in_err(rx_decerr),
+        .o_rec_valid(rv_rec_valid), .o_rec_trap(rv_rec_trap), .o_rec_pc(rv_rec_pc), .o_rec_priv(rv_rec_priv),
+        .o_rec_c32(rv_rec_c32), .o_rec_cls(rv_rec_cls), .o_rec_wv(rv_rec_wv), .o_rec_word(rv_rec_word),
+        .o_rec_cause(rv_rec_cause), .o_rec_tv(rv_rec_tv), .o_rec_tval(rv_rec_tval), .o_rec_lost(rv_rec_lost),
+        .o_flush(),
+        .o_time_valid(rv_time_valid), .o_time_icount(rv_time_icount), .o_time_cycle(rv_time_cycle),
+        .o_time_wmode(rv_time_wmode), .o_sync(rv_sync), .o_err(rv_err), .o_synced(rv_synced));
+    wire        rv_snap, rv_done, rv_tx_valid, rv_tx_busy;
+    wire [7:0]  rv_tx_data;
+    wire [31:0] rv_hot_base, rv_hdata;
+    wire [4:0]  rv_hot_shift;
+    wire [3:0]  rv_hot_mask;
+    wire [10:0] rv_haddr;
+    rvt_stats u_rvt_stats(
+        .clk(pclk_rx), .rst(rx_reset),
+        .i_rec_valid(rv_rec_valid), .i_rec_trap(rv_rec_trap), .i_rec_pc(rv_rec_pc), .i_rec_priv(rv_rec_priv),
+        .i_rec_c32(rv_rec_c32), .i_rec_cls(rv_rec_cls), .i_rec_wv(rv_rec_wv), .i_rec_word(rv_rec_word),
+        .i_rec_cause(rv_rec_cause), .i_rec_tv(rv_rec_tv), .i_rec_tval(rv_rec_tval), .i_rec_lost(rv_rec_lost),
+        .i_time_valid(rv_time_valid), .i_time_icount(rv_time_icount), .i_time_cycle(rv_time_cycle),
+        .i_time_wmode(rv_time_wmode), .i_sync(rv_sync), .i_err(rv_err), .i_synced(rv_synced),
+        .hclk(clk_sys), .hrst(rst_sys), .h_snap(rv_snap), .h_done(rv_done),
+        .h_hot_base(rv_hot_base), .h_hot_shift(rv_hot_shift), .h_hot_mask(rv_hot_mask),
+        .h_addr(rv_haddr), .h_data(rv_hdata));
+    rvt_host u_rvt_host(
+        .clk(clk_sys), .rst(rst_sys),
+        .h_rx_valid(h_rx_valid), .h_rx_data(h_rx_data),
+        .o_tx_valid(rv_tx_valid), .o_tx_data(rv_tx_data), .i_tx_ready(h_tx_ready), .o_tx_busy(rv_tx_busy),
+        .o_snap(rv_snap), .i_done(rv_done), .o_hot_base(rv_hot_base), .o_hot_shift(rv_hot_shift),
+        .o_hot_mask(rv_hot_mask), .o_addr(rv_haddr), .i_data(rv_hdata));
+    assign h_tx_valid   = rv_tx_busy ? rv_tx_valid : cap_tx_valid;
+    assign h_tx_data    = rv_tx_busy ? rv_tx_data  : cap_tx_data;
+    assign cap_tx_ready = h_tx_ready & ~rv_tx_busy;
+`else
+    assign h_tx_valid   = cap_tx_valid;
+    assign h_tx_data    = cap_tx_data;
+    assign cap_tx_ready = h_tx_ready;
+`endif
+
     trace_capture #(
         .ADDR_BITS    (14),                 // 16Ki entries ({K,byte})
         .DATA_BITS    (12),
@@ -519,9 +574,9 @@ module top(
         .rst_sys    (rst_sys),
         .h_rx_valid (h_rx_valid),
         .h_rx_data  (h_rx_data),
-        .h_tx_valid (h_tx_valid),
-        .h_tx_data  (h_tx_data),
-        .h_tx_ready (h_tx_ready),
+        .h_tx_valid (cap_tx_valid),
+        .h_tx_data  (cap_tx_data),
+        .h_tx_ready (cap_tx_ready),
         .o_fwd_valid (fwd_valid),
         .o_fwd_data  (fwd_data),
         .o_pulse_req (pulse_req),

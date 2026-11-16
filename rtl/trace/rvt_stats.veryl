@@ -31,7 +31,7 @@
  *        4  traps                             12  clk cycle counter at that TIME
  *        5  SYNC packets                      13  hot_base
  *        6  decode errors                     14  {16'b0, hot_mask[3:0], 4'b0, 3'b0, hot_shift[4:0]}
- *        7  records flagged lost              15  {synced, wmode, 6'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
+ *        7  records flagged lost              15  {synced, wmode, 14'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
  *    16..79   mix,  80..143 trap,  144..1167 hot
  *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, timestamp}, oldest first,
  *             meta = {16'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
@@ -287,7 +287,7 @@ pub module rvt_stats (
                 sc[12] = t_at;
                 sc[13] = hot_base;
                 sc[14] = {16'd0, hot_mask, 4'd0, 3'd0, hot_shift};
-                sc[15] = {i_synced, wmode, 6'd0, 3'd0, tcnt, 1'b0, rcnt};
+                sc[15] = {i_synced, wmode, 14'd0, 3'd0, tcnt, 1'b0, rcnt};
                 c_ivl  = 32'd1;
                 c_inst = if is_inst ? 32'd1 : 32'd0;
                 c_trap = if i_rec_valid && i_rec_trap ? 32'd1 : 32'd0;

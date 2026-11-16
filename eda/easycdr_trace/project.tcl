@@ -51,6 +51,7 @@ if {${TARGET} in {tangnano9k_pmod tangprimer20k}} {
 # USB=1: host transport over the Pmod USB board (rtl/usb), see top.v
 set USB [expr {[info exists ::env(USB)] && $::env(USB) == "1"}]
 if {$USB} { append defs "`define USB_HOST\n" }
+if {[info exists ::env(RVT)] && $::env(RVT) == "1"} { append defs "`define RVT_STATS\n" }
 if {[info exists ::env(USB_DBG)] && $::env(USB_DBG) == "1"} { append defs "`define USB_DBG\n" }
 set RATE [expr {[info exists ::env(RATE)] ? $::env(RATE) : "1G"}]
 if {${RATE} == "742M5"} { append defs "`define RATE_742M5\n" }
@@ -100,6 +101,11 @@ if {${TARGET} == "tangprimer25k"} {
     add_file -type verilog [file normalize ${RTL_DIR}/trace/trace_rx_decoder.sv]
     add_file -type verilog [file normalize ${RTL_DIR}/trace/trace_link_diag.sv]
     add_file -type verilog [file normalize ${RTL_DIR}/trace/trace_sym_inject.sv]
+    if {[info exists ::env(RVT)] && $::env(RVT) == "1"} {
+        foreach f {rvt_decoder rvt_hist rvt_stats rvt_host} {
+            add_file -type verilog [file normalize ${RTL_DIR}/trace/${f}.sv]
+        }
+    }
     # self-test transmitter's signal-map text ROM
     set PROJ_DIR [file normalize ${SRC_DIR}/../..]
     exec python3 [file normalize ${PROJ_DIR}/host/tracemap.py] [file normalize ${PROJ_DIR}/maps/primer25k_selftest.map] --rom trace_map_rom_selftest.v --module trace_map_rom_selftest

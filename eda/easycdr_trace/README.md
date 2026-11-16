@@ -202,6 +202,29 @@ make run TARGET=tangprimer20k
 同じ送信コアを CPU + DDR3 の大きなデザイン (riscv-veryl の CPU トレース) に入れると 999 Mbps では
 6e-3 超まで悪化したため、高負荷用途は 742.5 Mbps を使う。`STRESS=1` は T10 押下中に値を止める。
 
+## RVT=1: riscv-veryl CPU トレースの復号と統計 (25K)
+
+riscv-veryl (`cpu_trace` ブランチ、doc/cpu_trace.md) の Primer 20K が送る RVT v1 CPU トレース
+(1 命令 ≈ 1 B のフロー形式) を 25K 上で復号し、統計を取る。
+
+```sh
+make RATE=742M5 RVT=1          # build/tangprimer25k_rvt_742m5
+host/rvt_stats.py -p /dev/ttyUSB5 --loop 2 --map <linux>/System.map
+host/rvt_stats.py -p /dev/ttyUSB5 --hot 0x95b00000 4 0b0001 --recent 16   # ユーザ空間 16 B ビン
+```
+
+- `rtl/trace/rvt_decoder` (受信クロックで 1 語 / クロック): PC 復元、命令語、トラップ cause/tval、
+  TIME パケット。誤りは次の SYNC で再同期。
+- `rtl/trace/rvt_stats` + `rvt_hist`: 命令ミックス ({特権, 16/32 bit, 分類})、トラップ cause、
+  PC ホットスポット 1024 ビン (base / shift / 特権マスク)、直近 64 レコード、直近 16 トラップ、
+  区間カウンタ。ヒストグラムは 2 バンク交替なので取りこぼしなく区間毎の値になる。
+- `rtl/trace/rvt_host`: ホストコマンド 'V' (スナップショット + 1488 語 = 5.9 KB、115200 bps で約 0.5 s)、
+  'H' (ホットスポット窓)。trace_capture と同じ UART に並置 (キャプチャ / raw モードもそのまま使える)。
+- 資源 (742.5 Mbps): Logic 21 %、BSRAM 46/56。
+- 実機 (2026-11-17): Linux 動作中に IPC 0.17 (4.7 MIPS)、復号率 100 % (TIME の命令数と一致)、
+  特権別ミックス、タイマ割込 / SBI ecall / ページフォルトのトラップログ、System.map で関数名付き
+  ホットスポットを確認。
+
 ## ロードマップ
 
 - ~~Phase 1: 8b10bリンク層~~ 済 (実機確認済み)
