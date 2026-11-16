@@ -24,7 +24,7 @@ import time
 import serial
 
 NW = 1488
-PCLK_HZ = {"742M5": 74.25e6, "1G": 100e6}
+PCLK_HZ = {"742M5": 50e6 * 89 / 48, "1G": 125e6}   # EasyCDR receive word clock (share_clk4_o)
 CPU_HZ = 27e6
 CLASSES = ["alu", "load", "store", "branch", "jump", "muldiv", "amo", "system"]
 PRIV = ["U", "S", "H", "M"]
