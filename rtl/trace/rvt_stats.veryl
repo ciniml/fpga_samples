@@ -176,8 +176,9 @@ pub module rvt_stats (
     let r_wdata: 'p logic<128> = {cyc, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
     let t_wdata: 'p logic<128> = {meta, cyc, i_rec_tval, i_rec_pc};
 
-    // ring RAMs ({bank, index}), LUT RAM: read by the host from the bank not
-    // written now (stable after h_done)
+    // ring RAMs ({bank, index}), block RAM (dual clock: LUT RAM with a read
+    // clock of its own is not inferred on the GW5A): read by the host from the
+    // bank not written now (stable after h_done)
     var r_q   : 'h logic<128>;
     var t_q   : 'h logic<128>;
     var ra_rec: 'h logic<11> ;
@@ -186,7 +187,7 @@ pub module rvt_stats (
         inst u_rmem: rvt_ram #(
             AW   : 7  ,
             DW   : 128,
-            BLOCK: 0  ,
+            BLOCK: 1  ,
         ) (
             wclk : clk                       ,
             we   : i_rec_valid               ,
@@ -199,7 +200,7 @@ pub module rvt_stats (
         inst u_tmem: rvt_ram #(
             AW   : 5  ,
             DW   : 128,
-            BLOCK: 0  ,
+            BLOCK: 1  ,
         ) (
             wclk : clk                       ,
             we   : i_rec_valid && i_rec_trap,

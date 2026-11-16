@@ -10,8 +10,9 @@
  *        clock or another one). A read of the address written in the same
  *        clock returns the old contents.
  *
- * BLOCK = 1: block RAM (syn_ramstyle "block_ram"), 0: distributed (LUT) RAM,
- * for small tables so that the block RAMs stay free for larger memories (a
+ * BLOCK = 1: block RAM (syn_ramstyle "block_ram"), 0: distributed (LUT) RAM
+ * (single clock only: GowinSynthesis does not infer LUT RAM with a separate
+ * read clock on the GW5A and falls back to flip-flops), for small tables so that the block RAMs stay free for larger memories (a
  * full GW5A-25 design with every 64-entry table in its own BSRAM ran out of
  * BSRAMs and routing).
  */
