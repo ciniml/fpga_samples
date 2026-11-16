@@ -19,7 +19,7 @@
  * previous snapshot and this one and can be read from hclk (h_addr ->
  * h_data one hclk later) until the next snap_req. Nothing is lost across a
  * swap (the counts are deltas per snapshot interval).
- * Saturating counters (no wrap at 2^32 - 1).
+ * Counters wrap at 2^32 (take snapshots well within 2^32 events per bin).
  */
 pub module rvt_hist #(
     param AW   : u32 = 10     ,
@@ -73,8 +73,10 @@ pub module rvt_hist #(
     let hit1 : 'p logic     = f1_val && f1_idx == q_idx && f1_bnk == q_bnk;
     let hit2 : 'p logic     = f2_val && f2_idx == q_idx && f2_bnk == q_bnk;
     let base : 'p logic<32> = if hit1 ? f1_dat : if hit2 ? f2_dat : q_dat;
-    let sum  : 'p logic<33> = {1'b0, base} + 33'd1;
-    let incv : 'p logic<32> = sum[31:0] | {sum[32] repeat 32}; // saturate
+    // plain +1 (wraps): a saturating version was synthesised as a ~20-LUT chain
+    // instead of the carry chain; 2^32 hits of one bin within one snapshot
+    // interval would take > 40 s even at one record per receive clock
+    let incv : 'p logic<32> = base + 32'd1;
     let swdat: 'p logic<32> = if act ? dout0 : dout1; // inactive bank output
 
     assign snap_busy = sw_st != 2'd0;
