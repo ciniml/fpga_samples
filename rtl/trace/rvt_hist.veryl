@@ -9,8 +9,9 @@
  *        clock domain (CPU trace statistics, rvt_stats).
  *
  * Counting (clk): one increment per clock (inc_valid / inc_idx) through a
- * read-modify-write pipeline over block RAM; an increment of the same bin in
- * the next clock is forwarded, so back-to-back hits count correctly.
+ * three-stage read-modify-write pipeline over block RAM (read, register the
+ * RAM output, add + write); increments of the same bin in the next two
+ * clocks are forwarded, so back-to-back hits count correctly.
  * Two banks: increments go to the active one. snap_req swaps the banks and
  * then sweeps the now inactive bank (2^AW + a few clocks): every bin is
  * copied to a shadow RAM and cleared. snap_busy is high until the sweep is
@@ -37,18 +38,27 @@ pub module rvt_hist #(
     const N: u32 = 2 ** AW;
 
     var act: 'p logic; // active bank
-    // increment pipeline: read issued last clock (p_*), write this clock
+    // increment pipeline: p_* = read issued at the last edge (RAM output now),
+    // q_* = that output registered (add and write in this clock)
     var p_val: 'p logic    ;
     var p_idx: 'p logic<AW>;
     var p_bnk: 'p logic    ;
-    // the write applied at the last edge (forwarding: the read issued at
-    // that edge returned the value before it)
-    var f_val: 'p logic    ;
-    var f_idx: 'p logic<AW>;
-    var f_bnk: 'p logic    ;
-    var f_dat: 'p logic<32>;
+    var q_val: 'p logic    ;
+    var q_idx: 'p logic<AW>;
+    var q_bnk: 'p logic    ;
+    var q_dat: 'p logic<32>;
+    // the writes applied at the last two edges (forwarding: the read of the
+    // record in q_* returned the value before both)
+    var f1_val: 'p logic    ;
+    var f1_idx: 'p logic<AW>;
+    var f1_bnk: 'p logic    ;
+    var f1_dat: 'p logic<32>;
+    var f2_val: 'p logic    ;
+    var f2_idx: 'p logic<AW>;
+    var f2_bnk: 'p logic    ;
+    var f2_dat: 'p logic<32>;
     // sweep of the inactive bank
-    var sw_st : 'p logic<2> ; // 0 idle, 1 wait (pipeline drains), 2 sweeping
+    var sw_st : 'p logic<2> ; // 0 idle, 1 / 2 wait (pipeline drains), 3 sweeping
     var sw_ra : 'p logic<AW>; // read address
     var sw_rv : 'p logic    ; // read issued last clock
     var sw_wa : 'p logic<AW>; // address of that read
@@ -59,8 +69,11 @@ pub module rvt_hist #(
     var dout1: 'p logic<32>;
 
     let pdat : 'p logic<32> = if p_bnk ? dout1 : dout0;
-    let base : 'p logic<32> = if f_val && f_idx == p_idx && f_bnk == p_bnk ? f_dat : pdat;
-    let incv : 'p logic<32> = if base == 32'hFFFF_FFFF ? base : base + 32'd1;
+    let hit1 : 'p logic     = f1_val && f1_idx == q_idx && f1_bnk == q_bnk;
+    let hit2 : 'p logic     = f2_val && f2_idx == q_idx && f2_bnk == q_bnk;
+    let base : 'p logic<32> = if hit1 ? f1_dat : if hit2 ? f2_dat : q_dat;
+    let sum  : 'p logic<33> = {1'b0, base} + 33'd1;
+    let incv : 'p logic<32> = sum[31:0] | {sum[32] repeat 32}; // saturate
     let swdat: 'p logic<32> = if act ? dout0 : dout1; // inactive bank output
 
     assign snap_busy = sw_st != 2'd0;
@@ -76,24 +89,24 @@ pub module rvt_hist #(
     var ra1: 'p logic<AW>;
     always_comb {
         we0 = 1'b0;
-        wa0 = p_idx;
+        wa0 = q_idx;
         wd0 = incv;
         ra0 = inc_idx;
         we1 = 1'b0;
-        wa1 = p_idx;
+        wa1 = q_idx;
         wd1 = incv;
         ra1 = inc_idx;
-        // increments (the pending write may still target the old bank right
+        // increments (a pending write may still target the old bank right
         // after a swap: it carries its own bank bit)
-        if p_val {
-            if p_bnk {
+        if q_val {
+            if q_bnk {
                 we1 = 1'b1;
             } else {
                 we0 = 1'b1;
             }
         }
         // sweep: read / clear the inactive bank
-        if sw_st == 2'd2 {
+        if sw_st == 2'd3 {
             if act {
                 ra0 = sw_ra;
                 if sw_rv {
@@ -133,7 +146,7 @@ pub module rvt_hist #(
     #[sv("syn_ramstyle = \"block_ram\"")]
     var shadow: 'p logic<32> [N];
     always_ff (clk) {
-        if sw_st == 2'd2 && sw_rv {
+        if sw_st == 2'd3 && sw_rv {
             shadow[sw_wa] = swdat;
         }
     }
@@ -149,10 +162,18 @@ pub module rvt_hist #(
             p_val  = 1'b0;
             p_idx  = '0;
             p_bnk  = 1'b0;
-            f_val  = 1'b0;
-            f_idx  = '0;
-            f_bnk  = 1'b0;
-            f_dat  = 32'd0;
+            q_val  = 1'b0;
+            q_idx  = '0;
+            q_bnk  = 1'b0;
+            q_dat  = 32'd0;
+            f1_val = 1'b0;
+            f1_idx = '0;
+            f1_bnk = 1'b0;
+            f1_dat = 32'd0;
+            f2_val = 1'b0;
+            f2_idx = '0;
+            f2_bnk = 1'b0;
+            f2_dat = 32'd0;
             sw_st  = 2'd0;
             sw_ra  = '0;
             sw_rv  = 1'b0;
@@ -160,11 +181,20 @@ pub module rvt_hist #(
             sw_cnt = '0;
             sw_end = 1'b0;
         } else {
-            // the write of this clock becomes the forwarding source
-            f_val = p_val;
-            f_idx = p_idx;
-            f_bnk = p_bnk;
-            f_dat = incv;
+            // the write of this clock becomes the newest forwarding source
+            f2_val = f1_val;
+            f2_idx = f1_idx;
+            f2_bnk = f1_bnk;
+            f2_dat = f1_dat;
+            f1_val = q_val;
+            f1_idx = q_idx;
+            f1_bnk = q_bnk;
+            f1_dat = incv;
+            // RAM output -> register stage
+            q_val = p_val;
+            q_idx = p_idx;
+            q_bnk = p_bnk;
+            q_dat = pdat;
             // new read
             p_val = inc_valid;
             p_idx = inc_idx;
@@ -174,9 +204,9 @@ pub module rvt_hist #(
                     act   = ~act;
                     sw_st = 2'd1;
                 }
-                2'd1: {
-                    // the last increment of the old bank is written now
-                    sw_st  = 2'd2;
+                2'd1: sw_st = 2'd2; // the old bank's last increments are written
+                2'd2: {
+                    sw_st  = 2'd3;
                     sw_ra  = '0;
                     sw_rv  = 1'b0;
                     sw_cnt = '0;
