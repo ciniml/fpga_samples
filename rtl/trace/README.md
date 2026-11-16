@@ -18,6 +18,7 @@
 | `trace_link_diag` | `trace_link_diag.sv` | 受信側: pclk のイベント計数 (コンマ/レコード/誤り/溢れ/デスクリプタ/データ) を clk_sys からスナップショット、タイムアウト付き |
 | `trace_sym_inject` | `trace_sym_inject.sv` | 自己試験 TX 用: ホストが書いた生シンボル列で送信ストリームを置換 (1 回 / ループ) |
 | `trace_capture` | `trace_capture.sv` | 受信側: 2^ADDR_BITS 語のリングバッファ (pclk) + トリガ/POST、ホストコマンド FSM (clk_sys: S T A D ? X F Z R J N L P) |
+| `rvt_decoder` | `rvt_decoder.sv` | 受信側: riscv-veryl の RVT v1 CPU トレース (doc/cpu_trace.md) の {K, byte} 語列 → リタイア命令 / トラップ毎のレコード (PC 復元、命令語、cause/tval、lost)、TIME パケット。誤り時は次の SYNC で再同期 |
 
 `eda/easycdr_trace` の旧 `src/common/*.v` (送信側) と `src/tangprimer25k/trace_*.v` (受信側) は全部ここに移した (top.v だけ Verilog)。生成された `.sv` は追跡しない (`.gitignore`)。`eda/easycdr_trace/Makefile` と `test/Makefile` が
 `veryl build` を先に走らせる。
@@ -29,3 +30,7 @@ veryl test            # Verilator。本体は test/*_body.sv (RUN=0 既定、#[t
 
 テスト: `tx_link_core_f16` / `tx_link_core_f8` — 復号器 (`displayport_decoder_8b10b`) で戻し、
 コンマの位置と `o_ready`、投入したバイトの順序、充填 K28.3 を確認する。
+
+`rvt_*` (`tb_rvt_decoder.veryl`、本体 `test/rvt_decoder_body.sv`) — 25K の raw キャプチャと riscv-veryl のシミュレーションの RVT 語列
+(`test/rvt/*_in.mem`) をランダムな空きサイクル付きで流し、riscv-veryl `tools/rvt_decode.py --resync` の出力 (`*_exp.mem`) とレコード単位で照合する。
+ベクタは `test/gen_rvt_vectors.py <riscv-veryl>/tools/rvt_decode.py NAME cap.kd [--corrupt SEED]` で作る (破損ストリームで誤り・再同期経路も検査)。
