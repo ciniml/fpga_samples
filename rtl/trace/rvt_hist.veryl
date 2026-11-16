@@ -22,8 +22,8 @@
  * Counters wrap at 2^32 (take snapshots well within 2^32 events per bin).
  */
 pub module rvt_hist #(
-    param AW   : u32 = 10     ,
-    param BLOCK: bit = 1, // banks in block RAM (0: LUT RAM: costs far more logic than it saves on the GW5A); the shadow is always block RAM
+    param AW   : u32 = 10,
+    param BLOCK: bit = 1 , // banks in block RAM (0: LUT RAM: costs far more logic than it saves on the GW5A); the shadow is always block RAM
 ) (
     clk      : input  'p clock_posedge       ,
     rst      : input  'p reset_async_high    ,
@@ -47,17 +47,17 @@ pub module rvt_hist #(
     var q_val: 'p logic    ;
     var q_idx: 'p logic<AW>;
     var q_bnk: 'p logic    ;
-    var q_dat: 'p logic<32>;
+    var q_inc: 'p logic<32>; // RAM output + 1
     // the writes applied at the last two edges (forwarding: the read of the
     // record in q_* returned the value before both)
     var f1_val: 'p logic    ;
     var f1_idx: 'p logic<AW>;
     var f1_bnk: 'p logic    ;
-    var f1_dat: 'p logic<32>;
+    var f1_inc: 'p logic<32>; // value written + 1
     var f2_val: 'p logic    ;
     var f2_idx: 'p logic<AW>;
     var f2_bnk: 'p logic    ;
-    var f2_dat: 'p logic<32>;
+    var f2_inc: 'p logic<32>;
     // sweep of the inactive bank
     var sw_st : 'p logic<2> ; // 0 idle, 1 / 2 wait (pipeline drains), 3 sweeping
     var sw_ra : 'p logic<AW>; // read address
@@ -69,14 +69,15 @@ pub module rvt_hist #(
     var dout0: 'p logic<32>;
     var dout1: 'p logic<32>;
 
-    let pdat : 'p logic<32> = if p_bnk ? dout1 : dout0;
-    let hit1 : 'p logic     = f1_val && f1_idx == q_idx && f1_bnk == q_bnk;
-    let hit2 : 'p logic     = f2_val && f2_idx == q_idx && f2_bnk == q_bnk;
-    let base : 'p logic<32> = if hit1 ? f1_dat : if hit2 ? f2_dat : q_dat;
-    // plain +1 (wraps): a saturating version was synthesised as a ~20-LUT chain
-    // instead of the carry chain; 2^32 hits of one bin within one snapshot
-    // interval would take > 40 s even at one record per receive clock
-    let incv : 'p logic<32> = base + 32'd1;
+    let pdat: 'p logic<32> = if p_bnk ? dout1 : dout0;
+    let hit1: 'p logic     = f1_val && f1_idx == q_idx && f1_bnk == q_bnk;
+    let hit2: 'p logic     = f2_val && f2_idx == q_idx && f2_bnk == q_bnk;
+    // The +1 of every candidate is computed a stage earlier (q_inc from the RAM
+    // output, f*_inc from the value written), so this stage is only a mux into
+    // the RAM: mux + add here was synthesised as a ~20-LUT ripple instead of
+    // the carry chain. Counters wrap (2^32 hits of one bin within one
+    // snapshot interval would take > 40 s even at one record per clock).
+    let incv : 'p logic<32> = if hit1 ? f1_inc : if hit2 ? f2_inc : q_inc;
     let swdat: 'p logic<32> = if act ? dout0 : dout1; // inactive bank output
 
     assign snap_busy = sw_st != 2'd0;
@@ -180,15 +181,15 @@ pub module rvt_hist #(
             q_val  = 1'b0;
             q_idx  = '0;
             q_bnk  = 1'b0;
-            q_dat  = 32'd0;
+            q_inc  = 32'd0;
             f1_val = 1'b0;
             f1_idx = '0;
             f1_bnk = 1'b0;
-            f1_dat = 32'd0;
+            f1_inc = 32'd0;
             f2_val = 1'b0;
             f2_idx = '0;
             f2_bnk = 1'b0;
-            f2_dat = 32'd0;
+            f2_inc = 32'd0;
             sw_st  = 2'd0;
             sw_ra  = '0;
             sw_rv  = 1'b0;
@@ -200,16 +201,16 @@ pub module rvt_hist #(
             f2_val = f1_val;
             f2_idx = f1_idx;
             f2_bnk = f1_bnk;
-            f2_dat = f1_dat;
+            f2_inc = f1_inc;
             f1_val = q_val;
             f1_idx = q_idx;
             f1_bnk = q_bnk;
-            f1_dat = incv;
+            f1_inc = incv + 32'd1;
             // RAM output -> register stage
             q_val = p_val;
             q_idx = p_idx;
             q_bnk = p_bnk;
-            q_dat = pdat;
+            q_inc = pdat + 32'd1;
             // new read
             p_val = inc_valid;
             p_idx = inc_idx;
