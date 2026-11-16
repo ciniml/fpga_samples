@@ -10,6 +10,23 @@ omit_project_prefix = true
 [test]
 include_files = [
     "test/tx_link_core_body.sv",
+    "test/rvt_decoder_body.sv",
+    "test/rvt/boot_in.mem",
+    "test/rvt/boot_exp.mem",
+    "test/rvt/lxerr_in.mem",
+    "test/rvt/lxerr_exp.mem",
+    "test/rvt/kernel_in.mem",
+    "test/rvt/kernel_exp.mem",
+    "test/rvt/user_in.mem",
+    "test/rvt/user_exp.mem",
+    "test/rvt/scall_in.mem",
+    "test/rvt/scall_exp.mem",
+    "test/rvt/irq_in.mem",
+    "test/rvt/irq_exp.mem",
+    "test/rvt/corrupt_in.mem",
+    "test/rvt/corrupt_exp.mem",
+    "test/rvt/corrupt2_in.mem",
+    "test/rvt/corrupt2_exp.mem",
     "../displayport/src/encoder_8b10b.sv",
     "../displayport/src/decoder_8b10b.sv",
 ]
@@ -17,6 +34,7 @@ include_files = [
 [test.verilator]
 compile_args = [
     "tx_link_core_body.sv",
+    "rvt_decoder_body.sv",
     "encoder_8b10b.sv",
     "decoder_8b10b.sv",
     "-Wno-WIDTHEXPAND",

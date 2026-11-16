@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_decoder.veryl
+ * @brief RVT v1 CPU trace decoder (riscv-veryl doc/cpu_trace.md): the
+ *        {K flag, byte} word stream of the EasyCDR receiver -> one record per
+ *        retired instruction / trap with the reconstructed pc.
+ *
+ * Packets (all multi-byte values little endian):
+ *   0LCCCW00            INST   [+ instruction word 2 B (L=0) / 4 B (L=1) if W]
+ *   10PP0SSS            JUMP   SSS=1..3: signed halfword offset from the
+ *                              previous record's pc, SSS=4: absolute pc 4 B;
+ *                              target pc / privilege PP of the next record
+ *   110ICCCC            TRAP   [+ tval 4 B for exceptions 0,1,2,4,5,6,7,12,13,15]
+ *   11100000            FLUSH  (the previous INST committed SFENCE.VMA / satp / FENCE.I)
+ *   K23.7 (F7)          SYNC   flags {bit2 lost, bit1:0 priv}, pc 4 B
+ *   K27.7 (FB)          TIME   ver/mode {7:4 ver = 1, bit0 W}, icount 4 B, cycle 4 B
+ * K28.5 commas / K28.3 fillers are skipped anywhere. Any other byte that does
+ * not fit, an 8b10b error (in_err) or a pc that cannot be predicted (a record
+ * after a trap without a JUMP) is a decode error: the state is dropped and
+ * decoding resumes at the next SYNC (o_err pulses). A K code inside a packet
+ * aborts it and is taken as the next packet header. Until the first SYNC
+ * (and after an error) INST / JUMP / TRAP bytes are ignored; TIME is decoded
+ * at any time.
+ *
+ * One input word per clock at most, so at most one output per clock.
+ * Reset is asynchronous active-high (25K receive domain convention).
+ */
+pub module rvt_decoder (
+    clk     : input clock_posedge      ,
+    rst     : input reset_async_high   ,
+    in_valid: input logic              , // aligned word strobe
+    in_word : input logic           <9>, // {K flag, byte}
+    in_err  : input logic              , // 8b10b / disparity error on this word
+
+    // retired instruction or trap
+    o_rec_valid: output logic    ,
+    o_rec_trap : output logic    , // 0 = instruction, 1 = trap (not executed)
+    o_rec_pc   : output logic<32>,
+    o_rec_priv : output logic<2> ,
+    o_rec_c32  : output logic    , // instruction: 32-bit encoding
+    o_rec_cls  : output logic<3> , // instruction class (ALU LOAD STORE BRANCH JUMP MULDIV AMO SYSTEM)
+    o_rec_wv   : output logic    , // instruction word present
+    o_rec_word : output logic<32>, // instruction word (16-bit: upper half 0)
+    o_rec_cause: output logic<6> , // trap: {interrupt, code[4:0]}
+    o_rec_tv   : output logic    , // trap: tval present
+    o_rec_tval : output logic<32>,
+    o_rec_lost : output logic    , // records were dropped by the transmitter before this one
+    o_flush    : output logic    , // pulse: the previous instruction flushed (FLUSH packet)
+
+    // periodic TIME packet
+    o_time_valid : output logic    ,
+    o_time_icount: output logic<32>, // instructions retired (dropped ones included)
+    o_time_cycle : output logic<32>, // CPU cycles
+    o_time_wmode : output logic    , // transmitter sends instruction words
+
+    o_sync  : output logic, // pulse: SYNC decoded
+    o_err   : output logic, // pulse: decode error (resynchronising)
+    o_synced: output logic, // a SYNC has been seen since the last error
+) {
+    const K_SYNC: logic<8> = 8'hf7;
+    const K_TIME: logic<8> = 8'hfb;
+    const K28_5 : logic<8> = 8'hbc;
+    const K28_3 : logic<8> = 8'h7c;
+
+    enum Pkt: logic<3> {
+        NONE,
+        SYNC,
+        TIME,
+        INST,
+        JUMP,
+        TRAP,
+    }
+
+    let is_k: logic    = in_word[8];
+    let b   : logic<8> = in_word[7:0];
+    let idle: logic    = is_k && (b == K28_5 || b == K28_3);
+
+    var pkt      : Pkt      ; // packet in flight
+    var need     : logic<4> ; // bytes still expected
+    var idx      : logic<4> ; // bytes collected
+    var acc      : logic<72>; // collected bytes, byte i at [8i +: 8]
+    var hdr      : logic<8> ; // header of the packet in flight
+    var synced   : logic    ;
+    var priv     : logic<2> ;
+    var prev_pc  : logic<32>;
+    var prev_c32 : logic    ;
+    var exp_valid: logic    ; // next pc = prev_pc + length
+    var tgt_valid: logic    ; // next pc = tgt (JUMP / SYNC)
+    var tgt      : logic<32>;
+    var lost     : logic    ;
+
+    assign o_synced = synced;
+
+    // tval present for these exception codes
+    function has_tval (
+        h: input logic<8>,
+    ) -> logic {
+        return !h[4]
+            && (h[3:0] == 4'd0 || h[3:0] == 4'd1 || h[3:0] == 4'd2 || h[3:0] == 4'd4 || h[3:0] == 4'd5 || h[3:0] == 4'd6
+                || h[3:0] == 4'd7 || h[3:0] == 4'd12 || h[3:0] == 4'd13 || h[3:0] == 4'd15);
+    }
+
+    // bytes collected including the current one
+    var acc_n: logic<72>;
+    always_comb {
+        acc_n                   = acc;
+        acc_n[{idx, 3'b000}+:8] = b;
+    }
+
+    // pc of the record that completes now
+    let pred_pc: logic<32> = prev_pc + (if prev_c32 ? 32'd4 : 32'd2);
+    let rec_pc : logic<32> = if tgt_valid ? tgt : pred_pc;
+    let rec_ok : logic     = tgt_valid || exp_valid;
+
+    // JUMP offset (SSS = hdr[2:0] bytes, signed halfwords)
+    var joff: logic<32>;
+    always_comb {
+        case hdr[1:0] {
+            2'd1   : joff = {acc_n[7] repeat 23, acc_n[7:0], 1'b0};
+            2'd2   : joff = {acc_n[15] repeat 15, acc_n[15:0], 1'b0};
+            default: joff = {acc_n[23] repeat 7, acc_n[23:0], 1'b0};
+        }
+    }
+
+    always_ff (clk, rst) {
+        if_reset {
+            pkt           = Pkt::NONE;
+            need          = 4'd0;
+            idx           = 4'd0;
+            acc           = 72'd0;
+            hdr           = 8'd0;
+            synced        = 1'b0;
+            priv          = 2'd0;
+            prev_pc       = 32'd0;
+            prev_c32      = 1'b0;
+            exp_valid     = 1'b0;
+            tgt_valid     = 1'b0;
+            tgt           = 32'd0;
+            lost          = 1'b0;
+            o_rec_valid   = 1'b0;
+            o_rec_trap    = 1'b0;
+            o_rec_pc      = 32'd0;
+            o_rec_priv    = 2'd0;
+            o_rec_c32     = 1'b0;
+            o_rec_cls     = 3'd0;
+            o_rec_wv      = 1'b0;
+            o_rec_word    = 32'd0;
+            o_rec_cause   = 6'd0;
+            o_rec_tv      = 1'b0;
+            o_rec_tval    = 32'd0;
+            o_rec_lost    = 1'b0;
+            o_flush       = 1'b0;
+            o_time_valid  = 1'b0;
+            o_time_icount = 32'd0;
+            o_time_cycle  = 32'd0;
+            o_time_wmode  = 1'b0;
+            o_sync        = 1'b0;
+            o_err         = 1'b0;
+        } else {
+            o_rec_valid  = 1'b0;
+            o_flush      = 1'b0;
+            o_time_valid = 1'b0;
+            o_sync       = 1'b0;
+            o_err        = 1'b0;
+            if in_valid && !idle {
+                if in_err || (is_k && b != K_SYNC && b != K_TIME) {
+                    // link error, or an unknown K code
+                    o_err     = 1'b1;
+                    synced    = 1'b0;
+                    exp_valid = 1'b0;
+                    tgt_valid = 1'b0;
+                    pkt       = Pkt::NONE;
+                } else if pkt != Pkt::NONE && !is_k {
+                    // packet body byte
+                    acc  = acc_n;
+                    idx  = idx + 4'd1;
+                    need = need - 4'd1;
+                    if need == 4'd1 {
+                        pkt = Pkt::NONE;
+                        case pkt {
+                            Pkt::SYNC: {
+                                priv      = acc_n[1:0];
+                                lost      = acc_n[2];
+                                tgt       = acc_n[39:8];
+                                tgt_valid = 1'b1;
+                                synced    = 1'b1;
+                                o_sync    = 1'b1;
+                            }
+                            Pkt::TIME: {
+                                o_time_valid  = 1'b1;
+                                o_time_wmode  = acc_n[0];
+                                o_time_icount = acc_n[39:8];
+                                o_time_cycle  = acc_n[71:40];
+                            }
+                            Pkt::JUMP: {
+                                tgt_valid = 1'b1;
+                                tgt       = if hdr[2] ? acc_n[31:0] : prev_pc + joff;
+                            }
+                            Pkt::INST: {
+                                o_rec_valid = 1'b1;
+                                o_rec_trap  = 1'b0;
+                                o_rec_pc    = rec_pc;
+                                o_rec_priv  = priv;
+                                o_rec_c32   = hdr[6];
+                                o_rec_cls   = hdr[5:3];
+                                o_rec_wv    = 1'b1;
+                                o_rec_word  = if hdr[6] ? acc_n[31:0] : {16'd0, acc_n[15:0]};
+                                o_rec_lost  = lost;
+                                lost        = 1'b0;
+                                prev_pc     = rec_pc;
+                                prev_c32    = hdr[6];
+                                exp_valid   = 1'b1;
+                                tgt_valid   = 1'b0;
+                            }
+                            Pkt::TRAP: {
+                                o_rec_valid = 1'b1;
+                                o_rec_trap  = 1'b1;
+                                o_rec_pc    = rec_pc;
+                                o_rec_priv  = priv;
+                                o_rec_cause = {hdr[4], 1'b0, hdr[3:0]};
+                                o_rec_tv    = 1'b1;
+                                o_rec_tval  = acc_n[31:0];
+                                o_rec_lost  = lost;
+                                lost        = 1'b0;
+                                prev_pc     = rec_pc;
+                                exp_valid   = 1'b0;
+                                tgt_valid   = 1'b0;
+                            }
+                            default: {}
+                        }
+                    }
+                } else {
+                    // packet header (a K code also aborts a packet in flight)
+                    if pkt != Pkt::NONE {
+                        o_err     = 1'b1;
+                        synced    = 1'b0;
+                        exp_valid = 1'b0;
+                        tgt_valid = 1'b0;
+                    }
+                    pkt = Pkt::NONE;
+                    hdr = b;
+                    idx = 4'd0;
+                    acc = 72'd0;
+                    if is_k {
+                        pkt  = if b == K_SYNC ? Pkt::SYNC : Pkt::TIME;
+                        need = if b == K_SYNC ? 4'd5 : 4'd9;
+                    } else if synced {
+                        if !b[7] {
+                            // INST
+                            if !rec_ok {
+                                o_err     = 1'b1;
+                                synced    = 1'b0;
+                                tgt_valid = 1'b0;
+                            } else if b[2] {
+                                pkt  = Pkt::INST;
+                                need = if b[6] ? 4'd4 : 4'd2;
+                            } else {
+                                o_rec_valid = 1'b1;
+                                o_rec_trap  = 1'b0;
+                                o_rec_pc    = rec_pc;
+                                o_rec_priv  = priv;
+                                o_rec_c32   = b[6];
+                                o_rec_cls   = b[5:3];
+                                o_rec_wv    = 1'b0;
+                                o_rec_word  = 32'd0;
+                                o_rec_lost  = lost;
+                                lost        = 1'b0;
+                                prev_pc     = rec_pc;
+                                prev_c32    = b[6];
+                                exp_valid   = 1'b1;
+                                tgt_valid   = 1'b0;
+                            }
+                        } else if b[7:6] == 2'b10 {
+                            // JUMP
+                            priv = b[5:4];
+                            if b[2:0] == 3'd0 || b[2:0] >: 3'd4 {
+                                o_err     = 1'b1;
+                                synced    = 1'b0;
+                                exp_valid = 1'b0;
+                                tgt_valid = 1'b0;
+                            } else {
+                                pkt  = Pkt::JUMP;
+                                need = {1'b0, b[2:0]};
+                            }
+                        } else if b[7:5] == 3'b110 {
+                            // TRAP
+                            if !rec_ok {
+                                o_err     = 1'b1;
+                                synced    = 1'b0;
+                                tgt_valid = 1'b0;
+                            } else if has_tval(b) {
+                                pkt  = Pkt::TRAP;
+                                need = 4'd4;
+                            } else {
+                                o_rec_valid = 1'b1;
+                                o_rec_trap  = 1'b1;
+                                o_rec_pc    = rec_pc;
+                                o_rec_priv  = priv;
+                                o_rec_cause = {b[4], 1'b0, b[3:0]};
+                                o_rec_tv    = 1'b0;
+                                o_rec_tval  = 32'd0;
+                                o_rec_lost  = lost;
+                                lost        = 1'b0;
+                                prev_pc     = rec_pc;
+                                exp_valid   = 1'b0;
+                                tgt_valid   = 1'b0;
+                            }
+                        } else if b == 8'he0 {
+                            o_flush = 1'b1;
+                        } else {
+                            o_err     = 1'b1;
+                            synced    = 1'b0;
+                            exp_valid = 1'b0;
+                            tgt_valid = 1'b0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
