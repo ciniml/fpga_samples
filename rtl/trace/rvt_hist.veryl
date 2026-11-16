@@ -23,7 +23,7 @@
  */
 pub module rvt_hist #(
     param AW   : u32 = 10     ,
-    param BLOCK: bit = AW >= 8, // banks in block RAM (else LUT RAM); the shadow is always block RAM
+    param BLOCK: bit = 1, // banks in block RAM (0: LUT RAM: costs far more logic than it saves on the GW5A); the shadow is always block RAM
 ) (
     clk      : input  'p clock_posedge       ,
     rst      : input  'p reset_async_high    ,
