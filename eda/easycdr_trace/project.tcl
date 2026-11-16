@@ -102,7 +102,7 @@ if {${TARGET} == "tangprimer25k"} {
     add_file -type verilog [file normalize ${RTL_DIR}/trace/trace_link_diag.sv]
     add_file -type verilog [file normalize ${RTL_DIR}/trace/trace_sym_inject.sv]
     if {[info exists ::env(RVT)] && $::env(RVT) == "1"} {
-        foreach f {rvt_decoder rvt_hist rvt_stats rvt_host} {
+        foreach f {rvt_decoder rvt_ram rvt_hist rvt_stats rvt_host} {
             add_file -type verilog [file normalize ${RTL_DIR}/trace/${f}.sv]
         }
     }

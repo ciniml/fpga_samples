@@ -19,6 +19,7 @@
 | `trace_sym_inject` | `trace_sym_inject.sv` | 自己試験 TX 用: ホストが書いた生シンボル列で送信ストリームを置換 (1 回 / ループ) |
 | `trace_capture` | `trace_capture.sv` | 受信側: 2^ADDR_BITS 語のリングバッファ (pclk) + トリガ/POST、ホストコマンド FSM (clk_sys: S T A D ? X F Z R J N L P) |
 | `rvt_decoder` | `rvt_decoder.sv` | 受信側: riscv-veryl の RVT v1 CPU トレース (doc/cpu_trace.md) の {K, byte} 語列 → リタイア命令 / トラップ毎のレコード (PC 復元、命令語、cause/tval、lost)、TIME パケット。誤り時は次の SYNC で再同期 |
+| `rvt_ram` | `rvt_ram.sv` | rvt_hist / rvt_stats 用の単純デュアルポート RAM (書込 / 読出クロック別、BLOCK=1 で BSRAM、0 で LUT RAM) |
 | `rvt_hist` | `rvt_hist.sv` | 受信側: 2^AW × 32 bit ヒストグラム (1 増分 / クロック、RMW + 前方転送)、2 バンク交替のスナップショットを掃引でシャドウ RAM へ (クリア込み)、別クロックから読出 |
 | `rvt_stats` | `rvt_stats.sv` | 受信側: RVT レコードの統計 (命令ミックス 64、トラップ cause 64、PC ホットスポット 1024 ビン、直近 64 レコード、直近 16 トラップ、区間カウンタ、最新 TIME)。1488 語の語マップで読出 |
 | `rvt_host` | `rvt_host.sv` | ホストコマンド 'V' (スナップショット + 1488 語ダンプ) / 'H' (ホットスポット窓)。trace_capture と同じホストバイト列に並置 |

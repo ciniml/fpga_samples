@@ -22,7 +22,8 @@
  * Saturating counters (no wrap at 2^32 - 1).
  */
 pub module rvt_hist #(
-    param AW: u32 = 10,
+    param AW   : u32 = 10     ,
+    param BLOCK: bit = AW >= 8, // block RAM (else LUT RAM)
 ) (
     clk      : input  'p clock_posedge       ,
     rst      : input  'p reset_async_high    ,
@@ -125,35 +126,47 @@ pub module rvt_hist #(
         }
     }
 
-    #[sv("syn_ramstyle = \"block_ram\"")]
-    var mem0: 'p logic<32> [N];
-    #[sv("syn_ramstyle = \"block_ram\"")]
-    var mem1: 'p logic<32> [N];
-    always_ff (clk) {
-        if we0 {
-            mem0[wa0] = wd0;
-        }
-        dout0 = mem0[ra0];
-    }
-    always_ff (clk) {
-        if we1 {
-            mem1[wa1] = wd1;
-        }
-        dout1 = mem1[ra1];
-    }
-
-    // shadow RAM (written by the sweep, read from hclk)
-    #[sv("syn_ramstyle = \"block_ram\"")]
-    var shadow: 'p logic<32> [N];
-    always_ff (clk) {
-        if sw_st == 2'd3 && sw_rv {
-            shadow[sw_wa] = swdat;
-        }
-    }
+    // banks and shadow (block RAM for the large histograms, LUT RAM for small ones)
+    inst u_mem0: rvt_ram #(
+        AW   : AW   ,
+        DW   : 32   ,
+        BLOCK: BLOCK,
+    ) (
+        wclk : clk  ,
+        we   : we0  ,
+        waddr: wa0  ,
+        wdata: wd0  ,
+        rclk : clk  ,
+        raddr: ra0  ,
+        rdata: dout0,
+    );
+    inst u_mem1: rvt_ram #(
+        AW   : AW   ,
+        DW   : 32   ,
+        BLOCK: BLOCK,
+    ) (
+        wclk : clk  ,
+        we   : we1  ,
+        waddr: wa1  ,
+        wdata: wd1  ,
+        rclk : clk  ,
+        raddr: ra1  ,
+        rdata: dout1,
+    );
     unsafe (cdc) {
-        always_ff (hclk) {
-            h_data = shadow[h_addr];
-        }
+        inst u_shadow: rvt_ram #(
+            AW   : AW   ,
+            DW   : 32   ,
+            BLOCK: BLOCK,
+        ) (
+            wclk : clk                   ,
+            we   : sw_st == 2'd3 && sw_rv,
+            waddr: sw_wa                 ,
+            wdata: swdat                 ,
+            rclk : hclk                  ,
+            raddr: h_addr                ,
+            rdata: h_data                ,
+        );
     }
 
     always_ff (clk, rst) {

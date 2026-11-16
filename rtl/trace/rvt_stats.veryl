@@ -176,19 +176,39 @@ pub module rvt_stats (
     let r_wdata: 'p logic<128> = {cyc, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
     let t_wdata: 'p logic<128> = {meta, cyc, i_rec_tval, i_rec_pc};
 
-    #[sv("syn_ramstyle = \"block_ram\"")]
-    var rmem: 'p logic<128> [128]; // {bank, index}
-    #[sv("syn_ramstyle = \"block_ram\"")]
-    var tmem: 'p logic<128> [32];
-    always_ff (clk) {
-        if i_rec_valid {
-            rmem[{rb, rwp}] = r_wdata;
-        }
-    }
-    always_ff (clk) {
-        if i_rec_valid && i_rec_trap {
-            tmem[{rb, twp}] = t_wdata;
-        }
+    // ring RAMs ({bank, index}), LUT RAM: read by the host from the bank not
+    // written now (stable after h_done)
+    var r_q   : 'h logic<128>;
+    var t_q   : 'h logic<128>;
+    var ra_rec: 'h logic<11> ;
+    var ra_trp: 'h logic<11> ;
+    unsafe (cdc) {
+        inst u_rmem: rvt_ram #(
+            AW   : 7  ,
+            DW   : 128,
+            BLOCK: 0  ,
+        ) (
+            wclk : clk                       ,
+            we   : i_rec_valid               ,
+            waddr: {rb, rwp},
+            wdata: r_wdata                   ,
+            rclk : hclk                      ,
+            raddr: {~rb, ra_rec[7:2] + rwp_s},
+            rdata: r_q                       ,
+        );
+        inst u_tmem: rvt_ram #(
+            AW   : 5  ,
+            DW   : 128,
+            BLOCK: 0  ,
+        ) (
+            wclk : clk                       ,
+            we   : i_rec_valid && i_rec_trap,
+            waddr: {rb, twp},
+            wdata: t_wdata                   ,
+            rclk : hclk                      ,
+            raddr: {~rb, ra_trp[5:2] + twp_s},
+            rdata: t_q                       ,
+        );
     }
 
     // ---- scalars ----
@@ -329,18 +349,13 @@ pub module rvt_stats (
     assign h_done = done_s[2] != done_s[1];
 
     // ring read addresses: entry e (oldest first) -> slot wp + e
-    let ra_rec: 'h logic<11>  = h_addr - 11'd1168; // 0..255
-    let ra_trp: 'h logic<11>  = h_addr - 11'd1424; // 0..63
-    var r_q   : 'h logic<128>;
-    var t_q   : 'h logic<128>;
-    var sel_q : 'h logic<3>  ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps
-    var wsel_q: 'h logic<2>  ;
-    var sc_q  : 'h logic<32> ;
+    assign ra_rec = h_addr - 11'd1168; // 0..255
+    assign ra_trp = h_addr - 11'd1424; // 0..63
+    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps
+    var wsel_q: 'h logic<2> ;
+    var sc_q  : 'h logic<32>;
     unsafe (cdc) {
         always_ff (hclk) {
-            // the bank not written now (stable after h_done)
-            r_q    = rmem[{~rb, ra_rec[7:2] + rwp_s}];
-            t_q    = tmem[{~rb, ra_trp[5:2] + twp_s}];
             sc_q   = sc[h_addr[3:0]];
             wsel_q = h_addr[1:0];
             sel_q  = switch {
