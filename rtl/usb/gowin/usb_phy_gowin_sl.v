@@ -142,7 +142,11 @@ module usb_phy_gowin_sl #(
     reg t60_n; always @(negedge pclk) t60_n <= t60;
     reg t60_p, t60_p2;
     always @(posedge pclk) begin t60_p <= t60_n; t60_p2 <= t60_p; end
+`ifdef USB_SL_PH_INV
+    wire ph = t60_p == t60_p2;   // (experiment: inverted link clock phase)
+`else
     wire ph = t60_p != t60_p2;
+`endif
 
     // ---- oversampling deserializers (1.92 Gsps, Q0 earliest) ----
     wire [15:0] samples, cdp, cdn;

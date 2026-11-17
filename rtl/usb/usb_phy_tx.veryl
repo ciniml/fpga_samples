@@ -101,6 +101,12 @@ pub module UsbPhyTx #(
     var db        : logic;
     var bi        : logic<3>;      // bit index within the held byte
 
+    // SYNC chunk (State::Sync). Declared here, not as block-local lets inside the always_comb branch:
+    // GowinSynthesis infers a latch for a block-local variable assigned on only some paths
+    // (EX2420), and in HS (sync_idx-dependent) that latch broke the SYNC on some placements.
+    let last_chunk: logic    = if hs_mode ? (sync_idx == 2'd3) : 1'b1;
+    let chunk     : logic<8> = if last_chunk ? 8'b00101010 : 8'b10101010;
+
     let txready: logic = ((state == State::Data) || (state == State::Raw)) && (cnt <= 6'd22);
 
     // Input register stage: the byte source (descriptor ROM / bulk FIFO mux
@@ -214,8 +220,6 @@ pub module UsbPhyTx #(
                 if n_cnt <= 6'd24 {
                     // KJKJKJKJ (=0x55 as levels, K first) chunks; the last
                     // chunk ends with KK. FS: single chunk; HS: 4 chunks.
-                    let last_chunk: logic    = if hs_mode ? (sync_idx == 2'd3) : 1'b1;
-                    let chunk     : logic<8> = if last_chunk ? 8'b00101010 : 8'b10101010;
                     for i in 0..8 {
                         n_bl[n_cnt + (i as 6)] = chunk[i];
                         n_bs[n_cnt + (i as 6)] = 1'b0;
