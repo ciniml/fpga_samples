@@ -9,6 +9,7 @@ the last 16 traps.
     rvt_stats.py -p /dev/ttyUSB5                        # one interval (since the last 'V')
     rvt_stats.py -p /dev/ttyUSB5 --loop 2 --map System.map
     rvt_stats.py -p /dev/ttyUSB5 --hot 0x95b00000 4 0b0001   # user space, 16 B bins
+    rvt_stats.py --usb --loop 1                         # riscv-veryl trace viewer (25K, USB=1) over USB
 
 --hot BASE SHIFT MASK sets the hotspot window first (bin = (pc - BASE) >> SHIFT,
 1024 bins, MASK bit p = count privilege p: 1 U, 2 S, 8 M).
@@ -63,6 +64,56 @@ class Board:
             sys.exit(f"bad reply to 'V': {hdr!r} (is the RVT=1 bitstream loaded?)")
         n = hdr[1] | hdr[2] << 8
         data = self.read(4 * n, 4 * n * 10 / self.baud + 3)
+        if len(data) != 4 * n:
+            sys.exit(f"short dump {len(data)}/{4 * n}")
+        return list(struct.unpack(f"<{n}I", data))
+
+
+class UsbBoard:
+    """The same commands over USB bulk EP1 (riscv-veryl eda/trace_viewer_25k USB=1: the viewer
+    CPU answers from its last 0.5 s snapshot; replies are padded to 32-bit words)."""
+    def __init__(self, vid=0x1209, pid=0x0001):
+        import usb.core
+        self.usb = usb.core
+        self.dev = usb.core.find(idVendor=vid, idProduct=pid)
+        if self.dev is None:
+            sys.exit(f"USB device {vid:04x}:{pid:04x} not found")
+        self.dev.set_configuration()
+        self.buf = b""
+        self.drain()
+
+    def drain(self):
+        self.buf = b""
+        while True:
+            try:
+                self.dev.read(0x81, 4096, timeout=50)
+            except self.usb.USBError:
+                return
+
+    def read(self, n, timeout):
+        t0 = time.time()
+        while len(self.buf) < n and time.time() - t0 < timeout:
+            try:
+                self.buf += bytes(self.dev.read(0x81, 4096, timeout=200))
+            except self.usb.USBError:
+                pass
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def hot(self, base, shift, mask):
+        self.drain()
+        self.dev.write(0x01, b"H" + struct.pack("<IBB", base, shift, mask))
+        if self.read(4, 2)[:1] != b"h":
+            sys.exit("no reply to 'H' over USB")
+
+    def snapshot(self):
+        self.drain()
+        self.dev.write(0x01, b"V")
+        hdr = self.read(4, 2)
+        if len(hdr) != 4 or hdr[0] != ord("v"):
+            sys.exit(f"bad reply to 'V' over USB: {hdr!r}")
+        n = hdr[1] | hdr[2] << 8
+        data = self.read(4 * n, 3)
         if len(data) != 4 * n:
             sys.exit(f"short dump {len(data)}/{4 * n}")
         return list(struct.unpack(f"<{n}I", data))
@@ -149,6 +200,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--port", default="/dev/ttyUSB5")
     ap.add_argument("-b", "--baud", type=int, default=115200)
+    ap.add_argument("--usb", action="store_true", help="talk to the riscv-veryl trace viewer over USB (EP1) instead of a UART")
     ap.add_argument("--rate", default="742M5", choices=PCLK_HZ, help="link rate (receive clock for durations)")
     ap.add_argument("--hot", nargs=3, metavar=("BASE", "SHIFT", "MASK"), help="set the hotspot window first")
     ap.add_argument("--loop", type=float, help="repeat every N seconds")
@@ -156,13 +208,13 @@ def main():
     ap.add_argument("--top", type=int, default=12, help="hotspot bins to list")
     ap.add_argument("--recent", type=int, default=0, help="last N records to list (max 64)")
     args = ap.parse_args()
-    b = Board(args.port, args.baud)
+    b = UsbBoard() if args.usb else Board(args.port, args.baud)
     sym = Symbols(args.map) if args.map else None
     if args.hot:
         b.hot(int(args.hot[0], 0), int(args.hot[1], 0), int(args.hot[2], 0))
         b.snapshot()                     # start a fresh interval with the new window
-        if args.loop:
-            time.sleep(args.loop)
+        if args.loop or args.usb:        # USB: the viewer's snapshots are 0.5 s apart, skip a mixed one
+            time.sleep(max(args.loop or 0, 1.2 if args.usb else 0))
     prev = None
     args.since_time = []
     while True:
