@@ -108,9 +108,36 @@ pub module rvt_stats (
     let snap: 'p logic = snap_s[2] != snap_s[1];
 
     // ---- histograms ----
-    let is_inst: 'p logic     = i_rec_valid && !i_rec_trap;
-    let hot_off: 'p logic<32> = (i_rec_pc - hot_base) >> hot_shift;
-    let hot_in : 'p logic     = hot_off[31:10] == 22'd0 && hot_mask[i_rec_priv];
+    let is_inst: 'p logic = i_rec_valid && !i_rec_trap;
+    // hotspot bin in two register stages (subtract | shift + range check): in one clock the
+    // 32-bit subtract, barrel shift and compare missed pclk_rx (92.7 MHz) on the 25K viewer.
+    // The hot histogram and the out-of-range count see each record two clocks late; a snapshot
+    // falls between the same two records for both (the interval differs from the other counters
+    // by those two clocks, the snapshot is taken long after the last record anyway)
+    var h1_val : 'p logic    ;
+    var h1_diff: 'p logic<32>;
+    var h1_pok : 'p logic    ;
+    var h2_val : 'p logic    ;
+    var h2_in  : 'p logic    ;
+    var h2_idx : 'p logic<10>;
+    let h1_off : 'p logic<32> = h1_diff >> hot_shift;
+    always_ff (clk, rst) {
+        if_reset {
+            h1_val  = 1'b0;
+            h1_diff = 32'd0;
+            h1_pok  = 1'b0;
+            h2_val  = 1'b0;
+            h2_in   = 1'b0;
+            h2_idx  = 10'd0;
+        } else {
+            h1_val  = is_inst;
+            h1_diff = i_rec_pc - hot_base;
+            h1_pok  = hot_mask[i_rec_priv];
+            h2_val  = h1_val;
+            h2_in   = h1_off[31:10] == 22'd0 && h1_pok;
+            h2_idx  = h1_off[9:0];
+        }
+    }
     var hb_mix : 'p logic    ;
     var hb_trap: 'p logic    ;
     var hb_hot : 'p logic    ;
@@ -149,8 +176,8 @@ pub module rvt_stats (
     ) (
         clk                             ,
         rst                             ,
-        inc_valid: is_inst && hot_in,
-        inc_idx  : hot_off[9:0]         ,
+        inc_valid: h2_val && h2_in,
+        inc_idx  : h2_idx               ,
         snap_req : snap                 ,
         snap_busy: hb_hot               ,
         hclk                            ,
@@ -270,13 +297,13 @@ pub module rvt_stats (
                     c_trap = c_trap + 32'd1;
                 } else {
                     c_inst = c_inst + 32'd1;
-                    if !hot_in {
-                        c_oor = c_oor + 32'd1;
-                    }
                 }
                 if i_rec_lost {
                     c_lost = c_lost + 32'd1;
                 }
+            }
+            if h2_val && !h2_in {
+                c_oor = c_oor + 32'd1;
             }
             if i_sync {
                 c_sync = c_sync + 32'd1;
@@ -316,7 +343,7 @@ pub module rvt_stats (
                 c_err  = if i_err ? 32'd1 : 32'd0;
                 c_lost = if i_rec_valid && i_rec_lost ? 32'd1 : 32'd0;
                 c_time = if i_time_valid ? 32'd1 : 32'd0;
-                c_oor  = if is_inst && !hot_in ? 32'd1 : 32'd0;
+                c_oor  = if h2_val && !h2_in ? 32'd1 : 32'd0;
                 // swap the record rings: the bank written so far is read now
                 // (a record in this clock is written to the old bank)
                 rwp_s  = if i_rec_valid ? rwp + 6'd1 : rwp;

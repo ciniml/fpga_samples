@@ -29,6 +29,10 @@ if {$CDR && [info exists ::env(CDR_PLL_ONLY)] && $::env(CDR_PLL_ONLY) eq "1"} { 
 if {$CDR && [info exists ::env(CDR_PLLRST)] && $::env(CDR_PLLRST) eq "1"} { append defs "\`define CDR_PLLRST\n" }
 set DBGU [expr {[info exists ::env(DBG_UART)] && $::env(DBG_UART) eq "1"}]
 if {$DBGU} { append defs "\`define DBG_UART\n" }
+set CLKSYS [expr {[info exists ::env(CLK_SYS)] && $::env(CLK_SYS) eq "1"}]
+if {$CLKSYS} { append defs "\`define CLK_SYS\n" }
+set FAB60 [expr {[info exists ::env(FAB60)] && $::env(FAB60) eq "1"}]
+if {$FAB60} { append defs "\`define FAB60\n" }
 set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh
 add_file -type verilog [file normalize defines_gen.v]
 add_file -type verilog [file normalize ${SRC_DIR}/top.v]
@@ -76,12 +80,30 @@ if {[info exists ::env(USB_CLKDIV_LOC)] && $::env(USB_CLKDIV_LOC) ne ""} {
 }
 if {$DBGU} { append cst "IO_LOC \"uart_txd\" C3;\nIO_PORT \"uart_txd\" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;\n" }
 set fh [open pins_gen.cst w]; puts -nonewline $fh $cst; close $fh
+# CLK60_UNC=<ns>: clock uncertainty on clk60 (the UsbPhy 8-bit/clock decoder only just meets 60 MHz;
+# STA has no jitter for the cascaded PLLs)
+if {[info exists ::env(CLK60_UNC)] && $::env(CLK60_UNC) ne ""} {
+    append sdc "set_clock_uncertainty -from \[get_clocks {clk60}\] -to \[get_clocks {clk60}\] -setup $::env(CLK60_UNC)\n"
+    append sdc "set_clock_uncertainty -from \[get_clocks {os_pclk}\] -to \[get_clocks {os_pclk}\] -setup $::env(CLK60_UNC)\n"
+    append sdc "set_clock_uncertainty -from \[get_clocks {os_pclk}\] -to \[get_clocks {clk60}\] -setup $::env(CLK60_UNC)\n"
+    append sdc "set_clock_uncertainty -from \[get_clocks {clk60}\] -to \[get_clocks {os_pclk}\] -setup $::env(CLK60_UNC)\n"
+}
 # XREPORT=1: report the pclk <-> clk60 crossing paths (synchronous pair, skew between the dividers not modelled)
 if {[info exists ::env(XREPORT)] && $::env(XREPORT) eq "1"} {
     append sdc "report_timing -setup -from_clock \[get_clocks {os_pclk}\] -to_clock \[get_clocks {clk60}\] -max_paths 20\n"
     append sdc "report_timing -setup -from_clock \[get_clocks {clk60}\] -to_clock \[get_clocks {os_pclk}\] -max_paths 20\n"
     append sdc "report_timing -hold -from_clock \[get_clocks {os_pclk}\] -to_clock \[get_clocks {clk60}\] -max_paths 20\n"
     append sdc "report_timing -hold -from_clock \[get_clocks {clk60}\] -to_clock \[get_clocks {os_pclk}\] -max_paths 20\n"
+}
+if {$CLKSYS} {
+    # CLK_SYS: no os_f480 net (clk60 comes from the 960 MHz HCLK)
+    set out {}
+    foreach line [split $sdc "\n"] { if {![regexp {name os_f480 } $line]} { lappend out $line } }
+    set sdc [string map {"os_f480 " "" " os_f480" ""} [join $out "\n"]]
+}
+if {$FAB60} {
+    # clk60 = pclk / 2 from a register
+    regsub {create_clock -name clk60 [^\n]*} $sdc {create_generated_clock -name clk60 -source [get_nets {u_usb_phy/pclk}] -master_clock os_pclk -divide_by 2 [get_nets {clk60}]} sdc
 }
 set fh [open timing_gen.sdc w]; puts -nonewline $fh $sdc; close $fh
 add_file -type cst [file normalize pins_gen.cst]

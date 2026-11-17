@@ -43,7 +43,9 @@
 `timescale 1ns/1ps
 module usb_phy_gowin_sl #(
     parameter OE_DLY = 2,   // driver enable delay (pclk) behind the word handed to the OSER16 (>= 2)
-    parameter CMP1   = 0    // 1: D+ comparator only, SE0 from the term pins' inputs (see above)
+    parameter CMP1   = 0,   // 1: D+ comparator only, SE0 from the term pins' inputs (see above)
+    parameter CLK60_DIV2 = 0, // 1: clk60 = CLKDIV2 + CLKDIV /8 of fclk_i (same HCLK as pclk; fclk480_i unused)
+    parameter CLK60_FAB  = 0  // 1: clk60 = pclk / 2 from a toggle register (global clock net), see below
 ) (
     input  wire        clk_ref_i,     // 50 MHz (reset sequencing)
     input  wire        rstn_ref_i,
@@ -109,12 +111,33 @@ module usb_phy_gowin_sl #(
     end
     wire fclk, fclk480, pclk, clk60;
     DHCE u_dhce    (.CLKIN(fclk_i),    .CEN(cen), .CLKOUT(fclk));
-    DHCE u_dhce_480(.CLKIN(fclk480_i), .CEN(cen), .CLKOUT(fclk480));
+    generate if (CLK60_DIV2) begin : g_div2
+        // 480 MHz from the same HCLK: the two dividers then share one source and one bank
+        CLKDIV2 u_clkdiv2(.HCLKIN(fclk), .RESETN(resetn_div), .CLKOUT(fclk480));
+    end else begin : g_480
+        DHCE u_dhce_480(.CLKIN(fclk480_i), .CEN(cen), .CLKOUT(fclk480));
+    end endgenerate
     // both dividers leave reset together, so their edges coincide (every clk60 edge is a pclk edge)
     CLKDIV u_clkdiv_p (.HCLKIN(fclk),    .RESETN(resetn_div), .CALIB(1'b0), .CLKOUT(pclk));
     defparam u_clkdiv_p.DIV_MODE = "8";
-    CLKDIV u_clkdiv_60(.HCLKIN(fclk480), .RESETN(resetn_div), .CALIB(1'b0), .CLKOUT(clk60));
-    defparam u_clkdiv_60.DIV_MODE = "8";
+    // clk60: a second CLKDIV (/8 of 480 MHz) leaves reset on an arbitrary 480 MHz edge relative to the
+    // pclk divider, so its edges sit at one of four offsets (2.08 ns steps) within the pclk period,
+    // different on every load; at the 4.17 ns offset the phase detector below races (seen as loads
+    // that do not enumerate). CLK60_FAB = 1 instead divides pclk by two in a register: the phase is
+    // fixed by construction (clk60 rises a clock-to-out + global buffer delay after the pclk edge
+    // that sets the register; SDC: create_generated_clock -divide_by 2 of pclk) and ph is that
+    // register itself. clk60 only clocks logic, so the fabric-generated clock is fine.
+    // ph_q toggles in lockstep with clk60_q and is the only one read as data: otherwise synthesis
+    // takes the register's value from the global clock net (3 ns later) for the toggle and for ph
+    reg ph_q = 1'b0 /* synthesis syn_preserve=1 */;
+    reg clk60_q = 1'b0 /* synthesis syn_preserve=1 */;
+    generate if (CLK60_FAB) begin : g_clk60_fab
+        always @(posedge pclk) begin ph_q <= ~ph_q; clk60_q <= ~ph_q; end
+        assign clk60 = clk60_q;
+    end else begin : g_clk60_div
+        CLKDIV u_clkdiv_60(.HCLKIN(fclk480), .RESETN(resetn_div), .CALIB(1'b0), .CLKOUT(clk60));
+        defparam u_clkdiv_60.DIV_MODE = "8";
+    end endgenerate
     assign pclk_o  = pclk;
     assign clk60_o = clk60;
     reg [2:0] rst_sync;
@@ -142,7 +165,8 @@ module usb_phy_gowin_sl #(
     reg t60_n; always @(negedge pclk) t60_n <= t60;
     reg t60_p, t60_p2;
     always @(posedge pclk) begin t60_p <= t60_n; t60_p2 <= t60_p; end
-    wire ph = t60_p != t60_p2;
+    // CLK60_FAB: the pclk cycle with clk60_q = 0 ends on the edge that raises clk60
+    wire ph = CLK60_FAB ? ~ph_q : (t60_p != t60_p2);
 
 
     // ---- oversampling deserializers (1.92 Gsps, Q0 earliest) ----

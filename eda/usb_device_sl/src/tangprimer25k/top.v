@@ -30,9 +30,25 @@ module top (
 );
     wire usb_pll_lock, usb_60m, os_lock;
     wire os_f960 /* synthesis syn_keep=1 */, os_f480 /* synthesis syn_keep=1 */;
+`ifdef FAB60
+    localparam CLK60_FAB = 1;
+`else
+    localparam CLK60_FAB = 0;
+`endif
+`ifdef CLK_SYS
+    // clk60 from the 960 MHz HCLK (CLKDIV2 + CLKDIV /8): one HCLK source for both PHY dividers.
+    // (A single 50 -> 960 MHz PLL is not possible: 960 / 50 = 96 / 5 needs PFD 10 MHz, PLLA: 19..87.5)
+    localparam CLK60_DIV2 = 1;
+    pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(), .clkout1(usb_60m), .clkout2(), .clkout3(),
+                      .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
+    pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(), .clkin(usb_60m));
+    assign os_f480 = 1'b0;
+`else
+    localparam CLK60_DIV2 = 0;
     pll_usb u_pll_usb(.lock(usb_pll_lock), .clkout0(), .clkout1(usb_60m), .clkout2(), .clkout3(),
                       .clkin(clk_in), .psdir(1'b0), .pspulse(1'b0));
     pll_hs960 u_pll_os(.lock(os_lock), .clkout0(os_f960), .clkout1(os_f480), .clkin(usb_60m));
+`endif
 
     reg [7:0] por = 8'd0;
     always @(posedge clk_in) if (!por[7]) por <= por + 1'b1;
@@ -72,7 +88,7 @@ module top (
         .o_rx_valid(), .o_rx_data(), .i_rx_ready(1'b0),
         .i_tx_valid(1'b0), .i_tx_data(8'd0), .o_tx_ready());
     wire phy_pullup;
-    usb_phy_gowin_sl #(.CMP1(1)) u_usb_phy(
+    usb_phy_gowin_sl #(.CMP1(1), .CLK60_DIV2(CLK60_DIV2), .CLK60_FAB(CLK60_FAB)) u_usb_phy(
         .clk_ref_i(clk_in), .rstn_ref_i(rstn_ref), .pll_lock_i(os_lock & usb_pll_lock),
         .fclk_i(os_f960), .fclk480_i(os_f480), .pclk_o(os_pclk), .clk60_o(clk60), .rst60_o(rst60_phy), .rst_i(rst),
         .i_scan_freeze(1'b0), .i_scan_ofs(1'b0), .i_scan_class(2'd0), .i_hist_run(hist_run), .o_hist(hist),
@@ -140,6 +156,7 @@ module top (
     reg        d_ra = 1'b0, d_first = 1'b0, d_tv = 1'b0, d_tfirst = 1'b0, d_re = 1'b0;
     reg [15:0] c_pk = 0, c_er = 0, c_setup = 0, c_out = 0, c_in = 0, c_d0 = 0, c_d1 = 0, c_ack = 0, c_sof = 0;
     reg [15:0] c_tx = 0, c_tack = 0, c_tdat = 0, c_er_d = 0; reg [7:0] t_pid = 0, r_pid = 0;
+    reg [7:0]  tb0 = 0, tb1 = 0, tb0_l = 0, tb1_l = 0, tlen = 0, tlen_l = 0, rpid_tx = 0, tpre = 0; reg [3:0] t_txr = 0;
     always @(posedge clk60) begin
         d_ra <= utmi_rxactive; d_tv <= utmi_txvalid; d_re <= utmi_rxerror;
         if (utmi_rxactive & ~d_ra) begin c_pk <= c_pk + 1'b1; d_first <= 1'b1; end
@@ -152,7 +169,9 @@ module top (
                 8'hA5: c_sof <= c_sof + 1'b1;      default: ;
             endcase
         end
-        if (utmi_txvalid & ~d_tv) begin c_tx <= c_tx + 1'b1; d_tfirst <= 1'b1; end
+        if (utmi_txvalid & ~d_tv) begin c_tx <= c_tx + 1'b1; d_tfirst <= 1'b1; tlen <= 0; rpid_tx <= r_pid; tpre <= utmi_data_out; end
+        if (utmi_txvalid && utmi_txready) begin tlen <= tlen + 1'b1; if (tlen == 0) tb0 <= utmi_data_out; if (tlen == 1) tb1 <= utmi_data_out; end
+        if (~utmi_txvalid & d_tv) begin tb0_l <= tb0; tb1_l <= tb1; tlen_l <= tlen; end
         if (d_tfirst && utmi_txvalid && utmi_txready) begin
             d_tfirst <= 1'b0;
             t_pid <= utmi_data_out;
@@ -174,8 +193,8 @@ module top (
         d_tick <= d_tick + 1'b1;
         if (&d_tick && !line) begin
             snap[0] <= {15'd0, hs}; snap[1] <= c_pk; snap[2] <= c_er; snap[3] <= c_setup; snap[4] <= c_d0;
-            snap[5] <= c_in; snap[6] <= c_tx; snap[7] <= {8'd0, t_pid}; snap[8] <= hist[23:8]; snap[9] <= hist[47:32];
-            snap[10] <= hist[71:56]; snap[11] <= hist[95:80]; snap[12] <= c_er_d; snap[13] <= c_tack;
+            snap[5] <= c_in; snap[6] <= c_tx; snap[7] <= {8'd0, t_pid}; snap[8] <= {tb0_l, tb1_l}; snap[9] <= {8'd0, tlen_l};
+            snap[10] <= {rpid_tx, tpre}; snap[11] <= {8'd0, utmi_data_out}; snap[12] <= c_er_d; snap[13] <= c_tack;
             snap[14] <= c_tdat; snap[15] <= c_ack;
             line <= 1'b1; f_idx <= 0; n_idx <= 0;
         end
