@@ -14,6 +14,7 @@ pub mod fireworks;
 pub mod fountain;
 pub mod fractal;
 pub mod bento;
+pub mod cputrace;
 pub mod etbooth;
 pub mod explain;
 pub mod expo;

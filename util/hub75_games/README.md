@@ -30,6 +30,7 @@ cargo build --release
 ./target/release/etbooth                  # 動作デモ: EdgeTech+ 2026 の案内 (会期・会場マップ・CQ 出版ブース・GOWIN)
 ./target/release/bento                    # 動作デモ: お隣のお弁当屋さんの紹介 (EdgeTech+ のネタ枠)
 ./target/release/techdeep                 # 動作デモ: 技術解説 (EdgeTech+ 向け、構成・UDP・RGMII・DDR2・HUB75・Veryl・リソース)
+./target/release/cputrace                 # 動作デモ: となりの CPU トレースデモの解説 (EdgeTech+ 向け)
 ./target/release/showcase                 # 動作デモをプレイリストの順に (既定はエレキ万博用、スペース / Enter で次へ)
 ./target/release/showcase --playlist edgetech   # EdgeTech+ 用のプレイリスト
 ./target/release/hub75emu                 # 表示エミュレータ (ブラウザで見る、下の節)
@@ -78,7 +79,7 @@ HTTP と WebSocket を持つ (追加のクレートなし)。
 
 showcase と arcade (巡回) のデモの順番と時間。`expo` (既定、エレキ万博: 動作デモ 15 本を 40 秒ずつ、約 10 分)、
 `edgetech` (EdgeTech+: 案内 60 秒 → 技術解説 120 秒 → フラクタル → 花火 → 案内 → しくみ解説 145 秒 → オーロラ →
-ライフゲーム → 文字の雨 → 時計 → お隣のお弁当 48 秒、約 10 分で一巡、案内はおよそ 4 分ごと)、またはファイル:
+ライフゲーム → 案内 → CPU トレース 105 秒 → 文字の雨 → 時計 → お隣のお弁当 48 秒、約 13 分で一巡、案内はおよそ 4 分ごと)、またはファイル:
 
 ```
 # <デモ> <秒> [start]   start = 毎回最初から (解説もの)
@@ -87,7 +88,7 @@ techdeep 120 start
 fractal 30
 ```
 
-デモ名は `expo etbooth bento techdeep explain clock fireworks flame waterfall aurora storm hourglass matrix lavalamp fireflies
+デモ名は `expo etbooth bento techdeep cputrace explain clock fireworks flame waterfall aurora storm hourglass matrix lavalamp fireflies
 life fractal fountain aquarium`。arcade の「デモをえらぶ」は常に全部、ゲーム後のランダムはプレイリストの中から選ぶ。
 展示 PC の自動起動では `~/exhibit/hub75_games/arcade.env` に `ARCADE_ARGS=--playlist edgetech` と書いてサービスを
 再起動する (ファイルがなければエレキ万博用)。
@@ -368,6 +369,24 @@ explain (パネルがどう絵を出すか) より技術寄り。15 秒 × 8 枚
 7. Veryl: `src/common/audio_i2s.veryl` の一部をタイプ表示、RTL はすべて Veryl (31 ファイル 9845 行)、Verilator で検証
 8. リソース: フラッシュに入っている 16 枚・8 bit・音声付きのビルドの配置配線結果 (ロジック 43 %、FF 23 %、BSRAM 27 / 120、
    I/O 171 / 238、Fmax sys 125.2 (125)、DRAM 121.9 (83.3)、表示 100.7 (50) MHz)
+
+## cputrace — CPU トレースデモの解説 (動作デモ、EdgeTech+ 向け)
+
+となりで動かす riscv-veryl のデモ (Tang Primer 20K 上の自作 RISC-V で Linux を動かし、リタイアした命令を差動 1 ペアで
+Tang Primer 25K に送って解読し、HDMI に表示する。riscv-veryl の `doc/cpu_trace.md`、ブランチ cpu_trace) を説明する。
+15 秒 × 7 枚 (スペース / Enter で次へ):
+
+1. タイトルと目次 (「自作RISC-Vの全命令を見える化」)
+2. 構成: 20K (RISC-V + Linux → RVT エンコーダ → 8b10b 送信) → 差動 1 ペア → 25K (EasyCDR → 解読・統計 → 表示 CPU → HDMI)
+3. RVT 形式: 1 命令あたりのバイト数 (PC + 命令語 8 B / 命令語のみ 4 B / RVT 約 1 B)、流れるパケット (INST / JUMP / TRAP / SYNC)
+4. 伝送: 742.5 Mbps 8b10b 1 レーン、P / N の波形 (コンマは金色)、クロック線なしで受信側が復元 (CDR、371 MHz 4 相の
+   オーバーサンプル)、USB-C ケーブル
+5. 25K で解読: カーネルの命令列 (実際のトレースから)、毎秒約 500 万命令、復号率 100 %、描画も自作 RISC-V (RV32IMC 50 MHz)
+6. 見えるもの: MIPS のグラフ、U / S / M の命令ミックス、トラップ、ホットスポット (どれも絵としての再現で実データではない)
+7. バグ発見: 実機だけで落ちる Linux の直前の命令をトリガで捕まえ、命令語 `07000793` (li a5,112) が `07030793`
+   (addi a5,t1,112) に化けていたこと、原因は DDR3 の読み出し、修正後 6/6 起動
+
+数字は `doc/cpu_trace.md` の実機結果 (2026-11-16〜18)。
 
 ## explain — しくみ解説 (動作デモ)
 
