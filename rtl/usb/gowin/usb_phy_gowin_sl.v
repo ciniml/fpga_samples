@@ -142,11 +142,8 @@ module usb_phy_gowin_sl #(
     reg t60_n; always @(negedge pclk) t60_n <= t60;
     reg t60_p, t60_p2;
     always @(posedge pclk) begin t60_p <= t60_n; t60_p2 <= t60_p; end
-`ifdef USB_SL_PH_INV
-    wire ph = t60_p == t60_p2;   // (experiment: inverted link clock phase)
-`else
     wire ph = t60_p != t60_p2;
-`endif
+
 
     // ---- oversampling deserializers (1.92 Gsps, Q0 earliest) ----
     wire [15:0] samples, cdp, cdn;
@@ -283,21 +280,29 @@ module usb_phy_gowin_sl #(
     end
     // (SE_FROM_DIFF of usb_phy_gowin.v: J/K from the differential receiver, SE0 from the comparators;
     // in HS the line state is SE0 while idle, else the last recovered level)
-    wire       hs_sel = (utmi_xcvrselect_i == 2'b00) && !utmi_termselect_i;
-    // CMP1: chirp (HS transceiver, FS termination) - the LVCMOS inputs read the chirps as SE0, so the
-    // line state is J / K from the dx receiver only
-    wire       se0_ok = !(CMP1 && (utmi_xcvrselect_i == 2'b00) && utmi_termselect_i);
-    wire       l_se0m = l_se0 & se0_ok;
-    // The pclk registers above are launched at E + T and sampled at the clk60 edge E'; the two CLKDIVs
-    // can leave reset one FCLK apart (2 ns) and the placement adds skew, so the crossing must stay a
-    // plain register-to-register path: the mux below is quasi-static (hs_sel) and its result is
-    // re-registered in clk60 before any PHY logic sees it (one clk60 of extra receive latency).
+    // (the transceiver selection comes from the clk60 domain; quasi-static, two-flop synchroniser)
+    reg  [1:0] hs_sel_s = 2'b00, se0_ok_s = 2'b11;
+    always @(posedge pclk) begin
+        hs_sel_s <= {hs_sel_s[0], (utmi_xcvrselect_i == 2'b00) && !utmi_termselect_i};
+        // CMP1: chirp (HS transceiver, FS termination) - the LVCMOS inputs read the chirps as SE0, so
+        // the line state is J / K from the dx receiver only
+        se0_ok_s <= {se0_ok_s[0], !(CMP1 && (utmi_xcvrselect_i == 2'b00) && utmi_termselect_i)};
+    end
+    wire       hs_sel = hs_sel_s[1];
+    wire       l_se0m = l_se0 & se0_ok_s[1];
+    // The crossing into clk60 is a plain register-to-register path (no logic, fan-out 1): the actual
+    // clk60 edge may sit anywhere within the pclk cycle the slot logic assumes (divider start offset,
+    // skew between the two divider outputs that STA does not see), leaving as little as half a pclk
+    // period. So the line view is muxed here and registered in pclk in the same slot as the l_*
+    // registers it is built from (one clk60 of extra receive latency), and clk60 takes it directly.
     wire [7:0] m_dd = hs_sel ? l_word : {8{l_dd}};
     wire       m_dd_valid = hs_sel ? l_valid : 1'b1;
     wire [7:0] m_dp = hs_sel ? ( l_word & {8{l_act}}) : {8{ l_dd & ~l_se0m}};
     wire [7:0] m_dn = hs_sel ? (~l_word & {8{l_act}}) : {8{~l_dd & ~l_se0m}};
+    reg  [7:0] p_dd, p_dp, p_dn; reg p_dd_valid;
+    always @(posedge pclk) if (!ph) begin p_dd <= m_dd; p_dd_valid <= m_dd_valid; p_dp <= m_dp; p_dn <= m_dn; end
     reg  [7:0] rx_dd, rx_dp, rx_dn; reg rx_dd_valid;
-    always @(posedge clk60) begin rx_dd <= m_dd; rx_dd_valid <= m_dd_valid; rx_dp <= m_dp; rx_dn <= m_dn; end
+    always @(posedge clk60) begin rx_dd <= p_dd; rx_dd_valid <= p_dd_valid; rx_dp <= p_dp; rx_dn <= p_dn; end
     wire [7:0] tx_dp8, tx_dn8; wire tx_oe;
     wire       pullup_dp_en, pullup_dn_en, term_dp_en, term_dn_en;
     reg        rst60_l; always @(posedge clk60) rst60_l <= rst60_o | rst_i;

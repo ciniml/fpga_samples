@@ -24,6 +24,9 @@ module top (
 `ifdef WITH_CDR
     , input wire i_serial_p, input wire i_serial_n
 `endif
+`ifdef DBG_UART
+    , output wire uart_txd
+`endif
 );
     wire usb_pll_lock, usb_60m, os_lock;
     wire os_f960 /* synthesis syn_keep=1 */, os_f480 /* synthesis syn_keep=1 */;
@@ -51,6 +54,12 @@ module top (
     wire       utmi_txvalid, utmi_txready, utmi_rxactive, utmi_rxvalid, utmi_rxerror, utmi_termselect;
     wire [1:0] utmi_linestate, utmi_opmode, utmi_xcvrselect;
     wire       hs, configured;
+    wire [15:0] vreg;
+    wire hist_run; wire [95:0] hist;
+`ifndef DBG_UART
+    assign hist_run = 1'b0;
+`endif
+    wire [31:0] vstat = {8'h53, 8'h4c, 14'd0, hs, configured};
     UsbDevice #(.HS_CAPABLE(HS_CAPABLE), .CLK_PER_US(60)) u_dev (
         .i_clk(clk60), .i_rst(rst),
         .o_utmi_data_out(utmi_data_out), .o_utmi_txvalid(utmi_txvalid), .i_utmi_txready(utmi_txready),
@@ -59,14 +68,14 @@ module top (
         .o_utmi_opmode(utmi_opmode), .o_utmi_xcvrselect(utmi_xcvrselect), .o_utmi_termselect(utmi_termselect),
         .o_high_speed(hs), .o_configured(configured), .o_suspended(), .o_reset(),
         .o_address(), .o_frame(), .o_sof(),
-        .o_vendor_reg(), .i_vendor_status({8'h53, 8'h4c, 14'd0, hs, configured}),   // 'SL'
+        .o_vendor_reg(vreg), .i_vendor_status(vstat),   // 'SL'
         .o_rx_valid(), .o_rx_data(), .i_rx_ready(1'b0),
         .i_tx_valid(1'b0), .i_tx_data(8'd0), .o_tx_ready());
     wire phy_pullup;
     usb_phy_gowin_sl #(.CMP1(1)) u_usb_phy(
         .clk_ref_i(clk_in), .rstn_ref_i(rstn_ref), .pll_lock_i(os_lock & usb_pll_lock),
         .fclk_i(os_f960), .fclk480_i(os_f480), .pclk_o(os_pclk), .clk60_o(clk60), .rst60_o(rst60_phy), .rst_i(rst),
-        .i_scan_freeze(1'b0), .i_scan_ofs(1'b0), .i_scan_class(2'd0), .i_hist_run(1'b0), .o_hist(),
+        .i_scan_freeze(1'b0), .i_scan_ofs(1'b0), .i_scan_class(2'd0), .i_hist_run(hist_run), .o_hist(hist),
         .o_samples(), .o_cmp_dbg(), .o_tx_oe(), .o_mon_line(),
         .utmi_data_out_i(utmi_data_out), .utmi_txvalid_i(utmi_txvalid), .utmi_txready_o(utmi_txready),
         .utmi_data_in_o(utmi_data_in), .utmi_rxactive_o(utmi_rxactive), .utmi_rxvalid_o(utmi_rxvalid),
@@ -124,5 +133,65 @@ module top (
     assign led_heartbeat  = ~rx_align;
 `else
     assign led_heartbeat  = ~hb[25];
+`endif
+`ifdef DBG_UART
+    // (debug, DBG_UART=1: UTMI-level counters on the Dock UART, 115200 8N1, one line per ~0.14 s:
+    //  hs pkts rxerr SETUP DATA0 IN tx lastTxPID | eye hist[0..3] (bits 23:8) | rxerrDATA txACK txDATA ACK)
+    reg        d_ra = 1'b0, d_first = 1'b0, d_tv = 1'b0, d_tfirst = 1'b0, d_re = 1'b0;
+    reg [15:0] c_pk = 0, c_er = 0, c_setup = 0, c_out = 0, c_in = 0, c_d0 = 0, c_d1 = 0, c_ack = 0, c_sof = 0;
+    reg [15:0] c_tx = 0, c_tack = 0, c_tdat = 0, c_er_d = 0; reg [7:0] t_pid = 0, r_pid = 0;
+    always @(posedge clk60) begin
+        d_ra <= utmi_rxactive; d_tv <= utmi_txvalid; d_re <= utmi_rxerror;
+        if (utmi_rxactive & ~d_ra) begin c_pk <= c_pk + 1'b1; d_first <= 1'b1; end
+        if (utmi_rxerror & ~d_re) begin c_er <= c_er + 1'b1; if (r_pid == 8'hC3 || r_pid == 8'h4B) c_er_d <= c_er_d + 1'b1; end
+        if (d_first && utmi_rxvalid) begin
+            d_first <= 1'b0; r_pid <= utmi_data_in;
+            case (utmi_data_in)
+                8'h2D: c_setup <= c_setup + 1'b1;  8'hE1: c_out <= c_out + 1'b1;  8'h69: c_in <= c_in + 1'b1;
+                8'hC3: c_d0 <= c_d0 + 1'b1;        8'h4B: c_d1 <= c_d1 + 1'b1;    8'hD2: c_ack <= c_ack + 1'b1;
+                8'hA5: c_sof <= c_sof + 1'b1;      default: ;
+            endcase
+        end
+        if (utmi_txvalid & ~d_tv) begin c_tx <= c_tx + 1'b1; d_tfirst <= 1'b1; end
+        if (d_tfirst && utmi_txvalid && utmi_txready) begin
+            d_tfirst <= 1'b0;
+            t_pid <= utmi_data_out;
+            if (utmi_data_out == 8'hD2) c_tack <= c_tack + 1'b1;
+            if (utmi_data_out == 8'hC3 || utmi_data_out == 8'h4B) c_tdat <= c_tdat + 1'b1;
+        end
+    end
+    localparam NF = 16;
+    reg [15:0] snap [0:NF-1];
+    reg [22:0] d_tick = 0;
+    assign hist_run = d_tick[22:21] != 2'b11;   // eye histogram window, read while low
+    reg [9:0]  u_div = 0; reg [3:0] u_bit = 0; reg [9:0] u_sh = 10'h3ff; reg u_busy = 1'b0;
+    reg [4:0]  f_idx = 0; reg [2:0] n_idx = 0; reg line = 1'b0;
+    integer k;
+    function [7:0] hexc(input [3:0] v); hexc = v < 10 ? 8'h30 + v : 8'h57 + v; endfunction
+    wire [15:0] cur = snap[f_idx[3:0]];
+    wire [3:0]  nib = n_idx == 0 ? cur[15:12] : n_idx == 1 ? cur[11:8] : n_idx == 2 ? cur[7:4] : cur[3:0];
+    always @(posedge clk60) begin
+        d_tick <= d_tick + 1'b1;
+        if (&d_tick && !line) begin
+            snap[0] <= {15'd0, hs}; snap[1] <= c_pk; snap[2] <= c_er; snap[3] <= c_setup; snap[4] <= c_d0;
+            snap[5] <= c_in; snap[6] <= c_tx; snap[7] <= {8'd0, t_pid}; snap[8] <= hist[23:8]; snap[9] <= hist[47:32];
+            snap[10] <= hist[71:56]; snap[11] <= hist[95:80]; snap[12] <= c_er_d; snap[13] <= c_tack;
+            snap[14] <= c_tdat; snap[15] <= c_ack;
+            line <= 1'b1; f_idx <= 0; n_idx <= 0;
+        end
+        if (u_busy) begin
+            if (u_div == 10'd520) begin u_div <= 0; u_sh <= {1'b1, u_sh[9:1]}; u_bit <= u_bit + 1'b1; if (u_bit == 4'd9) u_busy <= 1'b0; end
+            else u_div <= u_div + 1'b1;
+        end else if (line) begin
+            // field: 4 hex digits + space; after the last field CR LF
+            if (f_idx == NF) begin u_sh <= {1'b1, n_idx == 0 ? 8'h0D : 8'h0A, 1'b0}; if (n_idx == 1) line <= 1'b0; n_idx <= n_idx + 1'b1; end
+            else begin
+                u_sh <= {1'b1, n_idx == 4 ? 8'h20 : hexc(nib), 1'b0};
+                if (n_idx == 4) begin n_idx <= 0; f_idx <= f_idx + 1'b1; end else n_idx <= n_idx + 1'b1;
+            end
+            u_busy <= 1'b1; u_div <= 0; u_bit <= 0;
+        end
+    end
+    assign uart_txd = u_sh[0] | ~u_busy;
 `endif
 endmodule

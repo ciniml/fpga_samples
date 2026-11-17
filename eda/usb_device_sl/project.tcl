@@ -27,7 +27,8 @@ if {$CDR} { append defs "\`define WITH_CDR\n" }
 if {$CDR && [info exists ::env(CDR_HOLD)] && $::env(CDR_HOLD) eq "1"} { append defs "\`define CDR_HOLD\n" }
 if {$CDR && [info exists ::env(CDR_PLL_ONLY)] && $::env(CDR_PLL_ONLY) eq "1"} { append defs "\`define CDR_PLL_ONLY\n" }
 if {$CDR && [info exists ::env(CDR_PLLRST)] && $::env(CDR_PLLRST) eq "1"} { append defs "\`define CDR_PLLRST\n" }
-if {[info exists ::env(PH_INV)] && $::env(PH_INV) eq "1"} { append defs "\`define USB_SL_PH_INV\n" }
+set DBGU [expr {[info exists ::env(DBG_UART)] && $::env(DBG_UART) eq "1"}]
+if {$DBGU} { append defs "\`define DBG_UART\n" }
 set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh
 add_file -type verilog [file normalize defines_gen.v]
 add_file -type verilog [file normalize ${SRC_DIR}/top.v]
@@ -65,10 +66,15 @@ if {$CDR} {
 if {[info exists ::env(CLKIN_BUFG)] && $::env(CLKIN_BUFG) eq "1"} {
     append cst "CLOCK_LOC \"clk_in_d\" BUFG;\n"
 }
+# CDR_PLL_LOC=<site>: pin the 4-phase PLL (e.g. PLL_T)
+if {[info exists ::env(CDR_PLL_LOC)] && $::env(CDR_PLL_LOC) ne ""} {
+    append cst "INS_LOC \"u_pll_rx/PLLA_inst\" $::env(CDR_PLL_LOC);\n"
+}
 # USB_CLKDIV_LOC=<side>: pin the PHY's 960 MHz divider (u_usb_phy/u_clkdiv_p), e.g. LEFTSIDE[0]
 if {[info exists ::env(USB_CLKDIV_LOC)] && $::env(USB_CLKDIV_LOC) ne ""} {
     append cst "INS_LOC \"u_usb_phy/u_clkdiv_p\" $::env(USB_CLKDIV_LOC);\n"
 }
+if {$DBGU} { append cst "IO_LOC \"uart_txd\" C3;\nIO_PORT \"uart_txd\" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;\n" }
 set fh [open pins_gen.cst w]; puts -nonewline $fh $cst; close $fh
 # XREPORT=1: report the pclk <-> clk60 crossing paths (synchronous pair, skew between the dividers not modelled)
 if {[info exists ::env(XREPORT)] && $::env(XREPORT) eq "1"} {

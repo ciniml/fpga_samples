@@ -10,7 +10,7 @@ ifeq ($(USB_FS_ONLY),1)
 BUILD_SUFFIX := _fs
 export USB_FS_ONLY
 endif
-export PLACE ROUTE USB_CLKDIV_LOC XREPORT CLKIN_BUFG PH_INV
+export PLACE ROUTE USB_CLKDIV_LOC XREPORT CLKIN_BUFG CDR_PLL_LOC DBG_UART
 # CDR_DIR=<riscv-veryl>/eda/trace_viewer_25k/src/tangprimer25k: + EasyCDR receiver (coexistence test)
 ifneq ($(CDR_DIR),)
 BUILD_SUFFIX := $(BUILD_SUFFIX)_cdr
