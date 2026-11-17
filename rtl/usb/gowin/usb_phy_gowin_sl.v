@@ -45,7 +45,9 @@ module usb_phy_gowin_sl #(
     parameter OE_DLY = 2,   // driver enable delay (pclk) behind the word handed to the OSER16 (>= 2)
     parameter CMP1   = 0,   // 1: D+ comparator only, SE0 from the term pins' inputs (see above)
     parameter CLK60_DIV2 = 0, // 1: clk60 = CLKDIV2 + CLKDIV /8 of fclk_i (same HCLK as pclk; fclk480_i unused)
-    parameter CLK60_FAB  = 0  // 1: clk60 = pclk / 2 from a toggle register (global clock net), see below
+    parameter CLK60_FAB  = 0, // 1: clk60 = pclk / 2 from a toggle register (global clock net), see below
+    parameter HS_EN      = 1  // 0: full speed only: the HS receive path (OsCdr, gearbox, word buffer) and
+                              //    UsbPhy's 8-bit-per-clock HS chains are constant-folded away
 ) (
     input  wire        clk_ref_i,     // 50 MHz (reset sequencing)
     input  wire        rstn_ref_i,
@@ -307,7 +309,7 @@ module usb_phy_gowin_sl #(
     // (the transceiver selection comes from the clk60 domain; quasi-static, two-flop synchroniser)
     reg  [1:0] hs_sel_s = 2'b00, se0_ok_s = 2'b11;
     always @(posedge pclk) begin
-        hs_sel_s <= {hs_sel_s[0], (utmi_xcvrselect_i == 2'b00) && !utmi_termselect_i};
+        hs_sel_s <= {hs_sel_s[0], HS_EN && (utmi_xcvrselect_i == 2'b00) && !utmi_termselect_i};
         // CMP1: chirp (HS transceiver, FS termination) - the LVCMOS inputs read the chirps as SE0, so
         // the line state is J / K from the dx receiver only
         se0_ok_s <= {se0_ok_s[0], !(CMP1 && (utmi_xcvrselect_i == 2'b00) && utmi_termselect_i)};
@@ -331,7 +333,7 @@ module usb_phy_gowin_sl #(
     wire       pullup_dp_en, pullup_dn_en, term_dp_en, term_dn_en;
     reg        rst60_l; always @(posedge clk60) rst60_l <= rst60_o | rst_i;
     assign o_tx_oe = tx_oe;
-    UsbPhy #(.W(8), .FS_CLOCKS_PER_BIT(5), .LS_CLOCKS_PER_BIT(40)) u_phy (
+    UsbPhy #(.W(8), .FS_CLOCKS_PER_BIT(5), .LS_CLOCKS_PER_BIT(40), .HS_EN(HS_EN)) u_phy (
         .i_clk            (clk60),
         .i_rst            (rst60_l),
         .i_utmi_data_out  (utmi_data_out_i),
@@ -364,9 +366,16 @@ module usb_phy_gowin_sl #(
     reg [7:0] t_dp8, t_dn8; reg t_oe;
     always @(posedge clk60) begin t_dp8 <= tx_dp8; t_dn8 <= tx_dn8; t_oe <= tx_oe; end
     reg [7:0] w_dp, w_dn; reg w_oe;
-    always @(posedge pclk) if (!ph) begin w_dp <= t_dp8; w_dn <= t_dn8; w_oe <= t_oe; end
-    wire [3:0] tx_dp = ph ? w_dp[3:0] : w_dp[7:4];
-    wire [3:0] tx_dn = ph ? w_dn[3:0] : w_dn[7:4];
+    // CLK60_FAB: clk60 rises d after the pclk edge that sets the divider register (d = clock-to-out
+    // + global clock insertion, 2..7 ns depending on placement; not modelled by STA). The words are
+    // taken at that same pclk edge one clk60 period later (end of a ph = 1 cycle): 2T - d of setup,
+    // d of hold, for any placement. (The !ph edge left T - d, which failed on some builds.)
+    // The nibbles follow: low nibble in the ph = 0 cycle after the capture.
+    localparam W_ON_PH = CLK60_FAB ? 1'b1 : 1'b0;
+    always @(posedge pclk) if (ph == W_ON_PH) begin w_dp <= t_dp8; w_dn <= t_dn8; w_oe <= t_oe; end
+    wire       lo_nib = (ph == W_ON_PH);   // ph != W_ON_PH: first cycle after the capture
+    wire [3:0] tx_dp = !lo_nib ? w_dp[3:0] : w_dp[7:4];
+    wire [3:0] tx_dn = !lo_nib ? w_dn[3:0] : w_dn[7:4];
     // line bits to the serialiser: while the driver is off the last bit is held, so the driver can
     // be enabled early / released late without a glitch (FS: the J before SYNC / after the EOP)
     reg        last_bit;

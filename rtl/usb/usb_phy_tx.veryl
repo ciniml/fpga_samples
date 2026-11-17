@@ -37,6 +37,7 @@ pub module UsbPhyTx #(
     param SW               : u32 = 8 , // line samples per clock (8 at 60 MHz, 4 at 120 MHz)
     param FS_CLOCKS_PER_BIT: u32 = 5 ,
     param LS_CLOCKS_PER_BIT: u32 = 40,
+    param HS_EN            : bit = 1 , // 0: FS / LS only
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -67,7 +68,7 @@ pub module UsbPhyTx #(
     const BUF_BITS  : u32 = 32;
     const PHASE_BITS: u32 = $clog2(LS_CLOCKS_PER_BIT);
 
-    let hs_mode: logic              = i_xcvr == XCVR_HS;
+    let hs_mode: logic              = HS_EN && i_xcvr == XCVR_HS;
     let ls_mode: logic              = i_xcvr == XCVR_LS;
     let bit_div: logic<PHASE_BITS> = if ls_mode ? (LS_CLOCKS_PER_BIT - 1) as PHASE_BITS : (FS_CLOCKS_PER_BIT - 1) as PHASE_BITS;
 

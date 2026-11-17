@@ -56,4 +56,11 @@ module usb_phy_fs_loopback_w4;
 endmodule
 }}}
 
+#[test(usb_phy_fs_loopback_fsonly)]
+embed (inline) sv{{{
+module usb_phy_fs_loopback_fsonly;
+    usb_phy_loopback_body #(.HS(0), .HS_EN(0), .RUN(1)) body();
+endmodule
+}}}
+
 // The shared test body lives in test/usb_phy_loopback_body.sv.

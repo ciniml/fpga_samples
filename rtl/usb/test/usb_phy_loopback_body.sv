@@ -7,7 +7,7 @@
 // Shared PHY loopback test body (see tb_usb_phy.veryl / tb_ulpi.veryl).
 // ULPI=0: host BFM <-> UsbPhy (UTMI). ULPI=1: UTMI -> UlpiLink -> UlpiPhy.
 `timescale 1ns/1ps
-module usb_phy_loopback_body #(parameter HS = 0, parameter LS = 0, parameter ULPI = 0, parameter W = 8, parameter RUN = 0);
+module usb_phy_loopback_body #(parameter HS = 0, parameter LS = 0, parameter ULPI = 0, parameter W = 8, parameter RUN = 0, parameter HS_EN = 1);
     logic clk = 0;
     logic rst = 1;
     always #8.333 clk = ~clk;
@@ -69,7 +69,7 @@ module usb_phy_loopback_body #(parameter HS = 0, parameter LS = 0, parameter ULP
             .o_l_data_in(utmi_data_in), .o_l_rxactive(utmi_rxactive), .o_l_rxvalid(utmi_rxvalid), .o_l_rxerror(utmi_rxerror), .o_l_linestate(utmi_linestate)
         );
     end else if (ULPI == 0) begin : g_utmi
-        UsbPhy dut (
+        UsbPhy #(.HS_EN(HS_EN)) dut (
             .i_clk(clk), .i_rst(rst),
             .i_utmi_data_out(utmi_data_out), .i_utmi_txvalid(utmi_txvalid), .o_utmi_txready(utmi_txready),
             .o_utmi_data_in(utmi_data_in), .o_utmi_rxactive(utmi_rxactive), .o_utmi_rxvalid(utmi_rxvalid),
