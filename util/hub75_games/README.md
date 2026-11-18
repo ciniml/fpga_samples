@@ -123,16 +123,22 @@ journalctl --user -u hub75-arcade         # ログ
 - **負荷:** ボードなしのスナップショットモード (`--snapshots`) で、x86 (Ryzen 9 3900X) は 1 秒分 (60 tick) の描画と音を
   いちばん重い fractal でも約 9 ms、ほかは 2〜3 ms で作る。RPi4 がこの 10 倍遅くても 60 fps に余裕がある見込み (実機未確認)
 
-## ゲームコントローラ (PS5 DualSense など)
+## ゲームコントローラ (PS5 DualSense、XInput のパッドなど)
 
-USB (Bluetooth でも可) でつなぐと、キーボードと同じように操作できる (`gamepad.rs`、evdev の `/dev/input/eventN` を
-ノンブロッキングで読む。抜き差しにも追従)。端末がなくても (バックグラウンドで起動しても) コントローラで遊べる。
-ssh ログインなどローカルの画面がないときは読み取り権限が要るので、udev ルールを 1 度入れる:
+デモを動かしている PC に USB (Bluetooth でも可) でつなぐと、キーボードと同じように操作できる (`gamepad.rs`、evdev の
+`/dev/input/eventN` をノンブロッキングで読む。抜き差しにも追従)。端末がなくても (バックグラウンドで起動しても)
+コントローラで遊べる。カーネルがゲームパッドと認識するもの (hid-playstation の DualSense、xpad の XInput パッドなど) なら
+同じボタン配置で使える。スティックとトリガの範囲 (DualSense は 0〜255、xpad はスティック ±32767) はデバイスから読み、
+L2 / R2 はボタンでもトリガの軸 (半分以上で押した扱い) でもよい。`padtest` で押したボタンがキー名で出る。
+ssh ログインなどローカルの画面がないときは読み取り権限が要るので、udev ルールを 1 度入れる (ゲームパッドすべて):
 
 ```
-echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0ce6|0df2", MODE="0666"' | sudo tee /etc/udev/rules.d/70-dualsense.rules
+echo 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0666"' | sudo tee /etc/udev/rules.d/70-gamepad.rules
 sudo udevadm control --reload && sudo udevadm trigger
 ```
+
+XInput のパッドでは A = ×、B = ○、X = △、Y = □、LB / RB = L1 / R1、BACK = クリエイト、START = OPTIONS、ガイド = PS
+(表の行)。
 
 | コントローラ | キー | stg | blocks | bricks | invaders |
 |---|---|---|---|---|---|

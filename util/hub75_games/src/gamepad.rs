@@ -1,27 +1,52 @@
-// A game controller (PS5 DualSense, or another one the kernel knows as a
-// gamepad) through evdev: /dev/input/eventN, read without blocking, found
-// again after it is unplugged. The kernel driver (hid-playstation) gives
-// the standard gamepad codes, over USB and Bluetooth alike. The device has
-// to be readable: a udev rule such as
-//   SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="054c",
-//   ATTRS{idProduct}=="0ce6|0df2", MODE="0666"
-// (/etc/udev/rules.d/70-dualsense.rules; a local desktop session gets it
-// anyway).
+// A game controller (PS5 DualSense, an XInput pad, or another one the
+// kernel knows as a gamepad) through evdev: /dev/input/eventN, read without
+// blocking, found again after it is unplugged. The kernel drivers
+// (hid-playstation, xpad, ...) give the standard gamepad codes, over USB and
+// Bluetooth alike; the stick and trigger ranges differ (0..255 on a
+// DualSense, -32768..32767 sticks and 0..255 / 0..1023 triggers from xpad),
+// so they are read from the device. The device has to be readable: a udev
+// rule such as
+//   SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0666"
+// (/etc/udev/rules.d/70-gamepad.rules; membership of the input group or a
+// local desktop session does it too).
 //
-// Buttons as keys: d-pad / left stick = arrows, cross = Space, circle and
-// triangle = B, square = A, L1 / R1 = Hold, options = Start, create = Pause,
-// PS = Home, L2 / R2 = volume down / up, L3 / R3 = mute. The volume
+// Buttons as keys: d-pad / left stick = arrows, cross (A) = Space, circle (B)
+// and triangle (X) = B, square (Y) = A, L1 / R1 = Hold, options (start) =
+// Start, create (back) = Pause, PS (guide) = Home, L2 / R2 = volume down /
+// up (a button or a trigger axis past half way), L3 / R3 = mute. The volume
 // buttons do not count as "any button" (the arcade's call to play).
 use crate::input::{Key, NKEYS};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
 const O_NONBLOCK: i32 = 0o4000;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const BTN_SOUTH: u16 = 0x130;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
+const ABS_Z: u16 = 2; // L2
+const ABS_RZ: u16 = 5; // R2
+
+extern "C" {
+    fn ioctl(fd: i32, req: std::os::raw::c_ulong, ...) -> i32;
+}
+
+/// the range of an axis (EVIOCGABS: struct input_absinfo, value min max
+/// fuzz flat resolution), 0..255 when the device does not say
+fn abs_range(f: &File, code: u16) -> (i32, i32) {
+    let mut info = [0i32; 6];
+    let req = (2 << 30) | (24 << 16) | (0x45 << 8) | (0x40 + code as std::os::raw::c_ulong);
+    let r = unsafe { ioctl(f.as_raw_fd(), req, info.as_mut_ptr()) };
+    if r < 0 || info[2] <= info[1] {
+        (0, 255)
+    } else {
+        (info[1], info[2])
+    }
+}
 
 /// the key of a button (evdev code)
 fn button(code: u16) -> Option<Key> {
@@ -46,6 +71,8 @@ pub struct Gamepad {
     next_scan: Instant,
     hat: (i32, i32),
     stick: (i32, i32), // -1, 0, 1 with hysteresis
+    trig: (bool, bool), // L2 / R2 axes past half way, with hysteresis
+    range: [(i32, i32); 6], // ABS_X..ABS_RZ
     buttons: Vec<u16>, // held
     keys: [bool; NKEYS],
 }
@@ -87,6 +114,8 @@ impl Gamepad {
             next_scan: Instant::now(),
             hat: (0, 0),
             stick: (0, 0),
+            trig: (false, false),
+            range: [(0, 255); 6],
             buttons: Vec::new(),
             keys: [false; NKEYS],
         };
@@ -102,6 +131,8 @@ impl Gamepad {
             next_scan: Instant::now() + Duration::from_secs(10 * 365 * 86400),
             hat: (0, 0),
             stick: (0, 0),
+            trig: (false, false),
+            range: [(0, 255); 6],
             buttons: Vec::new(),
             keys: [false; NKEYS],
         }
@@ -114,6 +145,9 @@ impl Gamepad {
     fn scan(&mut self) {
         self.next_scan = Instant::now() + Duration::from_secs(2);
         if let Some((f, name)) = find() {
+            for (c, r) in self.range.iter_mut().enumerate() {
+                *r = abs_range(&f, c as u16);
+            }
             self.dev = Some(f);
             self.name = name;
         }
@@ -162,8 +196,10 @@ impl Gamepad {
                     EV_ABS => match code {
                         0x10 => self.hat.0 = v.signum(),
                         0x11 => self.hat.1 = v.signum(),
-                        0 => self.stick.0 = axis(self.stick.0, v),
-                        1 => self.stick.1 = axis(self.stick.1, v),
+                        ABS_X => self.stick.0 = axis(self.stick.0, unit(self.range[0], v) * 2.0 - 1.0),
+                        ABS_Y => self.stick.1 = axis(self.stick.1, unit(self.range[1], v) * 2.0 - 1.0),
+                        ABS_Z => self.trig.0 = trigger(self.trig.0, unit(self.range[2], v)),
+                        ABS_RZ => self.trig.1 = trigger(self.trig.1, unit(self.range[5], v)),
                         _ => {}
                     },
                     _ => {}
@@ -178,6 +214,7 @@ impl Gamepad {
         self.dev = None;
         self.hat = (0, 0);
         self.stick = (0, 0);
+        self.trig = (false, false);
         self.buttons.clear();
         self.next_scan = Instant::now() + Duration::from_secs(1);
     }
@@ -195,6 +232,8 @@ impl Gamepad {
                 now[k as usize] = true;
             }
         }
+        now[Key::VolDown as usize] |= self.trig.0;
+        now[Key::VolUp as usize] |= self.trig.1;
         for (i, (&a, &b)) in self.keys.iter().zip(now.iter()).enumerate() {
             if a != b {
                 f(KEYS[i], b);
@@ -207,13 +246,27 @@ impl Gamepad {
 const KEYS: [Key; NKEYS] =
     [Key::Left, Key::Right, Key::Up, Key::Down, Key::A, Key::B, Key::Space, Key::Hold, Key::Start, Key::Pause, Key::Quit, Key::Home, Key::VolDown, Key::VolUp, Key::Mute];
 
-/// a stick axis (0..255, 128 centre) to -1 / 0 / 1, with hysteresis
-fn axis(old: i32, v: i32) -> i32 {
+/// an axis value as 0..1 of its range
+fn unit((lo, hi): (i32, i32), v: i32) -> f32 {
+    ((v - lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0)
+}
+
+/// a stick axis (-1..1) to -1 / 0 / 1, with hysteresis
+fn axis(old: i32, v: f32) -> i32 {
     match old {
-        -1 if v < 100 => -1,
-        1 if v > 156 => 1,
-        _ if v < 64 => -1,
-        _ if v > 192 => 1,
+        -1 if v < -0.22 => -1,
+        1 if v > 0.22 => 1,
+        _ if v < -0.5 => -1,
+        _ if v > 0.5 => 1,
         _ => 0,
+    }
+}
+
+/// a trigger axis (0..1) to pressed, with hysteresis
+fn trigger(old: bool, v: f32) -> bool {
+    if old {
+        v > 0.3
+    } else {
+        v > 0.5
     }
 }
