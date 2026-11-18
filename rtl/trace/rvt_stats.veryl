@@ -36,6 +36,10 @@
  *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, timestamp}, oldest first,
  *             meta = {16'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
  *  1424..1487 traps: 16 x {pc, tval, timestamp, meta}, oldest first
+ *  1488, 1489 marker: the latest marker trap's tval / markers seen since reset (not part of
+ *             the 1488-word dumps). A marker is an illegal-instruction trap whose tval (the
+ *             instruction word) is 0x5A_xxx_00B (custom-0 opcode, rd = 0, id = tval[23:12]):
+ *             software on the traced CPU executes one to label what it is doing
  * Timestamps are the clk cycle counter. recent_n / traps_n = valid entries:
  * the newest (last) ones; the older slots are stale when fewer records
  * arrived in the interval. A record in the clock of the snapshot belongs to
@@ -363,6 +367,31 @@ pub module rvt_stats (
         }
     }
 
+    // ---- marker (see the word map): latched so that it survives the 16-entry trap ring ----
+    let is_mark: 'p logic     = i_rec_valid && i_rec_trap && i_rec_cause == 6'd2 && i_rec_tval[31:24] == 8'h5A
+        && i_rec_tval[11:0] == 12'h00B;
+    var mk_val : 'p logic<32>;
+    var mk_cnt : 'p logic<32>;
+    var mk_sv  : 'p logic<32>; // latched at the snapshot
+    var mk_sc  : 'p logic<32>;
+    always_ff (clk, rst) {
+        if_reset {
+            mk_val = 32'd0;
+            mk_cnt = 32'd0;
+            mk_sv  = 32'd0;
+            mk_sc  = 32'd0;
+        } else {
+            if is_mark {
+                mk_val = i_rec_tval;
+                mk_cnt = mk_cnt + 32'd1;
+            }
+            if snap {
+                mk_sv = if is_mark ? i_rec_tval : mk_val;
+                mk_sc = if is_mark ? mk_cnt + 32'd1 : mk_cnt;
+            }
+        }
+    }
+
     // ---- host side: done pulse and read mux ----
     var done_s: 'h logic<3>;
     unsafe (cdc) {
@@ -379,12 +408,14 @@ pub module rvt_stats (
     // ring read addresses: entry e (oldest first) -> slot wp + e
     assign ra_rec = h_addr - 11'd1168; // 0..255
     assign ra_trp = h_addr - 11'd1424; // 0..63
-    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps
+    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps 6 marker
     var wsel_q: 'h logic<2> ;
     var sc_q  : 'h logic<32>;
+    var mk_q  : 'h logic<32>;
     unsafe (cdc) {
         always_ff (hclk) {
             sc_q   = sc[h_addr[3:0]];
+            mk_q   = if h_addr[0] ? mk_sc : mk_sv;
             wsel_q = h_addr[1:0];
             sel_q  = switch {
                 h_addr <: 11'd16  : 3'd0,
@@ -392,7 +423,8 @@ pub module rvt_stats (
                 h_addr <: 11'd144 : 3'd2,
                 h_addr <: 11'd1168: 3'd3,
                 h_addr <: 11'd1424: 3'd4,
-                default           : 3'd5,
+                h_addr <: 11'd1488: 3'd5,
+                default           : 3'd6,
             };
         }
     }
@@ -403,7 +435,8 @@ pub module rvt_stats (
             3'd2   : h_data = hd_trap;
             3'd3   : h_data = hd_hot;
             3'd4   : h_data = r_q[{wsel_q, 5'd0}+:32];
-            default: h_data = t_q[{wsel_q, 5'd0}+:32];
+            3'd5   : h_data = t_q[{wsel_q, 5'd0}+:32];
+            default: h_data = mk_q;
         }
     }
 }
