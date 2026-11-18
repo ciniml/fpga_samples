@@ -93,12 +93,25 @@ life fractal fountain aquarium`。arcade の「デモをえらぶ」は常に全
 展示 PC の自動起動では `~/exhibit/hub75_games/arcade.env` に `ARCADE_ARGS=--playlist edgetech` と書いてサービスを
 再起動する (ファイルがなければエレキ万博用)。
 
-## 展示用 PC (deltaflyer / Raspberry Pi 4) への導入
+## 展示用 PC (deltaflyer / Raspberry Pi) への導入
 
 展示用の mini PC (Ubuntu 22.04、glibc が古いので musl の静的リンクで配る) には `./deploy.sh [ホスト]` (既定
-`deltaflyer.local`) で入れる: ホストの CPU を ssh で調べて x86_64 / aarch64 向けにビルドし、`~/exhibit/hub75_games/bin` に
-コピーして、systemd のユーザーサービス `hub75-arcade` (arcade、起動時に自動で開始、落ちたら 3 秒後に再起動。
-`tools/hub75-arcade.service`、初回はここで登録と linger の設定もする) を再起動する。サービスは
+`deltaflyer.local`) で入れる: ホストの CPU を ssh で調べて x86_64 / aarch64 向けにビルドし、`~/exhibit/hub75_games` に
+コピーして、そこで `install.sh` (`tools/install.sh`) を ssh 越しに実行する。`install.sh` は
+
+- コントローラの udev ルール (`tools/70-gamepad.rules` → `/etc/udev/rules.d/70-gamepad.rules`) を、無いか内容が違うときだけ
+  入れる (このときと linger の設定に sudo のパスワードを聞く。同じなら聞かない)
+- systemd のユーザーサービス `hub75-arcade` (arcade、起動時に自動で開始、落ちたら 3 秒後に再起動。
+  `tools/hub75-arcade.service`) を登録して再起動する
+
+ssh で届かないホスト (会場の RPi など) には、`./deploy.sh --bundle [aarch64|x86_64]` (既定 aarch64) で
+`target/hub75_games-aarch64.tar.gz` を作って USB メモリなどで持っていき、ホストで
+
+```
+mkdir -p ~/exhibit && tar xzf hub75_games-aarch64.tar.gz -C ~/exhibit && ~/exhibit/hub75_games/install.sh
+```
+
+とすれば同じになる (静的バイナリなのでホストに Rust などは要らない。`arcade.env` はホスト側のものが残る)。サービスは
 
 ```
 systemctl --user status hub75-arcade      # 状態
@@ -107,9 +120,9 @@ systemctl --user disable hub75-arcade     # 自動起動をやめる
 journalctl --user -u hub75-arcade         # ログ
 ```
 
-パネル用の NIC (192.168.10.1) とコントローラの udev ルール (下) はその PC 側で設定する。
+パネル用の NIC (192.168.10.1) はその PC 側で設定する。
 
-**Raspberry Pi 4 をホストにする場合:** 64 bit の Raspberry Pi OS (aarch64) で、`./deploy.sh <RPi のホスト名>` で同じように入る
+**Raspberry Pi (3 / 4) をホストにする場合:** 64 bit の Raspberry Pi OS (aarch64) で、`./deploy.sh <RPi のホスト名>` で同じように入る
 (`aarch64-unknown-linux-musl` の静的バイナリ。リンカは Rust 付属の `rust-lld` (`.cargo/config.toml`) なのでクロスの gcc は不要。
 初めてなら `rustup target add aarch64-unknown-linux-musl`)。32 bit の OS (armv7 のユーザーランド) では動かない。
 
@@ -118,8 +131,8 @@ journalctl --user -u hub75-arcade         # ログ
   sudo nmcli con add type ethernet ifname eth0 con-name fpga ipv4.method manual ipv4.addresses 192.168.10.1/24 ipv6.method disabled
   ```
   ボードの電源が落ちてリンクが切れるとアドレスが消え、arcade は終了して 3 秒ごとに起動し直す。電源が戻れば自動で表示が再開する
-- **コントローラ:** 下の udev ルールを置く (ユーザーが `input` グループならなくても読める)
-- **linger:** deploy.sh が `loginctl enable-linger` を試す。権限がないと言われたら `sudo loginctl enable-linger $USER`
+- **コントローラ:** udev ルールは `install.sh` が入れる (ユーザーが `input` グループならなくても読める)
+- **linger:** `install.sh` が `loginctl enable-linger` を試し、だめなら sudo で設定する
 - **負荷:** ボードなしのスナップショットモード (`--snapshots`) で、x86 (Ryzen 9 3900X) は 1 秒分 (60 tick) の描画と音を
   いちばん重い fractal でも約 9 ms、ほかは 2〜3 ms で作る。RPi4 がこの 10 倍遅くても 60 fps に余裕がある見込み (実機未確認)
 
@@ -130,7 +143,8 @@ journalctl --user -u hub75-arcade         # ログ
 コントローラで遊べる。カーネルがゲームパッドと認識するもの (hid-playstation の DualSense、xpad の XInput パッドなど) なら
 同じボタン配置で使える。スティックとトリガの範囲 (DualSense は 0〜255、xpad はスティック ±32767) はデバイスから読み、
 L2 / R2 はボタンでもトリガの軸 (半分以上で押した扱い) でもよい。`padtest` で押したボタンがキー名で出る。
-ssh ログインなどローカルの画面がないときは読み取り権限が要るので、udev ルールを 1 度入れる (ゲームパッドすべて):
+ssh ログインなどローカルの画面がないときは読み取り権限が要るので、udev ルールを 1 度入れる (ゲームパッドすべて。
+展示用 PC には deploy.sh / `install.sh` が入れる):
 
 ```
 echo 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0666"' | sudo tee /etc/udev/rules.d/70-gamepad.rules

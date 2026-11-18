@@ -1,0 +1,3 @@
+# every gamepad (DualSense, XInput pads...) readable without a local login:
+# the arcade runs as a user service at boot (installed by tools/install.sh)
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0666"
