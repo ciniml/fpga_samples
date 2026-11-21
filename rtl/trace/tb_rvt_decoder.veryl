@@ -15,6 +15,9 @@
  * rvt_scall   : simulation (rv32mi-p-scall): traps with tval, privilege changes
  * rvt_irq     : simulation (test_irq, no instruction words): interrupts
  * rvt_corrupt / rvt_corrupt2 : damaged streams (error / resync paths)
+ * rvt_pipe    : simulation (riscv-veryl test_div_flush, encoder PIPE = 1): STALL
+ *               packets, cycles by reason checked (pipe_stall.mem)
+ * rvt_pipe_corrupt : the same stream damaged
  */
 module TbRvtDecoder {}
 
@@ -71,5 +74,19 @@ endmodule
 embed (inline) sv{{{
 module rvt_corrupt2;
     rvt_decoder_body #(.VEC("corrupt2"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_pipe)]
+embed (inline) sv{{{
+module rvt_pipe;
+    rvt_decoder_body #(.VEC("pipe"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_pipe_corrupt)]
+embed (inline) sv{{{
+module rvt_pipe_corrupt;
+    rvt_decoder_body #(.VEC("pipe_corrupt"), .RUN(1)) body();
 endmodule
 }}}

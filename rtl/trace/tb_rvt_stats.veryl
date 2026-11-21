@@ -34,3 +34,17 @@ module rvt_stats_scall;
     rvt_stats_body #(.VEC("scall"), .RUN(1)) body();
 endmodule
 }}}
+
+#[test(rvt_stats_pipe)]
+embed (inline) sv{{{
+module rvt_stats_pipe;
+    rvt_stats_body #(.VEC("pipe"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_stats_pipe_corrupt)]
+embed (inline) sv{{{
+module rvt_stats_pipe_corrupt;
+    rvt_stats_body #(.VEC("pipe_corrupt"), .RUN(1)) body();
+endmodule
+}}}

@@ -31,15 +31,21 @@
  *        4  traps                             12  clk cycle counter at that TIME
  *        5  SYNC packets                      13  hot_base
  *        6  decode errors                     14  {16'b0, hot_mask[3:0], 4'b0, 3'b0, hot_shift[4:0]}
- *        7  records flagged lost              15  {synced, wmode, 14'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
+ *        7  records flagged lost              15  {synced, wmode, pmode, 13'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
  *    16..79   mix,  80..143 trap,  144..1167 hot
  *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, timestamp}, oldest first,
- *             meta = {16'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
+ *             meta = {gap[7:0], gwhy[2:0], 5'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
+ *             gap = STALL cycles since the previous record (saturates at 255), gwhy = the
+ *             reason of the longest run among them (pipeline trace, 0 without it)
  *  1424..1487 traps: 16 x {pc, tval, timestamp, meta}, oldest first
  *  1488, 1489 marker: the latest marker trap's tval / markers seen since reset (not part of
  *             the 1488-word dumps). A marker is an illegal-instruction trap whose tval (the
  *             instruction word) is 0x5A_xxx_00B (custom-0 opcode, rd = 0, id = tval[23:12]):
  *             software on the traced CPU executes one to label what it is doing
+ *  1490..1497 pipeline trace: cycles of the interval in which the CPU retired nothing, by
+ *             reason (FETCH STRADDLE RAW BRANCH REDIRECT LOAD STORE EXBUSY) from the STALL
+ *             packets; with instructions + traps (words 3, 4) they add up to the CPU cycles
+ *             (riscv-veryl doc/pipeline_trace.md)
  * Timestamps are the clk cycle counter. recent_n / traps_n = valid entries:
  * the newest (last) ones; the older slots are stale when fewer records
  * arrived in the interval. A record in the clock of the snapshot belongs to
@@ -66,6 +72,10 @@ pub module rvt_stats (
     i_time_icount: input 'p logic<32>,
     i_time_cycle : input 'p logic<32>,
     i_time_wmode : input 'p logic    ,
+    i_time_pmode : input 'p logic    ,
+    i_stall_valid: input 'p logic    ,
+    i_stall_why  : input 'p logic<3> ,
+    i_stall_n    : input 'p logic<9> ,
     i_sync       : input 'p logic    ,
     i_err        : input 'p logic    ,
     i_synced     : input 'p logic    ,
@@ -201,8 +211,30 @@ pub module rvt_stats (
     var tcnt_s: 'p logic<5> ;
     var cyc   : 'p logic<32>; // free-running clk counter
 
+    // STALL cycles since the previous record and the reason of the longest run
+    var g_n  : 'p logic<8>;
+    var g_max: 'p logic<9>;
+    var g_why: 'p logic<3>;
+    let g_sum: 'p logic<10> = {2'b0, g_n} + {1'b0, i_stall_n};
+    always_ff (clk, rst) {
+        if_reset {
+            g_n   = 8'd0;
+            g_max = 9'd0;
+            g_why = 3'd0;
+        } else if i_rec_valid || i_err {
+            g_n   = 8'd0;
+            g_max = 9'd0;
+            g_why = 3'd0;
+        } else if i_stall_valid {
+            g_n = if g_sum >: 10'd255 ? 8'd255 : g_sum[7:0];
+            if i_stall_n >: g_max {
+                g_max = i_stall_n;
+                g_why = i_stall_why;
+            }
+        }
+    }
     let meta   : 'p logic<32>  = {
-        16'd0, i_rec_lost, i_rec_trap, i_rec_priv, i_rec_c32, i_rec_cls, i_rec_wv, i_rec_tv, i_rec_cause
+        g_n, g_why, 5'd0, i_rec_lost, i_rec_trap, i_rec_priv, i_rec_c32, i_rec_cls, i_rec_wv, i_rec_tv, i_rec_cause
     };
     let r_wdata: 'p logic<128> = {cyc, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
     let t_wdata: 'p logic<128> = {meta, cyc, i_rec_tval, i_rec_pc};
@@ -256,6 +288,9 @@ pub module rvt_stats (
     var t_cyc   : 'p logic<32>     ;
     var t_at    : 'p logic<32>     ;
     var wmode   : 'p logic         ;
+    var pmode   : 'p logic         ;
+    var c_st    : 'p logic<32> [8] ; // STALL cycles by reason
+    var st_s    : 'p logic<32> [8] ; // latched at the snapshot
     var sc      : 'p logic<32> [16]; // latched at the snapshot
     var busy    : 'p logic         ;
     var done_tog: 'p logic         ;
@@ -284,8 +319,13 @@ pub module rvt_stats (
             t_cyc  = 32'd0;
             t_at   = 32'd0;
             wmode  = 1'b0;
+            pmode  = 1'b0;
             for i in 0..16 {
                 sc[i] = 32'd0;
+            }
+            for i in 0..8 {
+                c_st[i] = 32'd0;
+                st_s[i] = 32'd0;
             }
             busy     = 1'b0;
             done_tog = 1'b0;
@@ -321,6 +361,10 @@ pub module rvt_stats (
                 t_cyc  = i_time_cycle;
                 t_at   = cyc;
                 wmode  = i_time_wmode;
+                pmode  = i_time_pmode;
+            }
+            if i_stall_valid {
+                c_st[i_stall_why] = c_st[i_stall_why] + {23'd0, i_stall_n};
             }
             if snap {
                 // latch the interval (an event in this clock is in the next one)
@@ -339,7 +383,11 @@ pub module rvt_stats (
                 sc[12] = t_at;
                 sc[13] = hot_base;
                 sc[14] = {16'd0, hot_mask, 4'd0, 3'd0, hot_shift};
-                sc[15] = {i_synced, wmode, 14'd0, 3'd0, tcnt, 1'b0, rcnt};
+                sc[15] = {i_synced, wmode, pmode, 13'd0, 3'd0, tcnt, 1'b0, rcnt};
+                for i in 0..8 {
+                    st_s[i] = c_st[i];
+                    c_st[i] = if i_stall_valid && i_stall_why == i ? {23'd0, i_stall_n} : 32'd0;
+                }
                 c_ivl  = 32'd1;
                 c_inst = if is_inst ? 32'd1 : 32'd0;
                 c_trap = if i_rec_valid && i_rec_trap ? 32'd1 : 32'd0;
@@ -408,13 +456,16 @@ pub module rvt_stats (
     // ring read addresses: entry e (oldest first) -> slot wp + e
     assign ra_rec = h_addr - 11'd1168; // 0..255
     assign ra_trp = h_addr - 11'd1424; // 0..63
-    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps 6 marker
+    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps 6 marker 7 stall
     var wsel_q: 'h logic<2> ;
     var sc_q  : 'h logic<32>;
     var mk_q  : 'h logic<32>;
+    var st_q  : 'h logic<32>;
+    let st_a  : 'h logic<11> = h_addr - 11'd1490;
     unsafe (cdc) {
         always_ff (hclk) {
             sc_q   = sc[h_addr[3:0]];
+            st_q   = st_s[st_a[2:0]];
             mk_q   = if h_addr[0] ? mk_sc : mk_sv;
             wsel_q = h_addr[1:0];
             sel_q  = switch {
@@ -424,7 +475,8 @@ pub module rvt_stats (
                 h_addr <: 11'd1168: 3'd3,
                 h_addr <: 11'd1424: 3'd4,
                 h_addr <: 11'd1488: 3'd5,
-                default           : 3'd6,
+                h_addr <: 11'd1490: 3'd6,
+                default           : 3'd7,
             };
         }
     }
@@ -436,7 +488,8 @@ pub module rvt_stats (
             3'd3   : h_data = hd_hot;
             3'd4   : h_data = r_q[{wsel_q, 5'd0}+:32];
             3'd5   : h_data = t_q[{wsel_q, 5'd0}+:32];
-            default: h_data = mk_q;
+            3'd6   : h_data = mk_q;
+            default: h_data = st_q;
         }
     }
 }

@@ -11,13 +11,19 @@
  *
  * Packets (all multi-byte values little endian):
  *   0LCCCW00            INST   [+ instruction word 2 B (L=0) / 4 B (L=1) if W]
+ *   0RRRNNN1            STALL  pipeline trace (riscv-veryl doc/pipeline_trace.md):
+ *                              NNN+1 cycles (NNN=7: 8 + 1 length byte) before the
+ *                              next INST / TRAP in which the CPU retired nothing,
+ *                              for reason RRR (FETCH STRADDLE RAW BRANCH REDIRECT
+ *                              LOAD STORE EXBUSY)
  *   10PP0SSS            JUMP   SSS=1..3: signed halfword offset from the
  *                              previous record's pc, SSS=4: absolute pc 4 B;
  *                              target pc / privilege PP of the next record
  *   110ICCCC            TRAP   [+ tval 4 B for exceptions 0,1,2,4,5,6,7,12,13,15]
  *   11100000            FLUSH  (the previous INST committed SFENCE.VMA / satp / FENCE.I)
  *   K23.7 (F7)          SYNC   flags {bit2 lost, bit1:0 priv}, pc 4 B
- *   K27.7 (FB)          TIME   ver/mode {7:4 ver = 1, bit0 W}, icount 4 B, cycle 4 B
+ *   K27.7 (FB)          TIME   ver/mode {7:4 ver = 1, bit1 P, bit0 W}, icount 4 B, cycle 4 B
+ *                              (P: STALL packets are sent)
  * K28.5 commas / K28.3 fillers are skipped anywhere. Any other byte that does
  * not fit, an 8b10b error (in_err) or a pc that cannot be predicted (a record
  * after a trap without a JUMP) is a decode error: the state is dropped and
@@ -56,6 +62,12 @@ pub module rvt_decoder (
     o_time_icount: output logic<32>, // instructions retired (dropped ones included)
     o_time_cycle : output logic<32>, // CPU cycles
     o_time_wmode : output logic    , // transmitter sends instruction words
+    o_time_pmode : output logic    , // transmitter sends STALL packets
+
+    // STALL run (pipeline trace)
+    o_stall_valid: output logic   ,
+    o_stall_why  : output logic<3>,
+    o_stall_n    : output logic<9>, // cycles, 1 .. 263
 
     o_sync  : output logic, // pulse: SYNC decoded
     o_err   : output logic, // pulse: decode error (resynchronising)
@@ -73,6 +85,7 @@ pub module rvt_decoder (
         INST,
         JUMP,
         TRAP,
+        STALL,
     }
 
     let is_k: logic    = in_word[8];
@@ -158,14 +171,19 @@ pub module rvt_decoder (
             o_time_icount = 32'd0;
             o_time_cycle  = 32'd0;
             o_time_wmode  = 1'b0;
+            o_time_pmode  = 1'b0;
+            o_stall_valid = 1'b0;
+            o_stall_why   = 3'd0;
+            o_stall_n     = 9'd0;
             o_sync        = 1'b0;
             o_err         = 1'b0;
         } else {
             o_rec_valid  = 1'b0;
             o_flush      = 1'b0;
-            o_time_valid = 1'b0;
-            o_sync       = 1'b0;
-            o_err        = 1'b0;
+            o_time_valid  = 1'b0;
+            o_stall_valid = 1'b0;
+            o_sync        = 1'b0;
+            o_err         = 1'b0;
             if in_valid && !idle {
                 if in_err || (is_k && b != K_SYNC && b != K_TIME) {
                     // link error, or an unknown K code
@@ -193,8 +211,14 @@ pub module rvt_decoder (
                             Pkt::TIME: {
                                 o_time_valid  = 1'b1;
                                 o_time_wmode  = acc_n[0];
+                                o_time_pmode  = acc_n[1];
                                 o_time_icount = acc_n[39:8];
                                 o_time_cycle  = acc_n[71:40];
+                            }
+                            Pkt::STALL: {
+                                o_stall_valid = 1'b1;
+                                o_stall_why   = hdr[6:4];
+                                o_stall_n     = {1'b0, acc_n[7:0]} + 9'd8;
                             }
                             Pkt::JUMP: {
                                 tgt_valid = 1'b1;
@@ -249,7 +273,23 @@ pub module rvt_decoder (
                         pkt  = if b == K_SYNC ? Pkt::SYNC : Pkt::TIME;
                         need = if b == K_SYNC ? 4'd5 : 4'd9;
                     } else if synced {
-                        if !b[7] {
+                        if !b[7] && b[0] {
+                            // STALL
+                            if b[3:1] == 3'd7 {
+                                pkt  = Pkt::STALL;
+                                need = 4'd1;
+                            } else {
+                                o_stall_valid = 1'b1;
+                                o_stall_why   = b[6:4];
+                                o_stall_n     = {6'd0, b[3:1]} + 9'd1;
+                            }
+                        } else if !b[7] && b[1] {
+                            // reserved (0xxxxx10)
+                            o_err     = 1'b1;
+                            synced    = 1'b0;
+                            exp_valid = 1'b0;
+                            tgt_valid = 1'b0;
+                        } else if !b[7] {
                             // INST
                             if !rec_ok {
                                 o_err     = 1'b1;

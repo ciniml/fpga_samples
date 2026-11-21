@@ -513,6 +513,9 @@ module top(
     wire [2:0]  rv_rec_cls;
     wire [5:0]  rv_rec_cause;
     wire        rv_time_valid, rv_time_wmode, rv_sync, rv_err, rv_synced;
+    wire        rv_time_pmode, rv_stall_valid;     // pipeline trace (STALL packets)
+    wire [2:0]  rv_stall_why;
+    wire [8:0]  rv_stall_n;
     rvt_decoder u_rvt_dec(
         .clk(pclk_rx), .rst(rx_reset),
         .in_valid(rx_word_en), .in_word(rx_data[8:0]), .in_err(rx_decerr),
@@ -521,7 +524,9 @@ module top(
         .o_rec_cause(rv_rec_cause), .o_rec_tv(rv_rec_tv), .o_rec_tval(rv_rec_tval), .o_rec_lost(rv_rec_lost),
         .o_flush(),
         .o_time_valid(rv_time_valid), .o_time_icount(rv_time_icount), .o_time_cycle(rv_time_cycle),
-        .o_time_wmode(rv_time_wmode), .o_sync(rv_sync), .o_err(rv_err), .o_synced(rv_synced));
+        .o_time_wmode(rv_time_wmode), .o_time_pmode(rv_time_pmode),
+        .o_stall_valid(rv_stall_valid), .o_stall_why(rv_stall_why), .o_stall_n(rv_stall_n),
+        .o_sync(rv_sync), .o_err(rv_err), .o_synced(rv_synced));
     wire        rv_snap, rv_done, rv_tx_valid, rv_tx_busy;
     wire [7:0]  rv_tx_data;
     wire [31:0] rv_hot_base, rv_hdata;
@@ -534,7 +539,9 @@ module top(
         .i_rec_c32(rv_rec_c32), .i_rec_cls(rv_rec_cls), .i_rec_wv(rv_rec_wv), .i_rec_word(rv_rec_word),
         .i_rec_cause(rv_rec_cause), .i_rec_tv(rv_rec_tv), .i_rec_tval(rv_rec_tval), .i_rec_lost(rv_rec_lost),
         .i_time_valid(rv_time_valid), .i_time_icount(rv_time_icount), .i_time_cycle(rv_time_cycle),
-        .i_time_wmode(rv_time_wmode), .i_sync(rv_sync), .i_err(rv_err), .i_synced(rv_synced),
+        .i_time_wmode(rv_time_wmode), .i_time_pmode(rv_time_pmode),
+        .i_stall_valid(rv_stall_valid), .i_stall_why(rv_stall_why), .i_stall_n(rv_stall_n),
+        .i_sync(rv_sync), .i_err(rv_err), .i_synced(rv_synced),
         .hclk(clk_sys), .hrst(rst_sys), .h_snap(rv_snap), .h_done(rv_done),
         .h_hot_base(rv_hot_base), .h_hot_shift(rv_hot_shift), .h_hot_mask(rv_hot_mask),
         .h_addr(rv_haddr), .h_data(rv_hdata));

@@ -22,17 +22,24 @@ module rvt_decoder_body #(
     logic [1:0]  rpriv;
     logic [2:0]  rcls;
     logic [5:0]  rcause;
+    logic        tpm, stv;
+    logic [2:0]  stwhy;
+    logic [8:0]  stn;
     rvt_decoder dut (
         .clk(clk), .rst(rst), .in_valid(in_valid), .in_word(in_word), .in_err(in_err),
         .o_rec_valid(rv), .o_rec_trap(rtrap), .o_rec_pc(rpc), .o_rec_priv(rpriv), .o_rec_c32(rc32),
         .o_rec_cls(rcls), .o_rec_wv(rwv), .o_rec_word(rword), .o_rec_cause(rcause), .o_rec_tv(rtv),
         .o_rec_tval(rtval), .o_rec_lost(rlost), .o_flush(flush),
         .o_time_valid(tv), .o_time_icount(ticount), .o_time_cycle(tcycle), .o_time_wmode(twm),
+        .o_time_pmode(tpm), .o_stall_valid(stv), .o_stall_why(stwhy), .o_stall_n(stn),
         .o_sync(sync), .o_err(err), .o_synced(synced));
 
     int nrec = 0, nexp = 0, nw = 0, fails = 0, ntime = 0, nerr = 0;
+    longint unsigned stall[8];
+    initial foreach (stall[i]) stall[i] = 0;
     always @(posedge clk) if (RUN && !rst) begin
         if (tv) ntime++;
+        if (stv) stall[stwhy] += stn;
         if (err) nerr++;
         if (rv) begin
             logic [113:0] e;
@@ -77,6 +84,21 @@ module rvt_decoder_body #(
         end
         @(posedge clk); in_valid <= 0;
         repeat (4) @(posedge clk);
+        // pipeline trace vectors: STALL cycles by reason (<VEC>_stall.mem, one hex per line)
+        fd = $fopen({VEC, "_stall.mem"}, "r");
+        if (fd != 0) begin
+            for (int i = 0; i < 8; i++) begin
+                longint unsigned want;
+                r = $fscanf(fd, "%h\n", want);
+                if (stall[i] != want) begin
+                    $display("[rvt_decoder %s] STALL reason %0d: %0d cycles, expected %0d", VEC, i, stall[i], want);
+                    fails++;
+                end
+            end
+            $fclose(fd);
+            $display("[rvt_decoder %s] STALL cycles %0d %0d %0d %0d %0d %0d %0d %0d", VEC,
+                     stall[0], stall[1], stall[2], stall[3], stall[4], stall[5], stall[6], stall[7]);
+        end
         $display("[rvt_decoder %s] %0d words, %0d records (expected %0d), %0d TIME, %0d errors, %0d mismatches",
                  VEC, nw, nrec, nexp, ntime, nerr, fails);
         if (fails != 0 || nrec != nexp || nexp == 0) $fatal(1, "[rvt_decoder %s] FAIL", VEC);

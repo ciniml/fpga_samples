@@ -25,12 +25,16 @@ module rvt_stats_body #(
     logic [1:0]  rpriv;
     logic [2:0]  rcls;
     logic [5:0]  rcause;
+    logic        tpm, stv;
+    logic [2:0]  stwhy;
+    logic [8:0]  stn;
     rvt_decoder dec (
         .clk(clk), .rst(rst), .in_valid(in_valid), .in_word(in_word), .in_err(in_err),
         .o_rec_valid(rv), .o_rec_trap(rtrap), .o_rec_pc(rpc), .o_rec_priv(rpriv), .o_rec_c32(rc32),
         .o_rec_cls(rcls), .o_rec_wv(rwv), .o_rec_word(rword), .o_rec_cause(rcause), .o_rec_tv(rtv),
         .o_rec_tval(rtval), .o_rec_lost(rlost), .o_flush(flush),
         .o_time_valid(tv), .o_time_icount(ticount), .o_time_cycle(tcycle), .o_time_wmode(twm),
+        .o_time_pmode(tpm), .o_stall_valid(stv), .o_stall_why(stwhy), .o_stall_n(stn),
         .o_sync(sync), .o_err(err), .o_synced(synced));
 
     logic        snap, done, h_rx_valid = 0, tx_valid, tx_ready = 0, tx_busy;
@@ -44,7 +48,9 @@ module rvt_stats_body #(
         .i_rec_valid(rv), .i_rec_trap(rtrap), .i_rec_pc(rpc), .i_rec_priv(rpriv), .i_rec_c32(rc32),
         .i_rec_cls(rcls), .i_rec_wv(rwv), .i_rec_word(rword), .i_rec_cause(rcause), .i_rec_tv(rtv),
         .i_rec_tval(rtval), .i_rec_lost(rlost), .i_time_valid(tv), .i_time_icount(ticount),
-        .i_time_cycle(tcycle), .i_time_wmode(twm), .i_sync(sync), .i_err(err), .i_synced(synced),
+        .i_time_cycle(tcycle), .i_time_wmode(twm), .i_time_pmode(tpm),
+        .i_stall_valid(stv), .i_stall_why(stwhy), .i_stall_n(stn),
+        .i_sync(sync), .i_err(err), .i_synced(synced),
         .hclk(hclk), .hrst(rst), .h_snap(snap), .h_done(done),
         .h_hot_base(hot_base), .h_hot_shift(hot_shift), .h_hot_mask(hot_mask),
         .h_addr(h_addr), .h_data(h_data));
@@ -148,6 +154,30 @@ module rvt_stats_body #(
                     check($sformatf("traplog[%0d].cause", slot), w[1424 + 4*slot + 3][5:0], exp_r[i][37:32]);
                 end
                 k++;
+            end
+        end
+        // pipeline trace vectors: per-reason STALL cycles (words 1490..1497, beyond the
+        // 'V' dump, read from the latched registers) and the per-record gap in meta
+        fd = $fopen({VEC, "_stall.mem"}, "r");
+        if (fd != 0) begin
+            int r;
+            logic [11:0] gap [MAXR];
+            for (int i = 0; i < 8; i++) begin
+                longint unsigned want;
+                r = $fscanf(fd, "%h\n", want);
+                check($sformatf("stall[%0d]", i), st.st_s[i], want);
+            end
+            $fclose(fd);
+            check("pmode", w[15][29], 1);
+            fd = $fopen({VEC, "_gap.mem"}, "r");
+            for (int i = 0; i < nexp; i++) r = $fscanf(fd, "%h\n", gap[i]);
+            $fclose(fd);
+            for (int k = 0; k < int'(w[15][6:0]); k++) begin
+                int rn, slot;
+                rn = w[15][6:0];
+                slot = 64 - rn + k;
+                check($sformatf("recent[%0d].gap", k), w[1168 + 4*slot + 2][31:24], gap[nexp - rn + k][11:4]);
+                check($sformatf("recent[%0d].gwhy", k), w[1168 + 4*slot + 2][23:21], gap[nexp - rn + k][2:0]);
             end
         end
         $display("[rvt_stats %s] snapshot: %0d instructions, %0d traps, %0d SYNC, %0d errors, %0d TIME, hot in window %0d",
