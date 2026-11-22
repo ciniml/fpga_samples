@@ -21,7 +21,16 @@ if [ "${1:-}" = "--regen" ]; then REGEN=1; shift; fi
 BOARDS=("$@")
 [ ${#BOARDS[@]} -eq 0 ] && BOARDS=(Pmod_DP_Main Pmod_DP_TypeC Pmod_DP_AUX)
 declare -A GEN=([Pmod_DP_Main]=gen_pcb_main.py [Pmod_DP_TypeC]=gen_pcb_typec.py [Pmod_DP_AUX]=gen_pcb_aux.py)
+# reference labels placed by hand, never moved by cpnr labels
+declare -A KEEP=([Pmod_DP_Main]='' [Pmod_DP_TypeC]='"U2"' [Pmod_DP_AUX]='')
 declare -A LAYERS=([Pmod_DP_Main]=4 [Pmod_DP_TypeC]=4 [Pmod_DP_AUX]=2)
+
+# true if the cpnr label-check report has findings other than on the labels placed by hand
+label_findings() {
+    python3 -c 'import json, sys; keep = json.loads("[" + sys.argv[2] + "]")
+v = [f for f in json.load(open(sys.argv[1])).get("violations", []) if f.get("ref") not in keep]
+sys.exit(0 if v else 1)' "$1" "$2"
+}
 
 [ $REGEN = 1 ] && python3 "$HW/tools/gen_sch.py"
 for N in "${BOARDS[@]}"; do
@@ -33,11 +42,12 @@ for N in "${BOARDS[@]}"; do
         # reference designators: cpnr labels, then trim_leaders.py; the result varies from run to run,
         # so repeat until both cpnr label-check and the silk rules of KiCad DRC are clean
         for i in 1 2 3 4 5 6 7 8; do
-            "$CPNR" labels --params '{"all":true,"pad_clip":0,"edge_clearance":0.5}' -o $TMPDIR/$N.labels.kicad_pcb $N.kicad_pcb >/dev/null
+            "$CPNR" labels --params '{"all":true,"pad_clip":0,"via_clip":0,"min_text_height":0.8,"edge_clearance":0.5,"keep":['"${KEEP[$N]}"']}' -o $TMPDIR/$N.labels.kicad_pcb $N.kicad_pcb >/dev/null
             cp $TMPDIR/$N.labels.kicad_pcb $N.kicad_pcb
             python3 "$HW/tools/trim_leaders.py" $N.kicad_pcb 2>&1 | grep -v 'assert\|trim_leaders' || true
             kicad-cli pcb drc --severity-all -o $TMPDIR/$N.silk.rpt $N.kicad_pcb >/dev/null
-            if ! "$CPNR" label-check $N.kicad_pcb | grep -q '"kind"' && ! grep -q '^\[silk' $TMPDIR/$N.silk.rpt; then
+            "$CPNR" label-check $N.kicad_pcb > $TMPDIR/$N.lc.json || true
+            if ! label_findings $TMPDIR/$N.lc.json "${KEEP[$N]}" && ! grep -q '^\[silk' $TMPDIR/$N.silk.rpt; then
                 echo "labels: pass $i clean"; break
             fi
         done
@@ -53,7 +63,7 @@ for N in "${BOARDS[@]}"; do
             fail=1
         fi
     done
-    if grep -q '"kind"' fab/label_check.json; then echo "== $N/fab/label_check.json has findings"; fail=1; fi
+    if label_findings fab/label_check.json "${KEEP[$N]}"; then echo "== $N/fab/label_check.json has findings"; fail=1; fi
     grep -h 'unconnected\|parity' fab/drc.rpt || true
     if [ $fail = 1 ]; then echo "$N: checks failed"; exit 1; fi
     rm -f fab/gerber/*

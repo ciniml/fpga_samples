@@ -27,6 +27,7 @@ COMPS, NETS = {}, {}
 FP = {}
 netinfo = {}
 HIDE_REFS = set()
+REF_SIZE = None                      # reference text height (mm); None keeps the footprint's
 
 
 def mm(v):
@@ -121,6 +122,9 @@ def place(ref, x, y, rot=0, pin_target=None, side='F'):
         if k != 'Description':
             fp.GetField(k).SetVisible(False)
     fp.Reference().SetVisible(ref not in HIDE_REFS)
+    if REF_SIZE:
+        fp.Reference().SetTextSize(pcbnew.VECTOR2I(mm(REF_SIZE), mm(REF_SIZE)))
+        fp.Reference().SetTextThickness(mm(min(0.15, REF_SIZE * 0.15)))
     fp.Value().SetVisible(False)
     fp.SetDNP(c['dnp'])
     fp.SetExcludedFromBOM(c['nobom'])

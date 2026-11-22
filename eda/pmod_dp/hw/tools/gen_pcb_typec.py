@@ -76,25 +76,37 @@ def T_pin(pts, netname, layer=F):
     T([(xs, yn)] + pts[k:], netname, layer, w=W_JOG)
 
 
+SP = 0.55                            # pair pitch from J2 to U1 (the spread pitch)
+D_XV = 0.15                          # via to the X (VIA_XS)
+
+
+def x_cross(xl, xr, yc):
+    """P / N swap in an X centred at yc, downwards, both lines at 45 degrees (crossing at right angles):
+    `f` goes from xr above to xl below on F.Cu; `b` goes from xl above to xr below on B.Cu, with vias
+    D_XV above / below the X (vt, vb)"""
+    h = (xr - xl) / 2
+    y0, y1 = yc - h, yc + h
+    vt, vb = (xl, y0 - D_XV), (xr, y1 + D_XV)
+    return dict(f=[(xr, y0), (xl, y1)], b=[vt, (xl, y0), (xr, y1), vb], vt=vt, vb=vb)
+
+
 def ss_routes():
     j = {n: PN('J2', n) for n in ('CRX2P', 'CRX2N', 'CTX1P', 'CTX1N', 'CTX2P', 'CTX2N', 'CRX1P', 'CRX1N')}
-    # ---- CRX2N: F.Cu straight down
-    a = j['CRX2N']
-    LEN['CRX2N'] = [a, (a[0], 9.3), (SPREAD['CRX2N'], 9.42)] + into_pin('CRX2N', 9.42)[1:]
-    # (CRX2N's length bumps are added once CRX2P's length is known, below)
-    # ---- CRX2P: hop over CRX2N on B.Cu
-    a = j['CRX2P']
-    v1, v2 = (2.6, 8.55), (SPREAD['CRX2P'], 10.4)
-    p1 = [a, (a[0], 8.0), (v1[0], 8.3), v1]
-    p2 = [v1, (v1[0], 9.0), (v2[0] - 0.0, 9.0 + (v2[0] - v1[0])), v2]
-    p3 = into_pin('CRX2P', v2[1])
-    T(p1, 'CRX2P'); via(*v1, 'CRX2P'); T(p2, 'CRX2P', B); via(*v2, 'CRX2P'); T_pin(p3, 'CRX2P')
-    LEN['CRX2P'] = p1 + p2[1:] + p3[1:]
-    n = LEN['CRX2N']
-    bp = bumps(SPREAD['CRX2N'], 10.0, plen(LEN['CRX2P']) - plen(n), side=-1)
-    assert not bp or bp[-1][1] < Y_S - 0.6, bp
-    LEN['CRX2N'] = n[:3] + bp + n[3:]
-    T_pin(LEN['CRX2N'], 'CRX2N')
+    # ---- CRX2: P / N swap places between J2 (P left) and U1 (N left). Up from U1 the pair runs 45 degrees
+    # up-left, then P crosses under N on B.Cu (two vias): an X, both lines at 45 degrees
+    xl, xr = 3.175 - SP / 2, 3.175 + SP / 2
+    X = x_cross(xl, xr, 10.0)
+    lower = [(3.175, X['f'][1][1]), (3.175, 12.4), (3.555, 12.78), (3.555, Y_S - 0.2)]   # centreline
+    lo_n, lo_p = offset_polyline(lower, -SP / 2), offset_polyline(lower, +SP / 2)   # N left below the X
+    a, b = j['CRX2N'], j['CRX2P']
+    n_pts = [a, (a[0], 7.9), (xr, 7.9 + abs(xr - a[0]))] + X['f'] + lo_n[1:-1] + into_pin('CRX2N', lo_n[-2][1])[1:]
+    p_top = [b, (b[0], 7.9), (xl, 7.9 + abs(xl - b[0])), X['vt']]
+    p_bot = [X['vb']] + lo_p[1:-1] + into_pin('CRX2P', lo_p[-2][1])[1:]
+    T_pin(n_pts, 'CRX2N')
+    T(p_top, 'CRX2P'); via(*X['vt'], 'CRX2P', VIA_XS)
+    T(X['b'], 'CRX2P', B); via(*X['vb'], 'CRX2P', VIA_XS)
+    T_pin(p_bot, 'CRX2P')
+    LEN['CRX2N'], LEN['CRX2P'] = n_pts, p_top + X['b'][1:] + p_bot[1:]
     # ---- CTX1: F.Cu, coupled: straight down past the A row, then 45 degrees to the spread lines
     cx0 = (j['CTX1N'][0] + j['CTX1P'][0]) / 2
     cx1 = (SPREAD['CTX1N'] + SPREAD['CTX1P']) / 2
@@ -109,22 +121,24 @@ def ss_routes():
     # ---- B row: the receptacle keeps the area in front of the B row free of copper, so the B-row
     # pins drop to B.Cu through small vias (0.3 / 0.15) centred between the two pad rows
     YV = (P('J2', 'B2')[1] + P('J2', 'A2')[1]) / 2
-    # CTX2: B.Cu P left / N right, shifted right under the A row; N comes up first and crosses
-    # over P (P runs under it on B.Cu) so that N is left of P at U1
+    # CTX2: B.Cu P left / N right, shifted right to the spread positions, then the same X as CRX2: N comes
+    # up to F.Cu just before it, P just after it (P under N on B.Cu)
     a, b = j['CTX2P'], j['CTX2N']
     vp, vn = (a[0], YV), (b[0], YV)
-    xpb, xnb = 4.90, 5.49
-    upn = (xnb, 11.0)
-    cx0, cx1 = (vp[0] + vn[0]) / 2, (xpb + xnb) / 2
-    c = [(cx0, YV), (cx0, 8.1), (cx1, 8.1 + (cx1 - cx0)), (cx1, 11.5)]
-    po, no = offset_polyline(c, -PP / 2), offset_polyline(c, +PP / 2)
-    upp = (SPREAD['CTX2P'], 11.9 + (SPREAD['CTX2P'] - xpb))
-    pb = [vp] + po[1:-1] + [(xpb, 11.9), upp]
-    nb = [vn] + no[1:-1] + [upn]
-    T([a, vp], 'CTX2P'); via(*vp, 'CTX2P', VIA_XS); T(pb, 'CTX2P', B); via(*upp, 'CTX2P')
-    T([b, vn], 'CTX2N'); via(*vn, 'CTX2N', VIA_XS); T(nb, 'CTX2N', B); via(*upn, 'CTX2N')
-    n_f = [upn, (SPREAD['CTX2N'], upn[1] + (xnb - SPREAD['CTX2N']))]
-    p3, n3 = into_pin('CTX2P', upp[1]), into_pin('CTX2N', n_f[-1][1])
+    xl, xr = SPREAD['CTX2N'], SPREAD['CTX2P']
+    cx0, cx1 = (vp[0] + vn[0]) / 2, (xl + xr) / 2
+    yc = 11.3
+    c = [(cx0, YV), (cx0, 8.1), (cx1, 8.1 + (cx1 - cx0)), (cx1, yc - SP / 2 - D_XV)]
+    po, no = offset_polyline(c, -SP / 2), offset_polyline(c, +SP / 2)
+    # N (xr above) up to F.Cu before the X and over it on F.Cu; P under it on B.Cu, up after it
+    X = x_cross(xl, xr, yc)
+    vn_up = (xr, X['vt'][1])
+    nb = [vn] + no[1:-1] + [vn_up]
+    pb = [vp] + po[1:-1] + X['b'][1:]
+    T([a, vp], 'CTX2P'); via(*vp, 'CTX2P', VIA_XS); T(pb, 'CTX2P', B); via(*X['vb'], 'CTX2P', VIA_XS)
+    T([b, vn], 'CTX2N'); via(*vn, 'CTX2N', VIA_XS); T(nb, 'CTX2N', B); via(*vn_up, 'CTX2N', VIA_XS)
+    n_f = [vn_up] + X['f']
+    p3, n3 = into_pin('CTX2P', X['vb'][1]), into_pin('CTX2N', X['f'][1][1])
     T_pin(p3, 'CTX2P'); T_pin(n_f + n3[1:], 'CTX2N')
     LEN['CTX2P'] = [a] + pb + p3[1:]
     LEN['CTX2N'] = [b] + nb + n_f[1:] + n3[1:]
@@ -221,6 +235,7 @@ def vpart(ref, x, y, top_net, rot=None):
 
 def main():
     L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
+    L.REF_SIZE = 0.8
     L.HIDE_REFS |= {'R25', 'R26', 'R27', 'R29', 'R30', 'R32', 'U4'}     # no room in the power section (Fab layer only)
     L.init(NAME)
     L.outline(W, H)
@@ -286,6 +301,9 @@ def main():
         pass
     # ---- FUSB302B below the hole
     place('U2', 11.6, 17.0, 90)        # I2C / INT_N on the right side, towards the FFC
+    u2 = L.FP['U2'].Reference()          # placed by hand (kept by cpnr labels: build.sh KEEP)
+    u2.SetTextAngleDegrees(0)
+    u2.SetPosition(L.pt(14.435, 15.645))
     for ref, x, y, top in (('C14', 10.0, 19.85, 'CC1'), ('C15', 11.0, 20.2, 'CC2'), ('C12', 12.5, 19.85, '+3V3'),
                            ('C13', 13.5, 19.85, '+3V3')):
         vpart(ref, x, y, top)
