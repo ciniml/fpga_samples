@@ -1,0 +1,11 @@
+# keepouts in board coordinates (mm from the top-left corner)
+CFG = {
+    'Pmod_DP_Main': {
+        'nets': ['AUX_P', 'AUX_N', 'HPD', 'HPD_INT_N', 'CONFIG1', 'CONFIG2', 'DP_PWR'],
+        'keepouts': [
+            # main link lanes (F.Cu tracks and all vias)
+            {'poly': [(5.0, 14.3), (11.2, 14.3), (11.2, 20.6), (14.2, 23.4), (14.2, 39.6), (2.4, 39.6),
+                      (2.4, 21.2), (5.0, 21.2)], 'layers': ['F.Cu'], 'vias': True},
+        ],
+    },
+}

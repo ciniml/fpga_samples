@@ -180,7 +180,13 @@ def main_dp():
     s.two('C11', '100n', 193.04, 152.4, '+3V3', 'GND', '100 nF 16 V X7R 0402 (3.3 V)', fp=C0402, lib_id='Device:C')
 
     ffc(s, 'J3', 233.68, 160.02, {n: v for n, v in FFC_NETS.items() if v in ('GND', 'AUX_P', 'AUX_N', 'HPD_INT_N')})
-    header(s, 'J4', 274.32, 157.48, 6, {n: v for n, v in HDR_NETS.items() if n <= 6})
+    # wire link (not fitted): 1x3 at the board edge, 1 AUX_P 2 AUX_N 3 HPD (GND from the Pmod)
+    j4 = s.place('Connector_Generic:Conn_01x03', 'J4', 'Wire link', 274.32, 157.48,
+                 footprint='Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical',
+                 desc='2.54 mm header for jumper wires instead of the FFC (not fitted): 1 AUX_P 2 AUX_N 3 HPD',
+                 in_bom=False)
+    for n, net in (('1', 'AUX_P'), ('2', 'AUX_N'), ('3', 'HPD_INT_N')):
+        s.connect(j4, n, net, stub=5.08)
     holes(s, 302.26, 152.4)
     flags(s, ['+3V3', 'GND'])
 
