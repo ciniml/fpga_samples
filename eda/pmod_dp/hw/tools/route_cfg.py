@@ -8,4 +8,8 @@ CFG = {
                       (2.4, 21.2), (5.0, 21.2)], 'layers': ['F.Cu'], 'vias': True},
         ],
     },
+    'Pmod_DP_AUX': {
+        'nets': None,
+        'keepouts': [],
+    },
 }

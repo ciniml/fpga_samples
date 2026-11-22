@@ -51,6 +51,7 @@ def read_netlist():
             'uuid': sexp.find(c, 'tstamps')[1].strip('"'),
             'fields': {},
             'dnp': any(sexp.find(pr, 'name')[1].strip('"') == 'dnp' for pr in sexp.find_all(c, 'property')),
+            'nobom': any(sexp.find(pr, 'name')[1].strip('"') == 'exclude_from_bom' for pr in sexp.find_all(c, 'property')),
         }
         d = sexp.find(c, 'description')
         if d:
@@ -122,6 +123,7 @@ def place(ref, x, y, rot=0, pin_target=None, side='F'):
     fp.Reference().SetVisible(ref not in HIDE_REFS)
     fp.Value().SetVisible(False)
     fp.SetDNP(c['dnp'])
+    fp.SetExcludedFromBOM(c['nobom'])
     board.Add(fp)
     fp.SetPosition(pt(x, y))
     if pin_target:

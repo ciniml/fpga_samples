@@ -19,8 +19,8 @@ params = {'layers': ['F.Cu', 'B.Cu'], 'keepouts': ko, 'time_limit': cfg.get('tim
 pcb = os.path.join(HW, name, name + '.kicad_pcb')
 out = os.path.join(os.environ.get('TMPDIR', '/tmp'), name + '.routed.kicad_pcb')
 cmd = [CPNR, 'route', pcb, '-o', out, '--params', json.dumps(params)]
-for n in cfg['nets']:
-    cmd += ['--nets', '/' + n]
+for n in cfg['nets'] or []:
+    cmd += ['--nets', n if n.startswith('+') else '/' + n]
 r = subprocess.run(cmd, capture_output=True, text=True)
 print(r.stdout[-3000:], r.stderr[-3000:])
 if r.returncode == 0:
