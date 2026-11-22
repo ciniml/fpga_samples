@@ -27,6 +27,7 @@ def vpart(ref, x, y, top_net):
 
 def main():
     L.HIDE_REFS = set()
+    L.REF_SIZE = 0.8
     L.init(NAME, layers=2)
     L.outline(W, H)
     px0, yt = (W - 12.7) / 2, H - 6.35

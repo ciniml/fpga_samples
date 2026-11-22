@@ -22,7 +22,7 @@ BOARDS=("$@")
 [ ${#BOARDS[@]} -eq 0 ] && BOARDS=(Pmod_DP_Main Pmod_DP_TypeC Pmod_DP_AUX)
 declare -A GEN=([Pmod_DP_Main]=gen_pcb_main.py [Pmod_DP_TypeC]=gen_pcb_typec.py [Pmod_DP_AUX]=gen_pcb_aux.py)
 # reference labels placed by hand, never moved by cpnr labels
-declare -A KEEP=([Pmod_DP_Main]='' [Pmod_DP_TypeC]='"U2"' [Pmod_DP_AUX]='')
+declare -A KEEP=([Pmod_DP_Main]='"U1"' [Pmod_DP_TypeC]='"U2"' [Pmod_DP_AUX]='')
 declare -A LAYERS=([Pmod_DP_Main]=4 [Pmod_DP_TypeC]=4 [Pmod_DP_AUX]=2)
 
 # true if the cpnr label-check report has findings other than on the labels placed by hand

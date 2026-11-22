@@ -64,6 +64,7 @@ def dp_x(n):
 
 def main():
     L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
+    L.REF_SIZE = 0.8
     L.init(NAME)
     L.outline(W, H)
     lanes = Lanes(W, H, W_L, S_L, Y_CAP)
@@ -132,6 +133,9 @@ def main():
     pvia('R21', 'GND', dy=0.7)
     # ESD: AUX_P / AUX_N / HPD flow-through (channels at x - 1.0, - 0.5, + 0.5)
     place('U1', 13.55, 16.35, 90)
+    u1 = L.FP['U1'].Reference()          # by hand, above U1 right of the AUX vias (build.sh KEEP)
+    u1.SetTextAngleDegrees(0)
+    u1.SetPosition(L.pt(14.45, 15.0))
     a, b = P('U1', '3'), P('U1', '8')
     track([a, b], 'GND', 0.25)
     track([b, (13.55, 17.45)], 'GND', 0.25)

@@ -14,7 +14,7 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
 
 - 幅: Dock の Pmod 間隔は 22.86 mm。メイン基板は 22.0 mm (DP レセプタクルは金具込み 20.8 mm) で、ヘッダは基板の中央
 - 4 層は JLC04161H-7628 (F.Cu / In1 GND / In2 電源 / B.Cu)。DP 版は W0.25/S0.25 (約 100Ω)、Type-C 版は W0.3/S0.22 (約 90Ω)
-- リファレンス文字は高さ 0.8 mm で circuitpnr (`cpnr labels`、ビアにかけない) が置く。手で置いたもの (Type-C 版の U2) は `build.sh` の KEEP で固定
+- リファレンス文字は高さ 0.8 mm で circuitpnr (`cpnr labels`、ビアにかけない) が置く。手で置いたもの (DP 版の U1、Type-C 版の U2) は `build.sh` の KEEP で固定
 - 生成: `tools/gen_sch.py` (回路図 3 枚)、`tools/gen_pcb_*.py` (配置と高速線の手配線)、`tools/route.py` (残りを circuitpnr)。
   `tools/build.sh --regen` で全部作り直して検査し、`fab/` に製造データ (ガーバー、ドリル、BOM、CPL、JLC 用 BOM/CPL、回路図 PDF、画像) を出す。
   KiCad で手を入れたあとは `--regen` なしで使う (KiCad のファイルが正になる)
