@@ -46,7 +46,7 @@ ESD4 = ('C138714', 'TI TPD4E05U06DQAR')
 FFC12 = ('C88360', 'Hirose FH12-12S-0.5SH(55)')
 DPCONN = ('C711350', 'HOAUC HYC16-DP20-178')
 USBC = ('C134092', 'Molex 1054500101')
-USBC_PWR = ('C5438410', 'GCT USB4135-GF-A')
+USBC_PWR = ('C165948', 'HRO TYPE-C-31-M-12')
 HD3SS460 = ('C2150882', 'TI HD3SS460RHRT')
 FUSB302B = ('C132291', 'onsemi FUSB302BMPX')
 TPS25221 = ('C470965', 'TI TPS25221DBVR')
@@ -248,10 +248,10 @@ def typec():
     lane_parts(parts)
     parts.update({'U1': HD3SS460, 'C10': C100N, 'C11': C1U, 'R19': R10K, 'R20': R10K, 'R21': R10K, 'R22': R10K,
                   'R23': R1M, 'R24': R1M, 'U2': FUSB302B, 'C12': C100N, 'C13': C1U, 'C14': C470P, 'C15': C470P,
-                  'R25': R4K7, 'R26': R4K7, 'R27': R4K7, 'U3': ESD4, 'J2': USBC, 'J3': USBC_PWR, 'R28': R5K1,
-                  'R29': R5K1, 'U4': TPS25221, 'R30': R20K, 'R31': R100K, 'C16': C10U_0805, 'C17': C10U_0805,
+                  'R25': R4K7, 'R26': R4K7, 'R27': R4K7, 'J2': USBC, 'J3': USBC_PWR, 'R28': R5K1,
+                  'R29': R5K1, 'U4': TPS25221, 'R30': R20K, 'R31': R100K, 'C16': C10U_0603, 'C17': C10U_0603,
                   'R32': R10K, 'C18': C10U_0603, 'J4': FFC12})
-    s = Sheet('Pmod_DP_TypeC', parts, dnp=LANE_DNP | {'R22', 'J5'})
+    s = Sheet('Pmod_DP_TypeC', parts, dnp=LANE_DNP | {'R22'})
     pmod_main(s, 33.02, 76.2)
     ln = 'ABCD'
     lane_network(s, 63.5, 60.96, lambda i, pol: f'LN{ln[i]}{pol}')
@@ -295,7 +295,6 @@ def typec():
     s.two('R25', '4.7k', 139.7, 228.6, '+3V3', 'SDA', '4.7k 1% 0402 (SDA pull-up)')
     s.two('R26', '4.7k', 149.86, 228.6, '+3V3', 'SCL', '4.7k 1% 0402 (SCL pull-up)')
     s.two('R27', '4.7k', 160.02, 228.6, '+3V3', 'HPD_INT_N', '4.7k 1% 0402 (INT_N pull-up)')
-    esd(s, 'U3', 208.28, 213.36, ('CC1', 'CC2', 'SBU1', 'SBU2'))
 
     # USB-C receptacle (alt mode)
     x, y = 279.4, 106.68
@@ -312,11 +311,13 @@ def typec():
 
     # VBUS: power-only USB-C (5.1k Rd: asks the adapter for 5 V) -> TPS25221 -> VBUS
     x, y = 205.74, 25.4 + 30.48
-    j3 = s.place('Connector:USB_C_Receptacle_PowerOnly_6P', 'J3', 'USB-C 5V in', x, y,
-                 footprint='Connector_USB:USB_C_Receptacle_GCT_USB4135-GF-A_6P_TopMnt_Horizontal',
-                 ref_xy=(x, y - 22.86), val_xy=(x, y + 25.4), desc='USB-C power input (5 V for VBUS / VCONN)')
-    for n, net in {'A9': 'VIN', 'B9': 'VIN', 'A5': 'CC_IN1', 'B5': 'CC_IN2', 'A12': 'GND', 'B12': 'GND',
-                   'SH': 'GND'}.items():
+    j3 = s.place('Connector:USB_C_Receptacle_USB2.0_16P', 'J3', 'USB-C 5V in', x, y,
+                 footprint='Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
+                 ref_xy=(x, y - 27.94), val_xy=(x, y + 27.94),
+                 desc='USB-C power input, 16 pins (5 V for VBUS / VCONN; USB 2.0 pins not connected)')
+    for n, net in {'A4': 'VIN', 'A9': 'VIN', 'B4': 'VIN', 'B9': 'VIN', 'A5': 'CC_IN1', 'B5': 'CC_IN2',
+                   'A1': 'GND', 'A12': 'GND', 'B1': 'GND', 'B12': 'GND', 'SH': 'GND',
+                   'A6': None, 'B6': None, 'A7': None, 'B7': None, 'A8': None, 'B8': None}.items():
         s.connect(j3, n, net, stub=5.08)
     s.two('R28', '5.1k', 236.22, 43.18, 'CC_IN1', 'GND', '5.1k 1% 0402 (Rd, power input CC1)')
     s.two('R29', '5.1k', 246.38, 43.18, 'CC_IN2', 'GND', '5.1k 1% 0402 (Rd, power input CC2)')
@@ -328,13 +329,12 @@ def typec():
         s.connect(u4, n, net, stub=5.08)
     s.two('R30', '20k', 233.68, 116.84, 'ILIM', 'GND', '20k 1% 0402 (TPS25221 current limit 2.56-2.88 A)')
     s.two('R31', '100k', 182.88, 121.92, 'VBUS_EN', 'GND', '100k 1% 0402 (VBUS_EN pull-down: no VBUS before configuration)')
-    s.two('C16', '10u', 182.88, 76.2, 'VIN', 'GND', '10 uF 25 V X5R 0805 (VBUS switch input)', fp=C0805, lib_id='Device:C')
-    s.two('C17', '10u', 248.92, 91.44, 'VBUS', 'GND', '10 uF 25 V X5R 0805 (VBUS)', fp=C0805, lib_id='Device:C')
+    s.two('C16', '10u', 182.88, 76.2, 'VIN', 'GND', '10 uF 10 V X5R 0603 (VBUS switch input)', fp=C0603, lib_id='Device:C')
+    s.two('C17', '10u', 248.92, 91.44, 'VBUS', 'GND', '10 uF 10 V X5R 0603 (VBUS)', fp=C0603, lib_id='Device:C')
     s.two('R32', '10k', 259.08, 91.44, 'VBUS', 'GND', '10k 1% 0402 (VBUS bleeder: ~0.2 s to 0.8 V after VBUS_EN low)')
     s.two('C18', '10u', 160.02, 132.08, '+3V3', 'GND', '10 uF 10 V X5R 0603 (3.3 V)', fp=C0603, lib_id='Device:C')
 
     ffc(s, 'J4', 335.28, 165.1, FFC_NETS)
-    header(s, 'J5', 365.76, 162.56, 12, HDR_NETS)
     holes(s, 335.28, 213.36)
     flags(s, ['+3V3', 'GND', 'VIN'])
     notes = [

@@ -1,0 +1,11 @@
+(version 1)
+# the B-row pins of the USB-C receptacle drop to B.Cu through small vias between the pad rows
+# (the footprint keeps the area in front of the B row free of copper); everywhere else 0.45 / 0.2
+(rule "receptacle row vias"
+    (condition "A.Type == 'Via' && A.Via_Diameter < 0.35mm")
+    (constraint via_diameter (min 0.3mm))
+    (constraint hole_size (min 0.15mm)))
+(rule "normal vias"
+    (condition "A.Type == 'Via' && A.Via_Diameter >= 0.35mm")
+    (constraint via_diameter (min 0.45mm))
+    (constraint hole_size (min 0.2mm)))
