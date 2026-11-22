@@ -35,7 +35,7 @@ NAME = 'Pmod_DP_TypeC'
 W = 22.0
 W_L, S_L = 0.3, 0.22
 PP = W_L + S_L
-Y_CAP = 30.0
+Y_CAP = 35.0
 H = Y_CAP + 14.95
 J2X, J2Y = 5.4, 4.325                # receptacle (rot 180, PCB edge line at the top edge)
 J3X, J3Y = 16.6, 3.9
@@ -202,11 +202,6 @@ def lane_routes(lanes):
         print(f'ML{i} (Ln{LN[i]}): P {lp:.2f} N {ln_:.2f} N - P {ln_ - lp:+.2f}')
 
 
-def strip_courtyard(fp):
-    for g in list(fp.GraphicalItems()):
-        if g.GetLayer() in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
-            fp.Remove(g)
-    fp.SetAllowMissingCourtyard(True)
 
 
 def pads(ref, num):
@@ -225,7 +220,8 @@ def vpart(ref, x, y, top_net, rot=None):
 
 
 def main():
-    L.HIDE_REFS = {f'R{i}' for i in range(1, 17)} | {f'C{i}' for i in range(1, 9)}
+    L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
+    L.HIDE_REFS |= {'R25', 'R26', 'R27', 'R29', 'R30', 'R32', 'U4'}     # no room in the power section (Fab layer only)
     L.init(NAME)
     L.outline(W, H)
     place('J2', J2X, J2Y, 180)
@@ -283,48 +279,104 @@ def main():
     vpart('R29', 14.85, 10.3, 'CC_IN2')
     vpart('R28', 17.85, 10.3, 'CC_IN1')
     vpart('R30', 15.4, 13.2, 'ILIM')
-    vpart('R31', 1.3, 30.4, 'VBUS_EN')
+    vpart('R31', 19.9, 15.7, 'VBUS_EN')
     vpart('C17', 21.2, 14.4, 'VBUS')
-    vpart('R32', 18.1, 16.3, 'VBUS')
+    vpart('R32', 18.9, 15.7, 'VBUS')
     for n in ('A12', 'B12'):
         pass
     # ---- FUSB302B below the hole
-    place('U2', 11.6, 17.0, 0)
-    place('C12', 10.3, 19.6, pin_target=(L.pad_of('C12', '+3V3'), 9.5, 19.6))
-    place('C13', 12.4, 19.6, pin_target=(L.pad_of('C13', '+3V3'), 11.6, 19.6))
-    vpart('C14', 13.95, 16.2, 'CC1')
-    vpart('C15', 13.95, 18.1, 'CC2')
+    place('U2', 11.6, 17.0, 90)        # I2C / INT_N on the right side, towards the FFC
+    for ref, x, y, top in (('C14', 10.0, 19.85, 'CC1'), ('C15', 11.0, 20.2, 'CC2'), ('C12', 12.5, 19.85, '+3V3'),
+                           ('C13', 13.5, 19.85, '+3V3')):
+        vpart(ref, x, y, top)
+    # U2 VBUS / VCONN: vias into the In2 VBUS island (extended under U2)
+    p12, p13, p2 = P('U2', '12'), P('U2', '13'), P('U2', '2')
+    vv = (9.45, p13[1])
+    T([p12, (9.9, p12[1]), vv], 'VBUS', w=0.2)
+    T([p13, vv], 'VBUS', w=0.2)
+    via(*vv, 'VBUS')
+    T([p2, (p2[0], 19.05)], 'VBUS', w=0.2)
+    via(p2[0], 19.05, 'VBUS')
     for dx, dy in ((-0.45, -0.45), (0.45, 0.45)):
         via(11.6 + dx, 17.0 + dy, 'GND')
-    vpart('R25', 15.0, 16.3, '+3V3')
-    vpart('R26', 16.0, 16.3, '+3V3')
-    vpart('R27', 17.0, 16.3, '+3V3')
+    vpart('R25', 15.9, 15.7, '+3V3')
+    vpart('R26', 16.9, 15.7, '+3V3')
+    vpart('R27', 17.9, 15.7, '+3V3')
     # ---- straps / pull-ups / pull-downs (left strip)
-    for ref, y, top in (('R21', 11.0, '+3V3'), ('R22', 12.9, 'AMSEL'), ('R19', 14.8, '+3V3'),
-                        ('R20', 16.7, '+3V3'), ('R23', 18.6, 'SBU1'), ('R24', 20.5, 'SBU2')):
+    # SBU pull-downs in the left strip (the strip above them stays free for the U1 low-speed pins);
+    # EN / POL pull-ups and the AMSEL strap above the fan-out of lane D
+    for ref, y, top in (('R23', 19.1, 'SBU1'), ('R24', 21.0, 'SBU2')):
         vpart(ref, 1.3, y, top)
-    place('C18', 1.3, 24.0, pin_target=(L.pad_of('C18', '+3V3'), 1.3, 23.0))
+    for ref, x, y, top in (('R19', 1.3, 23.0, '+3V3'), ('R21', 14.7, 21.6, '+3V3'), ('R22', 14.7, 23.6, 'AMSEL'),
+                           ('R20', 15.8, 20.3, '+3V3')):
+        vpart(ref, x, y, top)
+    place('C18', 1.3, 31.0, pin_target=(L.pad_of('C18', '+3V3'), 1.3, 30.0))
     # ---- FFC and the second hole
-    yf = 23.4
-    place('J4', W - 4.92 + 0.4, yf, 90)
-    for n in ('1', '4', '6', '12'):
-        x, y = P('J4', n)
-        T([(x, y), (x - 0.9, y)], 'GND', w=0.25)
-        via(x - 0.9, y, 'GND')
-    for p in pads('J4', 'MP'):
-        T([p, (p[0] - 1.5, p[1])], 'GND', w=0.4)
-        via(p[0] - 1.5, p[1], 'GND', L.VIA_P)
-    place('H1', 19.5, 32.1, 0)
+    yf = 28.4
+    L.place_ffc('J4', 19.0, yf, escape_vias=True)
+    # EN, POL and the AUX pair by hand (the area between U2 and the FFC is too crowded for the router):
+    # EN from pin 5 (escape via) west on B.Cu to R19 and the EN via below U1; POL from pin 10 to R20,
+    # north on B.Cu, west below U2 / H2 to the POL via above U1; AUX_P (pin 2) / AUX_N (pin 3) west on
+    # B.Cu south of EN, north along the left edge, up to F.Cu beside U1 pins 13 / 14
+    ven = P('J4', '5')
+    ven = (ven[0] + 1.15, ven[1])
+    ye = ven[1] + 0.5
+    T([ven, (ven[0] - 0.5, ye), (4.55, ye), (4.55, 22.4)], 'EN', B, w=0.2)
+    r19 = PN('R19', 'EN')                       # EN pull-up in the left strip, spur on B.Cu
+    v19 = (2.05, r19[1])
+    T([r19, v19], 'EN', w=0.2)
+    via(*v19, 'EN')
+    T([v19, (4.55, v19[1])], 'EN', B, w=0.2)
+    pvia('R19', '+3V3', dx=0.75)
+    a2, a3 = P('J4', '2'), P('J4', '3')
+    va2, va3 = (16.4, a2[1]), (a3[0] + 1.15, a3[1])
+    T([a2, va2], 'AUX_P', w=0.2)
+    via(*va2, 'AUX_P')
+    up13, up14 = PN('U1', 'AUX_P'), PN('U1', 'AUX_N')
+    vu13, vu14 = (0.7, up13[1]), (1.2, up14[1])
+    T([va2, (vu13[0], va2[1]), vu13], 'AUX_P', B, w=0.2)
+    T([va3, (vu14[0], va3[1]), vu14], 'AUX_N', B, w=0.2)
+    via(*vu13, 'AUX_P')
+    via(*vu14, 'AUX_N')
+    T([vu13, up13], 'AUX_P', w=0.2)
+    T([vu14, up14], 'AUX_N', w=0.2)
+    # I2C / INT_N: from the FFC west on B.Cu (SDA north, INT_N south), north (INT_N westmost), up to
+    # F.Cu right of U2 and straight into its right-side pins
+    for pin, netn, xv in (('9', 'SDA', 15.1), ('8', 'SCL', 14.6), ('7', 'HPD_INT_N', 14.1)):
+        q = P('J4', pin)
+        if pin == '8':                          # even column: stub west to a via
+            v0 = (16.4, q[1])
+            T([q, v0], netn, w=0.2)
+        else:                                   # odd column: the escape via
+            v0 = (q[0] + 1.15, q[1])
+        u = PN('U2', netn)
+        vt = (xv, u[1])
+        T([v0, (xv, v0[1]), vt], netn, B, w=0.2)
+        via(*v0, netn) if pin == '8' else None
+        via(*vt, netn)
+        T([vt, u], netn, w=0.2)
+    p10 = P('J4', '10')
+    r20 = PN('R20', 'POL')
+    vp = (r20[0], p10[1] - 0.2)
+    T([p10, (p10[0] - 0.9, p10[1]), (vp[0] + 0.2, vp[1]), vp], 'POL', w=0.2)
+    T([r20, vp], 'POL', w=0.2)
+    via(*vp, 'POL')
+    T([vp, (vp[0], 15.6), (7.2, 15.6), (7.2, 12.9)], 'POL', B, w=0.2)
+    pvia('R20', '+3V3', dx=0.7)
+    place('H1', 19.5, 37.1, 0)
 
     # ---- silkscreen (back)
-    L.silk('Pmod DisplayPort', W / 2, H - 9.4, layer=pcbnew.B_SilkS, size=1.0, thick=0.15)
-    L.silk('main link (USB-C) Rev.A', W / 2, H - 8.0, layer=pcbnew.B_SilkS, size=0.8)
-    L.silk('2026-11-22 Kenta Ida (@ciniml)', W / 2, H - 6.8, layer=pcbnew.B_SilkS, size=0.8)
+    for k, t in enumerate(('Pmod DisplayPort', 'main link (USB-C) Rev.A', '2026-11-22', 'Kenta Ida (@ciniml)',
+                           'J1 1-4 ML0-3 P / 7-10 N')):
+        L.silk(t, W / 2, 23.6 + 1.3 * k + (0.25 if k else 0), layer=pcbnew.B_SilkS, size=1.0 if k == 0 else 0.8, thick=0.15 if k == 0 else 0.12)
+    for r in ('J1', 'J2', 'J3', 'J4'):
+        L.clip_silk(L.FP[r], W, H)
     # ---- planes: In1 GND, In2 3.3 V with a VBUS island under the receptacle / power section, B.Cu GND
     L.zone(pcbnew.In1_Cu, 'GND', W, H)
     L.zone(pcbnew.In2_Cu, '+3V3', W, H)
     L.zone(pcbnew.In2_Cu, 'VBUS', W, H, poly=[(0.3, 0.3), (10.9, 0.3), (10.9, 9.3), (21.7, 9.3),
-                                             (21.7, 15.2), (14.6, 15.2), (14.6, 15.0), (9.3, 15.0), (9.3, 13.2),
+                                             (21.7, 15.2), (14.6, 15.2), (14.6, 15.0), (12.0, 15.0), (12.0, 19.4),
+                                             (9.15, 19.4), (9.15, 13.2),
                                              (0.3, 13.2)], priority=1)
     L.zone(pcbnew.B_Cu, 'GND', W, H)
     L.save()

@@ -1,5 +1,8 @@
 # Pmod DisplayPort (2 枚構成) 設計案
 
+> これは最初の提案 (2026-11-22)。実装で変えた点 (FFC を垂直コネクタに、Type-C 版の ESD とジャンパ線ヘッダを省略、
+> 5 V 入力を 16 ピン USB-C に、B 列の小径ビアなど) は [README.md](README.md) を参照。
+
 旧 DP 専用版 (TangFPGAExtensions `Pmod_DisplayPort`、Pmod 2 個幅) と Type-C 版
 (`eda/display_port_typec/Pmod_DisplayPort.kicad_sch`、Rev.B) の作り直し。
 メインレーンと AUX_CH を別の Pmod 基板に分けて、メインレーン基板を任意の Pmod に挿せるようにする。

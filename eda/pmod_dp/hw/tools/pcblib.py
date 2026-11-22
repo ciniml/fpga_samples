@@ -293,3 +293,53 @@ def save():
     filler = pcbnew.ZONE_FILLER(board)
     filler.Fill(board.Zones())
     board.Save(os.path.join(PRJ, NAME + '.kicad_pcb'))
+
+
+def strip_courtyard(fp, silk=True):
+    """an alternative footprint fitted instead of another one in the same place: no courtyard (DRC accepts
+    the overlap) and no silkscreen outline"""
+    for g in list(fp.GraphicalItems()):
+        if g.GetLayer() in (pcbnew.F_CrtYd, pcbnew.B_CrtYd) or (silk and g.GetLayer() in (pcbnew.F_SilkS, pcbnew.B_SilkS)):
+            fp.Remove(g)
+    fp.SetAllowMissingCourtyard(True)
+
+
+def clip_silk(fp, W, H, margin=0.2):
+    """remove the footprint silk segments that come closer than `margin` to the board edge (connectors that
+    overhang the edge)"""
+    for g in list(fp.GraphicalItems()):
+        if g.GetLayer() not in (pcbnew.F_SilkS, pcbnew.B_SilkS):
+            continue
+        bb = g.GetBoundingBox()
+        x0, y0 = pcbnew.ToMM(bb.GetLeft()) - X0, pcbnew.ToMM(bb.GetTop()) - Y0
+        x1, y1 = pcbnew.ToMM(bb.GetRight()) - X0, pcbnew.ToMM(bb.GetBottom()) - Y0
+        if x0 < margin or y0 < margin or x1 > W - margin or y1 > H - margin:
+            fp.Remove(g)
+
+
+def place_ffc(ref, xf, yf, escape_vias=False):
+    """vertical FFC connector (XUNPU FPC-0.5AL-12PB) at rot 90: the long axis along y (the cable arcs
+    sideways over to the neighbouring board), pin 1 at the bottom (Pmod side), odd pins in the right
+    column. Ground: pin 1 / pin 12 to the mounting pads next to them, pins 4 / 6 to a via between the
+    columns (beside pin 5), the mounting pads to vias beyond their outer ends."""
+    place(ref, xf, yf, 90)
+    p1, p12 = P(ref, '1'), P(ref, '12')
+    track([p1, (p1[0], yf + 3.6)], 'GND', 0.3)
+    track([p12, (p12[0], yf - 3.6)], 'GND', 0.3)
+    p4, p6, p5 = P(ref, '4'), P(ref, '6'), P(ref, '5')
+    v = (xf, p5[1])
+    track([p4, (p4[0] + 0.7, p4[1]), v], 'GND', 0.2)
+    track([p6, (p6[0] + 0.7, p6[1]), v], 'GND', 0.2)
+    via(*v, 'GND')
+    for s in (-1, 1):
+        track([(xf, yf + s * 4.4), (xf, yf + s * 5.75)], 'GND', 0.4)
+        via(xf, yf + s * 5.75, 'GND', VIA_P)
+    if escape_vias:
+        # the odd (right) column is boxed in by the even column: short stubs out to vias beyond it
+        for n in ('3', '5', '7', '9', '11'):
+            q = P(ref, n)
+            if (ref, n) not in NETS:
+                continue
+            x = q[0] + 1.15
+            track([q, (x, q[1])], NETS[(ref, n)], 0.2)
+            via(x, q[1], NETS[(ref, n)])

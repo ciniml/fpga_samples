@@ -17,12 +17,34 @@ ko = [{'layers': k.get('layers', ['F.Cu']), 'polygon': [[X0 + x, Y0 + y] for x, 
 params = {'layers': ['F.Cu', 'B.Cu'], 'keepouts': ko, 'time_limit': cfg.get('time_limit', 120),
           'feedback_rounds': 3, 'via_cost': cfg.get('via_cost', 3.0), 'pitch': 0.05}
 pcb = os.path.join(HW, name, name + '.kicad_pcb')
-out = os.path.join(os.environ.get('TMPDIR', '/tmp'), name + '.routed.kicad_pcb')
-cmd = [CPNR, 'route', pcb, '-o', out, '--params', json.dumps(params)]
-for n in cfg['nets'] or []:
-    cmd += ['--nets', n if n.startswith('+') else '/' + n]
-r = subprocess.run(cmd, capture_output=True, text=True)
-print(r.stdout[-3000:], r.stderr[-3000:])
-if r.returncode == 0:
-    shutil.copyfile(out, pcb)
-    print('routed ->', pcb)
+tmp = os.environ.get('TMPDIR', '/tmp')
+src = os.path.join(tmp, name + '.unrouted.kicad_pcb')
+shutil.copyfile(pcb, src)
+out = os.path.join(tmp, name + '.routed.kicad_pcb')
+
+
+def unconnected(path):
+    rpt = os.path.join(tmp, name + '.route_check.rpt')
+    subprocess.run(['kicad-cli', 'pcb', 'drc', '--refill-zones', '-o', rpt, path], capture_output=True)
+    t = open(rpt).read()
+    return t.count('[unconnected_items]')
+
+
+# the result depends on the time limit (negotiation is cut off by time), so try a few variations
+for attempt, (tl, vc) in enumerate(((cfg.get('time_limit', 120), cfg.get('via_cost', 3.0)),
+                                    (cfg.get('time_limit', 120) * 2, 2.0), (cfg.get('time_limit', 120) * 2, 4.0),
+                                    (cfg.get('time_limit', 120) * 3, 3.0))):
+    params.update(time_limit=tl, via_cost=vc)
+    cmd = [CPNR, 'route', src, '-o', out, '--params', json.dumps(params)]
+    for n in cfg['nets'] or []:
+        cmd += ['--nets', n if n.startswith('+') else '/' + n]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout[-2000:], r.stderr[-2000:])
+        sys.exit(1)
+    n_open = unconnected(out)
+    print(f'attempt {attempt + 1}: time_limit {tl}, via_cost {vc}: {n_open} unconnected')
+    if n_open == 0:
+        break
+shutil.copyfile(out, pcb)
+print('routed ->', pcb)

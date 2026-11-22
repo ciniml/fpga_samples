@@ -1,0 +1,5 @@
+"Reference","Value","Footprint","QUANTITY","LCSC","MPN","Description"
+"C1-C3","100n","Capacitor_SMD:C_0402_1005Metric","3","C1525","Samsung CL05B104KO5NNNC","100 nF 16 V X7R 0402 (3.3 V),100 nF 16 V X7R 0402 (AUX N AC coupling),100 nF 16 V X7R 0402 (AUX P AC coupling)"
+"J1","Pmod (AUX link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","","","Pmod 2x6 right angle (1 AUX_P 2 HPD/INT_N 3 VBUS_EN 4 SDA 7 AUX_N 8 POL 9 EN 10 SCL)"
+"J2","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB","FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND"
+"R1-R4,R7,R8","100k","Resistor_SMD:R_0402_1005Metric","6","C25741","UNI-ROYAL 0402WGF1003TCE","100k 1% 0402 (AUX N bias, FPGA side, to 3.3 V),100k 1% 0402 (AUX N bias, FPGA side, to GND),100k 1% 0402 (AUX P bias, FPGA side, to 3.3 V),100k 1% 0402 (AUX P bias, FPGA side, to GND),100k 1% 0402 (AUX+ line side pull-down),100k 1% 0402 (AUX- line side pull-up)"

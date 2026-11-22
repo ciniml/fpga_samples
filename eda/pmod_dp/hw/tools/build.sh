@@ -29,7 +29,7 @@ for N in "${BOARDS[@]}"; do
     cd "$HW/$N"
     if [ $REGEN = 1 ]; then
         python3 "$HW/tools/${GEN[$N]}" 2>&1 | grep -v 'assert' || true
-        python3 "$HW/tools/route.py" "$N" | grep -E 'routed|Error|unrouted' || true
+        python3 "$HW/tools/route.py" "$N" | grep -E 'routed|Error|attempt' || true
         # reference designators: cpnr labels, then trim_leaders.py; the result varies from run to run,
         # so repeat until both cpnr label-check and the silk rules of KiCad DRC are clean
         for i in 1 2 3 4 5 6 7 8; do

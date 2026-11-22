@@ -6462,17 +6462,17 @@
 		(uuid 0cb87191-8568-50c3-9a23-1835aef0d5a3)
 		(property "Reference" "J4" (at 332.74 147.32 0) (effects (font (size 1.27 1.27))))
 		(property "Value" "FFC 12P 0.5mm" (at 332.74 187.96 0) (effects (font (size 1.27 1.27))))
-		(property "Footprint" "Connector_FFC-FPC:Hirose_FH12-12S-0.5SH_1x12-1MP_P0.50mm_Horizontal"
+		(property "Footprint" "pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB"
 			(at 335.28 165.10 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
 		(property "Datasheet" "~" (at 335.28 165.10 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "Description" "FFC 12 pins 0.5 mm, bottom contact (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 HPD_INT_N 6 GND 7 SDA 8 SCL 9 EN 10 POL 11 VBUS_EN 12 GND"
+		(property "Description" "FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND"
 			(at 335.28 165.10 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
-		(property "LCSC" "C88360" (at 335.28 165.10 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "MPN" "Hirose FH12-12S-0.5SH(55)"
+		(property "LCSC" "C3446047" (at 335.28 165.10 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "MPN" "XUNPU FPC-0.5AL-12PB"
 			(at 335.28 165.10 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
@@ -6570,10 +6570,10 @@
 		(stroke (width 0) (type default))
 		(uuid b35debc9-fdd5-54b5-99ad-ecfe008861b3)
 	)
-	(label "HPD_INT_N"
+	(label "EN"
 		(at 325.12 162.56 180)
 		(effects (font (size 1.27 1.27)) (justify right bottom))
-		(uuid c42c9421-037c-5d94-8425-a8990065b4aa)
+		(uuid 7b2c8e51-41cd-56ab-ba0f-183c75f633bd)
 	)
 	(wire
 		(pts (xy 330.20 165.10) (xy 325.12 165.10))
@@ -6606,10 +6606,10 @@
 		(stroke (width 0) (type default))
 		(uuid 89f2bc8b-32ee-5372-87e6-5bbe83f4949b)
 	)
-	(label "SDA"
+	(label "HPD_INT_N"
 		(at 325.12 167.64 180)
 		(effects (font (size 1.27 1.27)) (justify right bottom))
-		(uuid c94d91cf-79f3-5953-9a06-288b11328f67)
+		(uuid 729b0440-0277-51cd-98cc-e93075042d67)
 	)
 	(wire
 		(pts (xy 330.20 170.18) (xy 325.12 170.18))
@@ -6626,10 +6626,10 @@
 		(stroke (width 0) (type default))
 		(uuid ce5d31bb-7ddf-5c61-adae-55be4e7a8b89)
 	)
-	(label "EN"
+	(label "SDA"
 		(at 325.12 172.72 180)
 		(effects (font (size 1.27 1.27)) (justify right bottom))
-		(uuid 0605149c-90d5-5b9a-be3a-9cf1435e7cd5)
+		(uuid dd494ae4-ff52-55fb-98c3-c4c9c03ce138)
 	)
 	(wire
 		(pts (xy 330.20 175.26) (xy 325.12 175.26))

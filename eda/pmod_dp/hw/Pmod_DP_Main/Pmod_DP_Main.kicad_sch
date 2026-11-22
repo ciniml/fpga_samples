@@ -4287,17 +4287,17 @@
 		(uuid 70b20086-ece7-5eb8-a33c-0608c9fa6a8c)
 		(property "Reference" "J3" (at 231.14 142.24 0) (effects (font (size 1.27 1.27))))
 		(property "Value" "FFC 12P 0.5mm" (at 231.14 182.88 0) (effects (font (size 1.27 1.27))))
-		(property "Footprint" "Connector_FFC-FPC:Hirose_FH12-12S-0.5SH_1x12-1MP_P0.50mm_Horizontal"
+		(property "Footprint" "pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB"
 			(at 233.68 160.02 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
 		(property "Datasheet" "~" (at 233.68 160.02 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "Description" "FFC 12 pins 0.5 mm, bottom contact (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 HPD_INT_N 6 GND 7 SDA 8 SCL 9 EN 10 POL 11 VBUS_EN 12 GND"
+		(property "Description" "FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND"
 			(at 233.68 160.02 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
-		(property "LCSC" "C88360" (at 233.68 160.02 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "MPN" "Hirose FH12-12S-0.5SH(55)"
+		(property "LCSC" "C3446047" (at 233.68 160.02 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "MPN" "XUNPU FPC-0.5AL-12PB"
 			(at 233.68 160.02 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
@@ -4390,16 +4390,7 @@
 			)
 		)
 	)
-	(wire
-		(pts (xy 228.60 157.48) (xy 223.52 157.48))
-		(stroke (width 0) (type default))
-		(uuid b379ed2b-a155-5098-8021-e04328f0cb91)
-	)
-	(label "HPD_INT_N"
-		(at 223.52 157.48 180)
-		(effects (font (size 1.27 1.27)) (justify right bottom))
-		(uuid 9124bf1f-7e10-5b33-ba00-e986f3e2963c)
-	)
+	(no_connect (at 228.60 157.48) (uuid 0d7baea8-9e72-5cf0-aa94-b6ec800ff767))
 	(wire
 		(pts (xy 228.60 160.02) (xy 223.52 160.02))
 		(stroke (width 0) (type default))
@@ -4426,7 +4417,16 @@
 			)
 		)
 	)
-	(no_connect (at 228.60 162.56) (uuid 5a871bf1-f0e8-5f26-a05f-35693e0881d8))
+	(wire
+		(pts (xy 228.60 162.56) (xy 223.52 162.56))
+		(stroke (width 0) (type default))
+		(uuid 76bc8efe-c4bb-5da2-a740-86e32b91e96d)
+	)
+	(label "HPD_INT_N"
+		(at 223.52 162.56 180)
+		(effects (font (size 1.27 1.27)) (justify right bottom))
+		(uuid 85ebbb6b-a7a5-5f92-a1eb-3936af8e2e7d)
+	)
 	(no_connect (at 228.60 165.10) (uuid 209c094e-f06b-5ce8-9508-7cd7a4c881a4))
 	(no_connect (at 228.60 167.64) (uuid bea6b6d8-19b5-52e5-abe5-550fdeb03030))
 	(no_connect (at 228.60 170.18) (uuid 6c3f5286-fe99-5be2-bb5d-3688008d81ca))
@@ -4748,11 +4748,11 @@
 		(effects (font (size 1.27 1.27)) (justify left))
 		(uuid 88ab411c-21a0-5dbd-8a6d-5914115ec1de)
 	)
-	(text "AUX link on J3 (FFC) to Pmod_DP_AUX: AUX_P / AUX_N straight through (AC coupling and bias are on the AUX board), HPD on FFC 5."
+	(text "AUX link on J3 (FFC) to Pmod_DP_AUX: AUX_P / AUX_N straight through (AC coupling and bias are on the AUX board), HPD on FFC 7."
 		(exclude_from_sim no)
 		(at 25.40 248.92 0)
 		(effects (font (size 1.27 1.27)) (justify left))
-		(uuid 5d2516e8-55f1-5d88-bf37-86249e82129e)
+		(uuid 84f74780-1c09-542d-bc8f-c2287efff803)
 	)
 	(text "HPD: 100k pull-down, 10k series. CONFIG1/2: 1M pull-downs. DP_PWR: 3.3 V through F1 (500 mA)."
 		(exclude_from_sim no)

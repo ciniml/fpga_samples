@@ -12,9 +12,10 @@ board): 1..4 = ML0..ML3 P, 7..10 = ML0..ML3 N. Per line: 49.9R to 3.3 V on
 the FPGA side (fitted; source-end termination of the old board), 10k to VCM
 (not fitted; VCM = 10k / 10k + 100 nF, not fitted), 100 nF AC coupling.
 
-FFC (Hirose FH12-12S-0.5SH, 12 pins 0.5 mm, the same on every board, a
-reversed-contact cable gives pin n <-> pin n):
-1 GND 2 AUX_P 3 AUX_N 4 GND 5 HPD_INT_N 6 GND 7 SDA 8 SCL 9 EN 10 POL 11 VBUS_EN 12 GND
+FFC (XUNPU FPC-0.5AL-12PB, 12 pins 0.5 mm, vertical: the cable leaves upwards and arcs
+over to the other board; the same part and rotation on every board, so a
+reversed-contact (type B) cable gives pin n <-> pin n):
+1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND
 Wire header (2x6 / 2x3, not fitted): 1 GND 2 GND 3 AUX_P 4 AUX_N 5 GND 6 HPD_INT_N
 7 SDA 8 SCL 9 EN 10 POL 11 VBUS_EN 12 GND.
 """
@@ -43,7 +44,7 @@ C10U_0805 = ('C15850', 'Samsung CL21A106KAYNNNE')
 C470P = ('C1537', 'FH 0402B471K500NT')
 PTC500 = ('C20978', 'BHFUSE SMD0805P050TF')
 ESD4 = ('C138714', 'TI TPD4E05U06DQAR')
-FFC12 = ('C88360', 'Hirose FH12-12S-0.5SH(55)')
+FFC12 = ('C3446047', 'XUNPU FPC-0.5AL-12PB')
 DPCONN = ('C711350', 'HOAUC HYC16-DP20-178')
 USBC = ('C134092', 'Molex 1054500101')
 USBC_PWR = ('C165948', 'HRO TYPE-C-31-M-12')
@@ -52,12 +53,12 @@ FUSB302B = ('C132291', 'onsemi FUSB302BMPX')
 TPS25221 = ('C470965', 'TI TPS25221DBVR')
 
 FP_PMOD = 'pmod_dp:Conn_Pmod_Spec_B_Thin'
-FP_FFC = 'Connector_FFC-FPC:Hirose_FH12-12S-0.5SH_1x12-1MP_P0.50mm_Horizontal'
+FP_FFC = 'pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB'
 FP_HOLE = 'MountingHole:MountingHole_2.2mm_M2_Pad_Via'
 FP_ESD = 'Package_SON:USON-10_2.5x1.0mm_P0.5mm'
 
-FFC_NETS = {1: 'GND', 2: 'AUX_P', 3: 'AUX_N', 4: 'GND', 5: 'HPD_INT_N', 6: 'GND', 7: 'SDA', 8: 'SCL',
-            9: 'EN', 10: 'POL', 11: 'VBUS_EN', 12: 'GND'}
+FFC_NETS = {1: 'GND', 2: 'AUX_P', 3: 'AUX_N', 4: 'GND', 5: 'EN', 6: 'GND', 7: 'HPD_INT_N', 8: 'SCL',
+            9: 'SDA', 10: 'POL', 11: 'VBUS_EN', 12: 'GND'}
 HDR_NETS = {1: 'GND', 2: 'GND', 3: 'AUX_P', 4: 'AUX_N', 5: 'GND', 6: 'HPD_INT_N', 7: 'SDA', 8: 'SCL',
             9: 'EN', 10: 'POL', 11: 'VBUS_EN', 12: 'GND'}
 
@@ -107,8 +108,8 @@ LANE_DNP = {f'R{9 + n}' for n in range(8)} | {'R17', 'R18', 'C9'}
 def ffc(s, ref, x, y, nets):
     j = s.place('Connector_Generic_MountingPin:Conn_01x12_MountingPin', ref, 'FFC 12P 0.5mm', x, y, footprint=FP_FFC,
                 ref_xy=(x - 2.54, y - 17.78), val_xy=(x - 2.54, y + 22.86),
-                desc='FFC 12 pins 0.5 mm, bottom contact (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 HPD_INT_N 6 GND '
-                     '7 SDA 8 SCL 9 EN 10 POL 11 VBUS_EN 12 GND')
+                desc='FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND '
+                     '7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND')
     for n in range(1, 13):
         s.connect(j, str(n), nets.get(n), stub=5.08)
     s.connect(j, 'MP', 'GND')
@@ -193,7 +194,7 @@ def main_dp():
     notes = [
         'Pmod DisplayPort, main link board (DP receptacle). J1 = any Pmod: 1-4 ML0-3 P, 7-10 ML0-3 N (old board pinout).',
         'Main link: 49.9R pull-ups to 3.3 V on the FPGA side (R1-R8, fitted), 10k to VCM (R9-R16, R17/R18/C9: not fitted), 100 nF AC coupling.',
-        'AUX link on J3 (FFC) to Pmod_DP_AUX: AUX_P / AUX_N straight through (AC coupling and bias are on the AUX board), HPD on FFC 5.',
+        'AUX link on J3 (FFC) to Pmod_DP_AUX: AUX_P / AUX_N straight through (AC coupling and bias are on the AUX board), HPD on FFC 7.',
         'HPD: 100k pull-down, 10k series. CONFIG1/2: 1M pull-downs. DP_PWR: 3.3 V through F1 (500 mA).',
     ]
     for i, t in enumerate(notes):

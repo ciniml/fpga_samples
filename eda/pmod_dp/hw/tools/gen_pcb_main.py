@@ -15,7 +15,7 @@ the pad row (under the receptacle body).
 
 Right of the lanes: CONFIG1/2 pull-downs right under their pads, the ESD
 (AUX_P, AUX_N, HPD flow-through), HPD 100k / 10k, the DP_PWR polyfuse, M2
-holes left and right of the straight run, and the FFC (J3, opening on the
+holes left and right of the straight run, and the FFC (J3, vertical, in the
 right edge) in the right column. The low-speed nets are routed by
 circuitpnr afterwards (tools/build.sh); this script writes the GND / 3.3 V
 vias of every pad itself.
@@ -56,12 +56,6 @@ def FP_PADS(ref, num):
     return out
 
 
-def strip_courtyard(fp):
-    """remove the courtyard of an alternative footprint (fitted instead of another one in the same place)"""
-    for g in list(fp.GraphicalItems()):
-        if g.GetLayer() in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
-            fp.Remove(g)
-    fp.SetAllowMissingCourtyard(True)
 
 
 def dp_x(n):
@@ -69,7 +63,7 @@ def dp_x(n):
 
 
 def main():
-    L.HIDE_REFS = {f'R{i}' for i in range(1, 17)} | {f'C{i}' for i in range(1, 9)}
+    L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
     L.init(NAME)
     L.outline(W, H)
     lanes = Lanes(W, H, W_L, S_L, Y_CAP)
@@ -152,16 +146,9 @@ def main():
     # holes
     for k, (x, y) in enumerate(HOLES):
         place(f'H{k + 1}', x, y, 0)
-    # FFC: opening on the right edge, pin 12 at the top
+    # FFC (vertical): right column below H2
     yf = 25.3
-    place('J3', W - 4.92 + 0.4, yf, 90)
-    for n in ('1', '4', '6', '12'):
-        x, y = P('J3', n)
-        track([(x, y), (x - 0.9, y)], 'GND', 0.25)
-        via(x - 0.9, y, 'GND')
-    for p in FP_PADS('J3', 'MP'):
-        track([p, (p[0] - 1.5, p[1])], 'GND', 0.4)
-        via(p[0] - 1.5, p[1], 'GND', L.VIA_P)
+    L.place_ffc('J3', 17.0, yf)
     # 3.3 V decoupling at the left edge below H1
     place('C10', 1.3, 21.4, pin_target=('2', 1.3, 22.4))
     place('C11', 1.3, 24.0, pin_target=('2', 1.3, 25.0))
@@ -169,15 +156,17 @@ def main():
     pvia('C10', 'GND', dx=1.0)
     pvia('C11', '+3V3', dx=0.85)
     pvia('C11', 'GND', dx=0.85)
-    # J4 (wire link, not fitted): the alternative to J3, under the FFC body between its tabs
-    # (fit one or the other; no courtyard so that DRC accepts the overlap)
-    j4 = place('J4', 20.6, yf - 2.54, 0)
-    strip_courtyard(j4)
+    # J4 (wire link, not fitted, 1x3 vertical): right of the FFC at the board edge. No courtyard / silk
+    # outline (its body would reach 0.2 mm past the edge; it is only fitted for jumper wires)
+    j4 = place('J4', 20.9, yf - 2.54, 0)
+    L.strip_courtyard(j4)
 
     # silkscreen
-    L.silk('Pmod DisplayPort', W / 2, H - 9.0, layer=pcbnew.B_SilkS, size=1.0, thick=0.15)
-    L.silk('main link (DP) Rev.A', W / 2, H - 7.6, layer=pcbnew.B_SilkS, size=0.8)
-    L.silk('2026-11-22 Kenta Ida (@ciniml)', W / 2, H - 6.4, layer=pcbnew.B_SilkS, size=0.8)
+    for k, t in enumerate(('Pmod DisplayPort', 'main link (DP) Rev.A', '2026-11-22', 'Kenta Ida (@ciniml)',
+                           'J1 1-4 ML0-3 P / 7-10 N', 'FFC 2 AUX+ 3 AUX- 7 HPD', 'J4 1 AUX+ 2 AUX- 3 HPD')):
+        L.silk(t, W / 2, 2.4 + 1.3 * k + (0.25 if k else 0), layer=pcbnew.B_SilkS, size=1.0 if k == 0 else 0.8, thick=0.15 if k == 0 else 0.12)
+    for r in ('J1', 'J2', 'J3'):
+        L.clip_silk(L.FP[r], W, H)
     L.zone(pcbnew.In1_Cu, 'GND', W, H)
     L.zone(pcbnew.In2_Cu, '+3V3', W, H)
     L.zone(pcbnew.B_Cu, 'GND', W, H)
