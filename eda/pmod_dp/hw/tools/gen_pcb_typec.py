@@ -193,7 +193,7 @@ def lane_routes(lanes):
         ln0 = plen(n1) + lanes.len_pmod[i][1]
         extra = SKEW_TARGET - (ln0 - lp)
         k = len(n1) - 2                 # insert the bumps before the jog into the cap
-        bp = bumps(xn, max(Y_BUMP0, n1[k - 1][1] + 0.3), extra, hmax=0.8, side=-1)
+        bp = bumps(xn, max(Y_BUMP0, n1[k - 1][1] + 0.3), extra, hmax=0.5, side=-1, even=True)
         assert not bp or bp[-1][1] < yj_n - 0.2, (i, bp[-1], yj_n)
         n1 = n1[:k] + bp + n1[k:]
         ln_ = plen(n1) + lanes.len_pmod[i][1]
@@ -364,18 +364,30 @@ def main():
     T([vp, (vp[0], 15.6), (7.2, 15.6), (7.2, 12.9)], 'POL', B, w=0.2)
     pvia('R20', '+3V3', dx=0.7)
     place('H1', 19.5, 37.1, 0)
+    # J5 (5 V in on a 2.54 mm header, not fitted): between H1 and J1, pin 1 VIN left. No courtyard (the
+    # body would overlap H1 / J1 courtyards; physically clear). VIN reaches it on In2: via below J3 ->
+    # right edge (VBUS island cut back to x 20.6) -> left of the FFC -> left of H1
+    j5 = place('J5', 18.3, 40.6, 90)
+    L.strip_courtyard(j5)
+    print('J5 pins', P('J5', '1'), P('J5', '2'))
+    vx, vy = 21.4, 9.2
+    T([P('J3', 'A4'), (P('J3', 'A4')[0], vy), (vx, vy)], 'VIN', w=0.4)
+    T([(vx, vy), P('C16', L.pad_of('C16', 'VIN'))], 'VIN', w=0.4)
+    via(vx, vy, 'VIN')
+    T([(vx, vy), (vx, 17.3), (17.7, 21.0), (17.7, 31.5), (16.75, 32.45), (16.75, 39.0), P('J5', '1')],
+      'VIN', layer=pcbnew.In2_Cu, w=0.5)
 
     # ---- silkscreen (back)
     for k, t in enumerate(('Pmod DisplayPort', 'main link (USB-C) Rev.A', '2026-11-22', 'Kenta Ida (@ciniml)',
-                           'J1 1-4 ML0-3 P / 7-10 N')):
+                           'J1 1-4 ML0-3 P / 7-10 N', 'J5 1 5V in / 2 GND')):
         L.silk(t, W / 2, 23.6 + 1.3 * k + (0.25 if k else 0), layer=pcbnew.B_SilkS, size=1.0 if k == 0 else 0.8, thick=0.15 if k == 0 else 0.12)
     for r in ('J1', 'J2', 'J3', 'J4'):
         L.clip_silk(L.FP[r], W, H)
     # ---- planes: In1 GND, In2 3.3 V with a VBUS island under the receptacle / power section, B.Cu GND
     L.zone(pcbnew.In1_Cu, 'GND', W, H)
     L.zone(pcbnew.In2_Cu, '+3V3', W, H)
-    L.zone(pcbnew.In2_Cu, 'VBUS', W, H, poly=[(0.3, 0.3), (10.9, 0.3), (10.9, 9.3), (21.7, 9.3),
-                                             (21.7, 15.2), (14.6, 15.2), (14.6, 15.0), (12.0, 15.0), (12.0, 19.4),
+    L.zone(pcbnew.In2_Cu, 'VBUS', W, H, poly=[(0.3, 0.3), (10.9, 0.3), (10.9, 9.3), (20.6, 9.3),
+                                             (20.6, 15.2), (14.6, 15.2), (14.6, 15.0), (12.0, 15.0), (12.0, 19.4),
                                              (9.15, 19.4), (9.15, 13.2),
                                              (0.3, 13.2)], priority=1)
     L.zone(pcbnew.B_Cu, 'GND', W, H)

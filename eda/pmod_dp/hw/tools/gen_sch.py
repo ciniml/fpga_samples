@@ -252,7 +252,7 @@ def typec():
                   'R25': R4K7, 'R26': R4K7, 'R27': R4K7, 'J2': USBC, 'J3': USBC_PWR, 'R28': R5K1,
                   'R29': R5K1, 'U4': TPS25221, 'R30': R20K, 'R31': R100K, 'C16': C10U_0603, 'C17': C10U_0603,
                   'R32': R10K, 'C18': C10U_0603, 'J4': FFC12})
-    s = Sheet('Pmod_DP_TypeC', parts, dnp=LANE_DNP | {'R22'})
+    s = Sheet('Pmod_DP_TypeC', parts, dnp=LANE_DNP | {'R22', 'J5'})
     pmod_main(s, 33.02, 76.2)
     ln = 'ABCD'
     lane_network(s, 63.5, 60.96, lambda i, pol: f'LN{ln[i]}{pol}')
@@ -335,6 +335,12 @@ def typec():
     s.two('R32', '10k', 259.08, 91.44, 'VBUS', 'GND', '10k 1% 0402 (VBUS bleeder: ~0.2 s to 0.8 V after VBUS_EN low)')
     s.two('C18', '10u', 160.02, 132.08, '+3V3', 'GND', '10 uF 10 V X5R 0603 (3.3 V)', fp=C0603, lib_id='Device:C')
 
+    # 5 V input on a 2.54 mm header instead of J3 (not fitted; like J5 pin 1 of Rev.B)
+    j5 = s.place('Connector_Generic:Conn_01x02', 'J5', '5V in', 162.56, 55.88,
+                 footprint='Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical',
+                 desc='2.54 mm header for a 5 V supply instead of J3 (not fitted): 1 VIN 2 GND', in_bom=False)
+    for n, net in (('1', 'VIN'), ('2', 'GND')):
+        s.connect(j5, n, net, stub=5.08)
     ffc(s, 'J4', 335.28, 165.1, FFC_NETS)
     holes(s, 335.28, 213.36)
     flags(s, ['+3V3', 'GND', 'VIN'])
@@ -342,7 +348,7 @@ def typec():
         'Pmod DisplayPort, main link board (USB-C alt mode, 4-lane DP). J1 = any Pmod: 1-4 ML0-3 P, 7-10 ML0-3 N.',
         'Main link: 49.9R pull-ups (R1-R8), 10k to VCM not fitted, 100 nF AC coupling -> HD3SS460 LnA-D = ML0-3 (Rev.B wiring, TI Table 2).',
         'HD3SS460 EN / POL / AMSEL are 3-level inputs: drive EN / POL open drain (H = released to the 10k pull-ups). AMSEL strap: R21 (H, fitted) / R22 (L).',
-        'VBUS: J3 (USB-C 5 V in) -> U4 TPS25221 (EN = VBUS_EN, 100k pull-down, FFC 11) -> VBUS; FUSB302B VCONN from VBUS. FW must drive VBUS_EN high.',
+        'VBUS: J3 (USB-C 5 V in) or J5 (header, not fitted) -> U4 TPS25221 (EN = VBUS_EN, 100k pull-down, FFC 11) -> VBUS; FUSB302B VCONN from VBUS. FW must drive VBUS_EN high.',
         'AUX link on J4 (FFC): AUX_P / AUX_N -> HD3SS460 SBU1 / SBU2 (AC coupling and bias on Pmod_DP_AUX), INT_N, SDA / SCL, EN, POL, VBUS_EN.',
     ]
     for i, t in enumerate(notes):

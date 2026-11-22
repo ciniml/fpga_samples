@@ -276,15 +276,17 @@ def silk(text, x, y, layer=pcbnew.F_SilkS, size=0.8, thick=0.12, rot=0):
     return t
 
 
-def bumps(x0, y0, extra, flat=0.5, hmax=0.5, side=1):
+def bumps(x0, y0, extra, flat=0.5, hmax=0.5, side=1, even=False):
     """45 degree bumps to the `side` (+1: +x) of a downward line at x0 from y0 adding `extra` mm;
-    returns the points"""
+    returns the points. even: as few bumps as hmax allows, all of the same height (no small last bump)"""
     pts = []
     y = y0
+    k = 2 * math.sqrt(2) - 2
+    h_even = extra / (math.ceil(extra / (hmax * k) - 1e-9) * k) if even and extra > 1e-3 else None
     while extra > 1e-3:
-        h = min(extra / (2 * math.sqrt(2) - 2), hmax)
+        h = h_even or min(extra / k, hmax)
         pts += [(x0, y), (x0 + side * h, y + h), (x0 + side * h, y + h + flat), (x0, y + 2 * h + flat)]
-        extra -= h * (2 * math.sqrt(2) - 2)
+        extra -= h * k
         y += 2 * h + flat + 0.6
     return pts
 
