@@ -1,11 +1,11 @@
 (version 1)
-# the B-row pins of the USB-C receptacle drop to B.Cu through small vias between the pad rows
-# (the footprint keeps the area in front of the B row free of copper); everywhere else 0.45 / 0.2
-(rule "receptacle row vias"
-    (condition "A.Type == 'Via' && A.Via_Diameter < 0.35mm")
-    (constraint via_diameter (min 0.3mm))
-    (constraint hole_size (min 0.15mm)))
-(rule "normal vias"
-    (condition "A.Type == 'Via' && A.Via_Diameter >= 0.35mm")
+# vias 0.45 / 0.2 everywhere (JLC charges a 4-wire Kelvin test for 0.2 / 0.4 mm vias)
+(rule "vias"
+    (condition "A.Type == 'Via'")
     (constraint via_diameter (min 0.45mm))
     (constraint hole_size (min 0.2mm)))
+# the B-row vias of the USB-C receptacle sit in the 0.6 mm channel between the pad rows: 0.1 mm there
+# (JLC 4 layers: 0.09 mm)
+(rule "receptacle row vias"
+    (condition "A.Type == 'Via' && A.intersectsCourtyard('J2')")
+    (constraint clearance (min 0.1mm)))
