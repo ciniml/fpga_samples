@@ -3,7 +3,8 @@
 # Copyright Kenta Ida 2026.
 """Parts order list for LCSC (https://www.lcsc.com/bom) for N boards.
 
-  python3 tools/lcsc_order.py 5      -> fab/lcsc/Pmod_DVI_lcsc_<N>pcs.csv
+  python3 tools/lcsc_order.py <board> 5   -> <board>/fab/lcsc/<board>_lcsc_<N>pcs.csv
+  (board: Pmod_DP_Main, Pmod_DP_TypeC or Pmod_DP_AUX)
 
 Takes the LCSC numbers from the schematic (kicad-cli BOM export) plus the
 hand-soldered parts listed in EXTRA. DNP parts are bought too, as
@@ -29,24 +30,21 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRJ = os.path.dirname(HERE)
-NAME = 'Pmod_DVI'
+NAME = sys.argv[1]
 
-# parts without an LCSC field in the schematic (not JLC-assembled)
+# parts without an LCSC field in the schematic (not JLC-assembled). The jumper-wire / 5 V headers
+# (AUX J3, DP J4, TypeC J5) are options left out of the BOM and not bought here.
 EXTRA = [  # (designators, per board, LCSC, note)
-    ('J1', 1, 'C41417354', 'hand soldered; check pin length / body against the Pmod footprint before use'),
-    ('J3', 1, 'C32713279', '2x6 2.54 mm straight pin header, hand soldered'),
-    ('J4', 1, 'C32713268', '1x2 2.54 mm straight pin header (+5V in), hand soldered'),
+    ('J1', 1, 'C41417354', 'Pmod R/A 2x6 male, hand soldered'),
 ]
 # equivalents to buy from LCSC when the schematic's part is out of stock there
 ALT = {
     'C25120': ['C87044', 'C140147'],   # 49.9R 1% 0402: YAGEO RC0402FR-0749R9L, FH
-    'C916313': [],                     # HDMI receptacle: no drop-in equivalent (footprint)
-    'C28646265': [],                   # BSS138W SOT-323
-    'C7502700': ['C8524'],             # RB751S-40 SOD-523: Changjiang
-    'C36871': ['C137947'],             # 68k 1% 0402: YAGEO RC0402FR-0768KL
+    'C25744': ['C60490'],              # 10k 1% 0402
+    'C1525': ['C60474'],               # 100n 0402
 }
 # spares on top of N x per-board (small passives are covered by the minimum order anyway)
-SPARE = {'J2': 1, 'J1': 1, 'J3': 1}
+SPARE = {'J1': 1}
 
 
 def lcsc(code):
@@ -69,11 +67,11 @@ def unit_price(prices, qty):
 
 
 def main():
-    boards = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    boards = int(sys.argv[2]) if len(sys.argv) > 2 else 5
     with tempfile.TemporaryDirectory() as td:
         bom = os.path.join(td, 'bom.csv')
         subprocess.run(['kicad-cli', 'sch', 'export', 'bom', '--fields', 'Reference,Value,${QUANTITY},LCSC,${DNP}',
-                        '--group-by', 'LCSC,${DNP}', '-o', bom, os.path.join(PRJ, NAME + '.kicad_sch')],
+                        '--group-by', 'LCSC,${DNP}', '-o', bom, os.path.join(PRJ, NAME, NAME + '.kicad_sch')],
                        check=True, capture_output=True)
         merged = {}  # LCSC -> [refs, per board, DNP refs]
         with open(bom, newline='') as f:
@@ -107,8 +105,8 @@ def main():
             note = (note + '; ' if note else '') + f'NOT ENOUGH STOCK ({info["stock"]})'
         out.append([code, qty, info['mpn'], info['brand'], refs, per_board, need, info['min'], f'{up:.4f}', f'{up * qty:.2f}',
                     info['stock'], note])
-    os.makedirs(os.path.join(PRJ, 'fab', 'lcsc'), exist_ok=True)
-    path = os.path.join(PRJ, 'fab', 'lcsc', f'{NAME}_lcsc_{boards}pcs.csv')
+    os.makedirs(os.path.join(PRJ, NAME, 'fab', 'lcsc'), exist_ok=True)
+    path = os.path.join(PRJ, NAME, 'fab', 'lcsc', f'{NAME}_lcsc_{boards}pcs.csv')
     with open(path, 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(['LCSC Part Number', 'Quantity', 'Manufacture Part Number', 'Manufacturer', 'Designator',
