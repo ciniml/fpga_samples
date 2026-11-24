@@ -18,6 +18,9 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
 - 生成: `tools/gen_sch.py` (回路図 3 枚)、`tools/gen_pcb_*.py` (配置と高速線の手配線)、`tools/route.py` (残りを circuitpnr)。
   `tools/build.sh --regen` で全部作り直して検査し、`fab/` に製造データ (ガーバー、ドリル、BOM、CPL、JLC 用 BOM/CPL、回路図 PDF、画像) を出す。
   KiCad で手を入れたあとは `--regen` なしで使う (KiCad のファイルが正になる)
+- JLC 用 CPL (`fab/jlc/*_jlc_cpl.csv`) は EasyEDA のフットプリントとパッド番号で照合して補正済み (2026-11-24、`tools/jlc_files.py` の ROT_FIX / ORIGIN_FIX)。
+  回転 +270°: DP 版 U1 (TPD4E05U06)、Type-C 版 U1 (HD3SS460) / U2 (FUSB302B) / U4 (TPS25221)。
+  原点: DP 版 J2 (DP レセプタクル、4.32 mm)、Type-C 版 J2 (0.33 mm) / J3 (1.57 mm)。補正後のパッド位置の差は最大 0.16 mm (受動部品のランド寸法の差のみ)
 
 ## ピン割り当て
 
