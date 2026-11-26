@@ -3,7 +3,7 @@
 "C10","10u","Capacitor_SMD:C_0603_1608Metric","1","C19702","Samsung CL10A106KP8NNNC","10 uF 10 V X5R 0603 (3.3 V)"
 "F1","500mA","Fuse:Fuse_0805_2012Metric","1","C20978","BHFUSE SMD0805P050TF","polyfuse 500 mA 0805 (DP_PWR from 3.3 V)"
 "J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","","","Pmod 2x6 right angle (main link: 1-4 ML0-3 P, 7-10 ML0-3 N)"
-"J2","DisplayPort","pmod_dp:DisplayPort_HOAUC-HYC16-DP20-178","1","C711350","HOAUC HYC16-DP20-178","DisplayPort receptacle, right angle SMD (HOAUC HYC16-DP20-178)"
+"J2","DisplayPort","pmod_dp:DisplayPort_HDGC-DP-GD-120PWB","1","C7425333","HDGC DP-GD-120PWB","DisplayPort receptacle, right angle SMD (HDGC DP-GD-120PWB)"
 "J3","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB","FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND"
 "R1-R8","49.9","Resistor_SMD:R_0402_1005Metric","8","C25120","UNI-ROYAL 0402WGF499JTCE","49.9R 1% 0402 (ML0 N: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML0 P: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML1 N: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML1 P: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML2 N: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML2 P: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML3 N: pull-up to 3.3 V, source termination),49.9R 1% 0402 (ML3 P: pull-up to 3.3 V, source termination)"
 "R19","100k","Resistor_SMD:R_0402_1005Metric","1","C25741","UNI-ROYAL 0402WGF1003TCE","100k 1% 0402 (HPD pull-down)"

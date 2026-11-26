@@ -117,7 +117,7 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
 
 | 部品 | 品番 | LCSC |
 |---|---|---|
-| DP レセプタクル | HOAUC HYC16-DP20-178 | C711350 |
+| DP レセプタクル | HDGC DP-GD-120PWB | C7425333 |
 | USB-C (alt mode) | Molex 105450-0101 | C134092 |
 | USB-C (5 V 入力) | HRO TYPE-C-31-M-12 | C165948 |
 | SS mux | TI HD3SS460RHRT | C2150882 |

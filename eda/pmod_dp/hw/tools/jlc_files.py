@@ -22,7 +22,7 @@ ROT_FIX = {
 }
 # LCSC -> (dx, dy) mm: where the EasyEDA origin lies in the KiCad footprint frame (Y up, 0 deg)
 ORIGIN_FIX = {
-    'C711350': (0.0, -4.323),  # Main J2 DP receptacle: EasyEDA origin at the pad field centre
+    'C7425333': (0.0, -3.580),  # Main J2 DP receptacle HDGC DP-GD-120PWB: EasyEDA origin 3.58 mm behind the KiCad one
     'C134092': (0.0, 0.330),   # TypeC J2 USB-C receptacle (24 pins)
     'C165948': (0.0, 1.571),   # TypeC J3 USB-C power receptacle
 }

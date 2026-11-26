@@ -3303,17 +3303,17 @@
 		(uuid bdc57a31-c8ff-52c6-811e-c350bae10493)
 		(property "Reference" "J2" (at 330.20 71.12 0) (effects (font (size 1.27 1.27))))
 		(property "Value" "DisplayPort" (at 330.20 132.08 0) (effects (font (size 1.27 1.27))))
-		(property "Footprint" "pmod_dp:DisplayPort_HOAUC-HYC16-DP20-178"
+		(property "Footprint" "pmod_dp:DisplayPort_HDGC-DP-GD-120PWB"
 			(at 330.20 101.60 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
 		(property "Datasheet" "~" (at 330.20 101.60 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "Description" "DisplayPort receptacle, right angle SMD (HOAUC HYC16-DP20-178)"
+		(property "Description" "DisplayPort receptacle, right angle SMD (HDGC DP-GD-120PWB)"
 			(at 330.20 101.60 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
-		(property "LCSC" "C711350" (at 330.20 101.60 0) (effects (font (size 1.27 1.27)) (hide yes)))
-		(property "MPN" "HOAUC HYC16-DP20-178"
+		(property "LCSC" "C7425333" (at 330.20 101.60 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "MPN" "HDGC DP-GD-120PWB"
 			(at 330.20 101.60 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)

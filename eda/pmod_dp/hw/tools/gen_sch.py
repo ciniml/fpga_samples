@@ -45,7 +45,7 @@ C470P = ('C1537', 'FH 0402B471K500NT')
 PTC500 = ('C20978', 'BHFUSE SMD0805P050TF')
 ESD4 = ('C138714', 'TI TPD4E05U06DQAR')
 FFC12 = ('C3446047', 'XUNPU FPC-0.5AL-12PB')
-DPCONN = ('C711350', 'HOAUC HYC16-DP20-178')
+DPCONN = ('C7425333', 'HDGC DP-GD-120PWB')
 USBC = ('C134092', 'Molex 1054500101')
 USBC_PWR = ('C165948', 'HRO TYPE-C-31-M-12')
 HD3SS460 = ('C2150882', 'TI HD3SS460RHRT')
@@ -159,8 +159,8 @@ def main_dp():
 
     # DisplayPort receptacle
     j2 = s.place('pmod_dp:DisplayPort', 'J2', 'DisplayPort', 330.2, 101.6,
-                 footprint='pmod_dp:DisplayPort_HOAUC-HYC16-DP20-178', ref_xy=(330.2, 71.12), val_xy=(330.2, 132.08),
-                 desc='DisplayPort receptacle, right angle SMD (HOAUC HYC16-DP20-178)')
+                 footprint='pmod_dp:DisplayPort_HDGC-DP-GD-120PWB', ref_xy=(330.2, 71.12), val_xy=(330.2, 132.08),
+                 desc='DisplayPort receptacle, right angle SMD (HDGC DP-GD-120PWB)')
     jn = {'1': 'L0P', '3': 'L0N', '4': 'L1P', '6': 'L1N', '7': 'L2P', '9': 'L2N', '10': 'L3P', '12': 'L3N',
           '2': 'GND', '5': 'GND', '8': 'GND', '11': 'GND', '16': 'GND', '19': 'GND', 'FG': 'GND',
           '13': 'CONFIG1', '14': 'CONFIG2', '15': 'AUX_P', '17': 'AUX_N', '18': 'HPD', '20': 'DP_PWR'}

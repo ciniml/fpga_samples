@@ -12,7 +12,7 @@ Ref,Val,Package,PosX,PosY,Rot,Side
 "C11","100n","C_0402_1005Metric",1.300000,15.600000,-90.000000,top
 "F1","500mA","Fuse_0805_2012Metric",16.050000,23.600000,90.000000,top
 "J1","Pmod (main link)","Conn_Pmod_Spec_B_Thin",4.650000,6.350000,90.000000,top
-"J2","DisplayPort","DisplayPort_HOAUC-HYC16-DP20-178",11.000000,26.800000,180.000000,top
+"J2","DisplayPort","DisplayPort_HDGC-DP-GD-120PWB",11.000000,26.800000,180.000000,top
 "J3","FFC 12P 0.5mm","FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB",17.000000,14.300000,90.000000,top
 "J4","Wire link","PinHeader_1x03_P2.54mm_Vertical",20.900000,16.840000,0.000000,top
 "R1","49.9","R_0402_1005Metric",3.060000,10.600000,90.000000,top

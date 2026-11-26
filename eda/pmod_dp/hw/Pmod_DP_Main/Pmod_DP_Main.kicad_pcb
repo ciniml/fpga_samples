@@ -5268,7 +5268,7 @@
 		)
 		(embedded_fonts no)
 	)
-	(footprint "pmod_dp:DisplayPort_HOAUC-HYC16-DP20-178"
+	(footprint "pmod_dp:DisplayPort_HDGC-DP-GD-120PWB"
 		(layer "F.Cu")
 		(uuid "aa1863e6-c2ad-41af-bf7d-a94adbc0c981")
 		(at 111 92.8 180)
@@ -5310,7 +5310,7 @@
 				)
 			)
 		)
-		(property "Description" "DisplayPort receptacle, right angle SMD (HOAUC HYC16-DP20-178)"
+		(property "Description" "DisplayPort receptacle, right angle SMD (HDGC DP-GD-120PWB)"
 			(at -4 -0.366667 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -5323,7 +5323,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C711350"
+		(property "LCSC" "C7425333"
 			(at 0 0 180)
 			(layer "F.SilkS")
 			(hide yes)
@@ -5335,7 +5335,7 @@
 				)
 			)
 		)
-		(property "MPN" "HOAUC HYC16-DP20-178"
+		(property "MPN" "HDGC DP-GD-120PWB"
 			(at 0 0 180)
 			(layer "F.SilkS")
 			(hide yes)
