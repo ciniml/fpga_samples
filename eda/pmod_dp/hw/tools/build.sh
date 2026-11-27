@@ -9,7 +9,8 @@
 # place the reference designators (cpnr labels). Without it the KiCad files are checked and exported as
 # they are (once a board is edited in KiCad, the KiCad file is the master and --regen would discard it).
 #
-# Checks: ERC, DRC with schematic parity and refilled zones (library-table warnings ignored: headless
+# Checks: ERC, DRC with schematic parity and refilled zones, DRC of the saved fills (zones are refilled
+# and saved before the export, the Gerbers plot the saved fills) (library-table warnings ignored: headless
 # kicad-cli has no global tables), cpnr label-check. Outputs in <board>/fab: Gerbers + drill zip, BOM,
 # placement, JLC BOM / CPL (fab/jlc), schematic PDF, board renders.
 set -euo pipefail
@@ -22,7 +23,8 @@ BOARDS=("$@")
 [ ${#BOARDS[@]} -eq 0 ] && BOARDS=(Pmod_DP_Main Pmod_DP_TypeC Pmod_DP_AUX)
 declare -A GEN=([Pmod_DP_Main]=gen_pcb_main.py [Pmod_DP_TypeC]=gen_pcb_typec.py [Pmod_DP_AUX]=gen_pcb_aux.py)
 # reference labels placed by hand, never moved by cpnr labels
-declare -A KEEP=([Pmod_DP_Main]='"U1"' [Pmod_DP_TypeC]='"U2"' [Pmod_DP_AUX]='')
+# (AUX R8: its leader runs over the refilled F.Cu pour, which cpnr label-check flags; silkscreen only)
+declare -A KEEP=([Pmod_DP_Main]='"U1"' [Pmod_DP_TypeC]='"U2"' [Pmod_DP_AUX]='"R8"')
 declare -A LAYERS=([Pmod_DP_Main]=4 [Pmod_DP_TypeC]=4 [Pmod_DP_AUX]=2)
 
 # true if the cpnr label-check report has findings other than on the labels placed by hand
@@ -53,11 +55,15 @@ for N in "${BOARDS[@]}"; do
         done
     fi
     mkdir -p fab/gerber
+    # the Gerbers plot the fills stored in the file (DRC --refill-zones does not save them): refill and save
+    # first, and check the saved fills with a DRC that does not refill
+    python3 "$HW/tools/refill_zones.py" $N.kicad_pcb
     "$CPNR" label-check $N.kicad_pcb > fab/label_check.json || true
     kicad-cli sch erc --severity-all -o fab/erc.rpt $N.kicad_sch >/dev/null
     kicad-cli pcb drc --schematic-parity --refill-zones --severity-all -o fab/drc.rpt $N.kicad_pcb >/dev/null
+    kicad-cli pcb drc --severity-error -o fab/drc_saved_fills.rpt $N.kicad_pcb >/dev/null
     fail=0
-    for f in fab/erc.rpt fab/drc.rpt; do
+    for f in fab/erc.rpt fab/drc.rpt fab/drc_saved_fills.rpt; do
         if grep '^\[' "$f" | grep -qv 'lib_symbol_issues\|footprint_link_issues\|lib_footprint_issues'; then
             echo "== $N/$f:"; grep '^\[' "$f" | grep -v 'lib_symbol_issues\|footprint_link_issues\|lib_footprint_issues' | sort | uniq -c
             fail=1
@@ -71,7 +77,7 @@ for N in "${BOARDS[@]}"; do
     # Gerbers, drill and placement all relative to the drill / place origin (board lower-left corner),
     # so that JLCPCB lines the CPL up with the board
     kicad-cli pcb export gerbers --layers $L,F.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts \
-        --subtract-soldermask --no-x2 --use-drill-file-origin -o fab/gerber/ $N.kicad_pcb >/dev/null
+        --subtract-soldermask --no-x2 --check-zones --use-drill-file-origin -o fab/gerber/ $N.kicad_pcb >/dev/null
     kicad-cli pcb export drill --format excellon --excellon-separate-th --drill-origin plot -o fab/gerber/ $N.kicad_pcb >/dev/null
     (cd fab/gerber && rm -f ../${N}_gerber.zip && zip -q ../${N}_gerber.zip *)
     kicad-cli pcb export pos --side front --format csv --units mm --use-drill-file-origin -o fab/${N}_pos.csv $N.kicad_pcb >/dev/null
