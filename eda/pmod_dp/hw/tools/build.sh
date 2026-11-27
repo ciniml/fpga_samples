@@ -17,6 +17,7 @@ set -euo pipefail
 HW="$(cd "$(dirname "$0")/.." && pwd)"
 export TMPDIR=${TMPDIR:-/tmp}
 CPNR=${CPNR:-$HOME/repos/circuitpnr/target/release/cpnr}
+PARTS_LEDGER=${PARTS_LEDGER:-$HOME/.cargo/bin/parts-ledger}
 REGEN=0
 if [ "${1:-}" = "--regen" ]; then REGEN=1; shift; fi
 BOARDS=("$@")
@@ -80,6 +81,10 @@ for N in "${BOARDS[@]}"; do
         --subtract-soldermask --no-x2 --check-zones --use-drill-file-origin -o fab/gerber/ $N.kicad_pcb >/dev/null
     kicad-cli pcb export drill --format excellon --excellon-separate-th --drill-origin plot -o fab/gerber/ $N.kicad_pcb >/dev/null
     (cd fab/gerber && rm -f ../${N}_gerber.zip && zip -q ../${N}_gerber.zip *)
+    # the zip against a refilled copy of the board, layer by layer (stale / missing copper, bridges, drills)
+    if ! "$PARTS_LEDGER" queue gerber-check --zip fab/${N}_gerber.zip --pcb $N.kicad_pcb --out $TMPDIR/$N.gerber-check >/dev/null; then
+        echo "$N: gerber check failed (images in $TMPDIR/$N.gerber-check)"; exit 1
+    fi
     kicad-cli pcb export pos --side front --format csv --units mm --use-drill-file-origin -o fab/${N}_pos.csv $N.kicad_pcb >/dev/null
     kicad-cli sch export bom --fields 'Reference,Value,Footprint,${QUANTITY},LCSC,MPN,Description' \
         --group-by Value,Footprint --exclude-dnp -o fab/${N}_bom.csv $N.kicad_sch >/dev/null
