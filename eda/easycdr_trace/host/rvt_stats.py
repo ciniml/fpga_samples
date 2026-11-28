@@ -178,7 +178,7 @@ def show(w, prev, args, sym):
     if args.recent and rn:
         print(f"    last {min(rn, args.recent)} records:")
         for k in range(64 - min(rn, args.recent), 64):
-            pc, word, meta, ts = w[1168 + 4 * k:1172 + 4 * k]
+            pc, word, meta, pw = w[1168 + 4 * k:1172 + 4 * k]
             trap, priv = meta >> 14 & 1, meta >> 12 & 3
             if trap:
                 txt = f"trap {cause_name(meta & 63)}" + (f" tval=0x{word:08x}" if meta >> 6 & 1 else "")
@@ -186,7 +186,10 @@ def show(w, prev, args, sym):
                 c32, cls, wv = meta >> 11 & 1, meta >> 8 & 7, meta >> 7 & 1
                 txt = (f"{word:08x}" if c32 else f"    {word:04x}") if wv else ("32-bit" if c32 else "16-bit")
                 txt += f" {CLASSES[cls]}"
-            print(f"      {ts:10d} {PRIV[priv]} 0x{pc:08x} {txt}" + ("  LOST" if meta >> 15 & 1 else "")
+            # pw: stall cycles in front of it (pipeline trace): held / divide / RAW / fetch / flush
+            st = (f"+{meta >> 24:3d} L{pw >> 24:<3d} D{pw >> 17 & 63:<2d} R{pw >> 15 & 3} F{pw >> 6 & 511:<3d} "
+                  f"B{pw >> 3 & 7}" if meta >> 24 else "")
+            print(f"      {st:26s} {PRIV[priv]} 0x{pc:08x} {txt}" + ("  LOST" if meta >> 15 & 1 else "")
                   + (f"  {sym(pc)}" if sym else ""))
     if tn:
         print(f"    last {tn} traps:")

@@ -161,7 +161,7 @@ module rvt_stats_body #(
         fd = $fopen({VEC, "_stall.mem"}, "r");
         if (fd != 0) begin
             int r;
-            logic [11:0] gap [MAXR];
+            logic [43:0] gap [MAXR];
             for (int i = 0; i < 8; i++) begin
                 longint unsigned want;
                 r = $fscanf(fd, "%h\n", want);
@@ -176,8 +176,9 @@ module rvt_stats_body #(
                 int rn, slot;
                 rn = w[15][6:0];
                 slot = 64 - rn + k;
-                check($sformatf("recent[%0d].gap", k), w[1168 + 4*slot + 2][31:24], gap[nexp - rn + k][11:4]);
-                check($sformatf("recent[%0d].gwhy", k), w[1168 + 4*slot + 2][23:21], gap[nexp - rn + k][2:0]);
+                check($sformatf("recent[%0d].gap", k), w[1168 + 4*slot + 2][31:24], gap[nexp - rn + k][43:36]);
+                check($sformatf("recent[%0d].gwhy", k), w[1168 + 4*slot + 2][23:21], gap[nexp - rn + k][34:32]);
+                check($sformatf("recent[%0d].pw", k), w[1168 + 4*slot + 3], gap[nexp - rn + k][31:0]);
             end
         end
         $display("[rvt_stats %s] snapshot: %0d instructions, %0d traps, %0d SYNC, %0d errors, %0d TIME, hot in window %0d",

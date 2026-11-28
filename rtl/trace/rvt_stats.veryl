@@ -33,10 +33,13 @@
  *        6  decode errors                     14  {16'b0, hot_mask[3:0], 4'b0, 3'b0, hot_shift[4:0]}
  *        7  records flagged lost              15  {synced, wmode, pmode, 13'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
  *    16..79   mix,  80..143 trap,  144..1167 hot
- *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, timestamp}, oldest first,
+ *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, pw}, oldest first,
  *             meta = {gap[7:0], gwhy[2:0], 5'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
  *             gap = STALL cycles since the previous record (saturates at 255), gwhy = the
- *             reason of the longest run among them (pipeline trace, 0 without it)
+ *             reason of the longest run among them (pipeline trace, 0 without it).
+ *             pw = the same cycles split by kind (0 without the pipeline trace):
+ *             {held[7:0], held_store, exbusy[5:0], raw[1:0], fetch[8:0] (FETCH + STRADDLE), flush[2:0] (BRANCH + REDIRECT), any REDIRECT,
+ *             any STRADDLE, 1'b0}, each count saturating (the pipeline view)
  *  1424..1487 traps: 16 x {pc, tval, timestamp, meta}, oldest first
  *  1488, 1489 marker: the latest marker trap's tval / markers seen since reset (not part of
  *             the 1488-word dumps). A marker is an illegal-instruction trap whose tval (the
@@ -212,9 +215,9 @@ pub module rvt_stats (
     var cyc   : 'p logic<32>; // free-running clk counter
 
     // STALL cycles since the previous record and the reason of the longest run
-    var g_n  : 'p logic<8>;
-    var g_max: 'p logic<9>;
-    var g_why: 'p logic<3>;
+    var g_n  : 'p logic<8> ;
+    var g_max: 'p logic<9> ;
+    var g_why: 'p logic<3> ;
     let g_sum: 'p logic<10> = {2'b0, g_n} + {1'b0, i_stall_n};
     always_ff (clk, rst) {
         if_reset {
@@ -233,10 +236,72 @@ pub module rvt_stats (
             }
         }
     }
+    // the same cycles split for the pipeline view (riscv-veryl doc/pipeline_trace.md):
+    // pw = {held[7:0], held_store, exbusy[5:0], raw[1:0], fetch[8:0], flush[2:0], redirect, straddle, 1'b0},
+    // each count saturating. In MEM the reasons come in this order before a retire: RAW,
+    // FETCH / STRADDLE / BRANCH / REDIRECT, EXBUSY, then the held LOAD / STORE cycles of the
+    // retiring instruction, so the counts are enough to rebuild its D / X / M cycles
+    var p_held: 'p logic<8> ;
+    var p_hst : 'p logic    ;
+    var p_ex  : 'p logic<6> ;
+    var p_raw : 'p logic<2> ;
+    var p_fe  : 'p logic<9> ;
+    var p_fl  : 'p logic<3> ;
+    var p_rd  : 'p logic    ;
+    var p_sd  : 'p logic    ;
+    let s_held: 'p logic<10> = {2'b0, p_held} + {1'b0, i_stall_n};
+    let s_ex  : 'p logic<10> = {4'b0, p_ex} + {1'b0, i_stall_n};
+    let s_raw : 'p logic<10> = {8'b0, p_raw} + {1'b0, i_stall_n};
+    let s_fe  : 'p logic<10> = {1'b0, p_fe} + {1'b0, i_stall_n};
+    let s_fl  : 'p logic<10> = {7'b0, p_fl} + {1'b0, i_stall_n};
+    always_ff (clk, rst) {
+        if_reset {
+            p_held = 8'd0;
+            p_hst  = 1'b0;
+            p_ex   = 6'd0;
+            p_raw  = 2'd0;
+            p_fe   = 9'd0;
+            p_fl   = 3'd0;
+            p_rd   = 1'b0;
+            p_sd   = 1'b0;
+        } else if i_rec_valid || i_err {
+            p_held = 8'd0;
+            p_hst  = 1'b0;
+            p_ex   = 6'd0;
+            p_raw  = 2'd0;
+            p_fe   = 9'd0;
+            p_fl   = 3'd0;
+            p_rd   = 1'b0;
+            p_sd   = 1'b0;
+        } else if i_stall_valid {
+            case i_stall_why {
+                3'd5, 3'd6: {
+                    p_held = if s_held >: 10'd255 ? 8'd255 : s_held[7:0];
+                    p_hst  = i_stall_why == 3'd6;
+                }
+                3'd7      : p_ex  = if s_ex >: 10'd63 ? 6'd63 : s_ex[5:0];
+                3'd2      : p_raw = if s_raw >: 10'd3 ? 2'd3 : s_raw[1:0];
+                3'd3, 3'd4: {
+                    p_fl = if s_fl >: 10'd7 ? 3'd7 : s_fl[2:0];
+                    if i_stall_why == 3'd4 {
+                        p_rd = 1'b1;
+                    }
+                }
+                default: {
+                    p_fe = if s_fe >: 10'd511 ? 9'd511 : s_fe[8:0];
+                    if i_stall_why == 3'd1 {
+                        p_sd = 1'b1;
+                    }
+                }
+            }
+        }
+    }
+    let pw: 'p logic<32> = {p_held, p_hst, p_ex, p_raw, p_fe, p_fl, p_rd, p_sd, 1'b0};
+
     let meta   : 'p logic<32>  = {
         g_n, g_why, 5'd0, i_rec_lost, i_rec_trap, i_rec_priv, i_rec_c32, i_rec_cls, i_rec_wv, i_rec_tv, i_rec_cause
     };
-    let r_wdata: 'p logic<128> = {cyc, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
+    let r_wdata: 'p logic<128> = {pw, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
     let t_wdata: 'p logic<128> = {meta, cyc, i_rec_tval, i_rec_pc};
 
     // ring RAMs ({bank, index}), block RAM (dual clock: LUT RAM with a read
