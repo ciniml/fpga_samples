@@ -451,7 +451,7 @@ pub module rvt_stats (
                 sc[15] = {i_synced, wmode, pmode, 13'd0, 3'd0, tcnt, 1'b0, rcnt};
                 for i in 0..8 {
                     st_s[i] = c_st[i];
-                    c_st[i] = if i_stall_valid && i_stall_why == i ? {23'd0, i_stall_n} : 32'd0;
+                    c_st[i] = if i_stall_valid && i_stall_why == i[2:0] ? {23'd0, i_stall_n} : 32'd0;
                 }
                 c_ivl  = 32'd1;
                 c_inst = if is_inst ? 32'd1 : 32'd0;
