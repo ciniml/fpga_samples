@@ -3,7 +3,7 @@
 "C11,C13","1u","Capacitor_SMD:C_0402_1005Metric","2","C52923","Samsung CL05A105KA5NQNC"
 "C14,C15","470p","Capacitor_SMD:C_0402_1005Metric","2","C1537","FH 0402B471K500NT"
 "C16-C18","10u","Capacitor_SMD:C_0603_1608Metric","3","C19702","Samsung CL10A106KP8NNNC"
-"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","",""
+"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin_HS","1","",""
 "J2","USB-C","Connector_USB:USB_C_Receptacle_Molex_105450-0101","1","C134092","Molex 1054500101"
 "J3","USB-C 5V in","Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","1","C165948","HRO TYPE-C-31-M-12"
 "J4","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB"

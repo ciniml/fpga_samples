@@ -53,6 +53,7 @@ FUSB302B = ('C132291', 'onsemi FUSB302BMPX')
 TPS25221 = ('C470965', 'TI TPS25221DBVR')
 
 FP_PMOD = 'pmod_dp:Conn_Pmod_Spec_B_Thin'
+FP_PMOD_HS = 'pmod_dp:Conn_Pmod_Spec_B_Thin_HS'  # main link: no inner-layer pads on the lane pins
 FP_FFC = 'pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB'
 FP_HOLE = 'MountingHole:MountingHole_2.2mm_M2_Pad_Via'
 FP_ESD = 'Package_SON:USON-10_2.5x1.0mm_P0.5mm'
@@ -65,7 +66,7 @@ HDR_NETS = {1: 'GND', 2: 'GND', 3: 'AUX_P', 4: 'AUX_N', 5: 'GND', 6: 'HPD_INT_N'
 
 def pmod_main(s, x, y):
     """J1: main link Pmod"""
-    j1 = s.place('Connector_Generic:Conn_02x06_Top_Bottom', 'J1', 'Pmod (main link)', x, y, footprint=FP_PMOD,
+    j1 = s.place('Connector_Generic:Conn_02x06_Top_Bottom', 'J1', 'Pmod (main link)', x, y, footprint=FP_PMOD_HS,
                  ref_xy=(x + 1.27, y - 10.16), val_xy=(x + 1.27, y + 10.16),
                  desc='Pmod 2x6 right angle (main link: 1-4 ML0-3 P, 7-10 ML0-3 N)')
     for i in range(4):

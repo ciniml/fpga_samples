@@ -8,7 +8,7 @@
 receptacle J2 (alt mode) and the 5 V input J3 open on the top edge, the Pmod
 header J1 is on the bottom edge (centred).
 
-High speed (W 0.3 / S 0.22 ~90 ohm differential):
+High speed (W 0.25 / S 0.25 ~100 ohm differential; J2 -> U1 at 0.55 mm pitch W 0.27):
 - J2 -> HD3SS460 (U1, rot 270: C side on top, Ln side at the bottom). At U1
   the order is CRX2 N P | AMSEL | CTX2 N P | CTX1 N P | POL | CRX1 N P.
   CRX2N and CTX1 run on F.Cu; CRX2P hops over CRX2N on B.Cu; the B-row
@@ -33,7 +33,7 @@ from lanes import Lanes, SKEW_TARGET  # noqa: E402
 
 NAME = 'Pmod_DP_TypeC'
 W = 22.0
-W_L, S_L = 0.3, 0.22
+W_L, S_L = 0.25, 0.25                # 100 ohm (2D, with solder mask)
 PP = W_L + S_L
 Y_CAP = 35.0
 H = Y_CAP + 14.95
@@ -252,8 +252,7 @@ def main():
     place('R17', 1.6, yv + 1.7, pin_target=('2', 1.6, yv + 2.7))
     place('R18', 1.6, yv + 3.7, pin_target=('1', 1.6, yv + 2.7))
     place('C9', 1.6, yv + 5.7, pin_target=('1', 1.6, yv + 4.7))
-    lanes.vcm_bus(xs, max(v[0] for v in lanes.vcm_vias))
-    via(xs, yv, 'VCM')
+    lanes.vcm_bus(xs, yv)
     yc9 = PN('C9', 'VCM')[1]
     track([(xs, yv), (xs, yc9)], 'VCM', 0.25)
     for r in ('R17', 'R18', 'C9'):

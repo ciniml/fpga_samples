@@ -62,15 +62,8 @@ def dp_x(n):
     return CX - 6.0 + 0.5 * n
 
 
-def main():
-    L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
-    L.REF_SIZE = 0.8
-    L.init(NAME)
-    L.outline(W, H)
-    lanes = Lanes(W, H, W_L, S_L, Y_CAP)
-    lanes.place_j1()
-    place('J2', CX, Y_DP, 180)
-
+def lane_routes(lanes):
+    """J2 -> straight run (N bumps) -> fan-out -> caps; lanes.lane() did caps -> J1; returns the lengths"""
     lengths = {}
     for i in range(4):
         pn, nn_ = f'L{i}P', f'L{i}N'
@@ -98,6 +91,20 @@ def main():
         track(p_1, pn, W_L)
         track(n_1, nn_, W_L)
         lengths[i] = (lp, ln_)
+    return lengths
+
+
+def main():
+    L.HIDE_REFS = {f'R{i}' for i in range(1, 19)} | {f'C{i}' for i in range(1, 10)}
+    L.REF_SIZE = 0.8
+    L.init(NAME)
+    L.outline(W, H)
+    lanes = Lanes(W, H, W_L, S_L, Y_CAP)
+    lanes.place_j1()
+    place('J2', CX, Y_DP, 180)
+
+    lengths = lane_routes(lanes)
+    for i in range(4):
         # GND pad between the pair: via above the pad row
         x, y = P('J2', str(2 + 3 * i))
         track([(x, y), (x, 11.6)], 'GND', 0.25)
@@ -116,8 +123,7 @@ def main():
     place('R17', 1.6, yv + 1.7, pin_target=('2', 1.6, yv + 2.7))      # +3V3 top, VCM bottom
     place('R18', 1.6, yv + 3.7, pin_target=('1', 1.6, yv + 2.7))      # VCM top, GND bottom
     place('C9', 1.6, yv + 5.7, pin_target=('1', 1.6, yv + 4.7))       # VCM top, GND bottom
-    lanes.vcm_bus(xs, max(v[0] for v in lanes.vcm_vias))
-    via(xs, yv, 'VCM')
+    lanes.vcm_bus(xs, yv)
     yc9 = PN('C9', 'VCM')[1]
     track([(xs, yv), (xs, yc9)], 'VCM', 0.25)
     for r in ('R17', 'R18', 'C9'):

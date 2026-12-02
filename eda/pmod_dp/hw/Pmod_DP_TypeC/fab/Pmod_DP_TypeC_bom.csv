@@ -3,7 +3,7 @@
 "C11,C13","1u","Capacitor_SMD:C_0402_1005Metric","2","C52923","Samsung CL05A105KA5NQNC","1 uF 25 V X5R 0402 (FUSB302B VDD),1 uF 25 V X5R 0402 (HD3SS460 VCC)"
 "C14,C15","470p","Capacitor_SMD:C_0402_1005Metric","2","C1537","FH 0402B471K500NT","470 pF 50 V X7R 0402 (CC1),470 pF 50 V X7R 0402 (CC2)"
 "C16-C18","10u","Capacitor_SMD:C_0603_1608Metric","3","C19702","Samsung CL10A106KP8NNNC","10 uF 10 V X5R 0603 (3.3 V),10 uF 10 V X5R 0603 (VBUS switch input),10 uF 10 V X5R 0603 (VBUS)"
-"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","","","Pmod 2x6 right angle (main link: 1-4 ML0-3 P, 7-10 ML0-3 N)"
+"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin_HS","1","","","Pmod 2x6 right angle (main link: 1-4 ML0-3 P, 7-10 ML0-3 N)"
 "J2","USB-C","Connector_USB:USB_C_Receptacle_Molex_105450-0101","1","C134092","Molex 1054500101","USB-C receptacle, 24 pins, mid mount (Molex 105450-0101)"
 "J3","USB-C 5V in","Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","1","C165948","HRO TYPE-C-31-M-12","USB-C power input, 16 pins (5 V for VBUS / VCONN; USB 2.0 pins not connected)"
 "J4","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB","FFC 12 pins 0.5 mm, vertical (top entry) (AUX link): 1 GND 2 AUX_P 3 AUX_N 4 GND 5 EN 6 GND 7 HPD_INT_N 8 SCL 9 SDA 10 POL 11 VBUS_EN 12 GND"

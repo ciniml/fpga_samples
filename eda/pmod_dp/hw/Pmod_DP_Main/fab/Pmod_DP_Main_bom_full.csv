@@ -2,7 +2,7 @@
 "C1-C8,C11","100n","Capacitor_SMD:C_0402_1005Metric","9","C1525","Samsung CL05B104KO5NNNC"
 "C10","10u","Capacitor_SMD:C_0603_1608Metric","1","C19702","Samsung CL10A106KP8NNNC"
 "F1","500mA","Fuse:Fuse_0805_2012Metric","1","C20978","BHFUSE SMD0805P050TF"
-"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","",""
+"J1","Pmod (main link)","pmod_dp:Conn_Pmod_Spec_B_Thin_HS","1","",""
 "J2","DisplayPort","pmod_dp:DisplayPort_HDGC-DP-GD-120PWB","1","C7425333","HDGC DP-GD-120PWB"
 "J3","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB"
 "R1-R8","49.9","Resistor_SMD:R_0402_1005Metric","8","C25120","UNI-ROYAL 0402WGF499JTCE"

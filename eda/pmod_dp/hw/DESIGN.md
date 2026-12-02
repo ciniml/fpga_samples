@@ -10,7 +10,7 @@
 | 基板 | 中身 | 層 | 大きさ (案) |
 |---|---|---|---|
 | **Pmod_DP_Main** (DP 版) | メインレーン Pmod + DP レセプタクル + HPD / DP_PWR / CONFIG | 4 層 (レーンは表層、ビアなし) | 22.0 x 約 38 mm |
-| **Pmod_DP_TypeC** (USB-C 版) | メインレーン Pmod + HD3SS460 + FUSB302B + USB-C + 給電用 USB-C + ロードスイッチ | 4 層、SS 90Ω | 22.0 x 約 45 mm |
+| **Pmod_DP_TypeC** (USB-C 版) | メインレーン Pmod + HD3SS460 + FUSB302B + USB-C + 給電用 USB-C + ロードスイッチ | 4 層、レーン・SS とも約 100Ω | 22.0 x 約 45 mm |
 | **Pmod_DP_AUX** | AUX Pmod + AUX の受動部品のみ + FFC | 2 層 | 20.32 x 約 20 mm |
 
 - 幅: Dock の Pmod 間隔は 22.86 mm。DP レセプタクルのフットプリントは金具込み 20.8 mm なので、メイン基板は 22.0 mm

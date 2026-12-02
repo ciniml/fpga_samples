@@ -2159,7 +2159,7 @@
 		(uuid 6c80f85c-e865-59bd-a5fe-5bfaa3254e76)
 		(property "Reference" "J1" (at 34.29 66.04 0) (effects (font (size 1.27 1.27))))
 		(property "Value" "Pmod (main link)" (at 34.29 86.36 0) (effects (font (size 1.27 1.27))))
-		(property "Footprint" "pmod_dp:Conn_Pmod_Spec_B_Thin"
+		(property "Footprint" "pmod_dp:Conn_Pmod_Spec_B_Thin_HS"
 			(at 33.02 76.20 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
