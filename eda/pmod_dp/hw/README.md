@@ -95,7 +95,8 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
     (2026-11-25、注文 W2026112502407637)、全ビアを 0.45 / 0.2 以上にした (`tools/fix_typec_vias.py`、配線済みの基板に 1 回適用。
     `gen_pcb_typec.py` は旧版のままなので `--regen` 後はこれを再適用する)
   - HD3SS460 の向きの都合で CRX2 と CTX2 は P/N の順が逆になるので、ペアのまま X 字 (両方の線が 45° で直交) に交差させて入れ替えた。
-    CRX2 は U1 から斜め左上に出たあと、P がビア 2 個で B.Cu をくぐる。N にも同じ位置にビア 2 個を入れて、P と N の遅延をそろえた (Scd21 対策、2026-12-02)。CTX2 は B.Cu から来るので、N が X の直前、
+    CRX2 は J2 の手前で X 字に交差する。P がビア 2 個で B.Cu をくぐり、N も X の後ろで同じ長さだけ B.Cu を通る (各線ビア 2 個、P と N の遅延が同じ、Scd21 対策)。
+    2026-12-03 から circuitpnr が引く (下記)。CTX2 は B.Cu から来るので、N が X の直前、
     P が直後に F.Cu へ上がる (2 個のビアの間隔 0.85 mm)
   - SS ペアはペア内で長さを揃えた (差 0.06 mm 以下)。HD3SS460 → Pmod の 4 レーンは N − P = +4.13 mm
   - FUSB302B とFFC の間が混むので、EN / POL / INT_N / SCL / SDA / AUX は生成スクリプトで手配線した (残りは circuitpnr)。
@@ -113,9 +114,12 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
     - 縮められない J1 側の差を先に数えるため、J1 側のペアを先に引く (`diff_pair_order`)。
   - ビア 0、スタブ 0 (シャント R1〜R16 は線の上に載せた)。ペアの間には何も通らない。
   - 2026-12-02 の版 (f13ac2c) は、C → J1 とパッドからの引き出しを手で描いていた。それとの比較は [em/RESULTS.md](em/RESULTS.md) にある。
-  - Type-C 版の USB-C J2 → U1 (SS) は、まだ手配線。B 列ピンを列間のビアで落とす処理と、CRX2 の対称な X 字の交差に、circuitpnr がまだ対応していないため。
-- 作り方: 992b1c8 の基板に `tools/relay_lanes.py` (シャント、C、J1 周りの抜き、Type-C の SS 修正を置き直す) を適用し、`tools/cpnr_lanes.py` を実行する。そのあと `tools/build.sh Pmod_DP_Main Pmod_DP_TypeC` を通す。
-  - `gen_pcb_*.py` と `--regen` にはこの手順が入っていない。`--regen` のあとは、この 2 本を再適用すること。
+  - Type-C 版の USB-C J2 → U1 (SS) のうち、A 列の CTX1 と CRX2 も circuitpnr で引く (`tools/cpnr_ss.py`、circuitpnr 8f94f06 以降、2026-12-03)。
+    - CRX2 は両端で P/N が逆なので、cpnr が X 字に交差させる (各線ビア 2 個)。ビアの横の GND ビアも cpnr が置く。ただし 2 か所は SBU1 / SBU2 と CTX2P の線がじゃまで入らない。
+    - U1 の手前で 0.2 mm に絞る (`diff_pair_neck_width`)。U1.5 のすぐ隣を CTX2P が下りているため。
+    - B 列の CTX2 と CRX1 は、まだ手配線。B 列ピンを列間のビアで落とす処理に、circuitpnr がまだ対応していないため。cpnr_ss.py では障害物として残す。
+- 作り方: 992b1c8 の基板に `tools/relay_lanes.py` (シャント、C、J1 周りの抜き、Type-C の SS 修正を置き直す) を適用し、`tools/cpnr_lanes.py` を実行する。Type-C 版はさらに `tools/cpnr_ss.py` を実行する。そのあと `tools/build.sh Pmod_DP_Main Pmod_DP_TypeC` を通す。
+  - `gen_pcb_*.py` と `--regen` にはこの手順が入っていない。`--regen` のあとは、これらを再適用すること。
 - 全長 P / N (mm) は次のとおり。
 
   | ペア | DP 版 | Type-C 版 |
@@ -132,7 +136,7 @@ FFC (またはジャンパ線) でつなぐ。メインレーン基板は任意�
   - In2 / B.Cu は、ピン列全体を矩形で抜いた (パッド中心から 1.25 mm)。
   - 引き直し前の最大の不連続は J1 で、TDR は 56 Ω だった。これが 73〜76 Ω に改善した。
 - Type-C 版の SS 区間の修正
-  - 線幅を 0.27 mm にした。
+  - 線幅を 0.27 mm にした (CTX2 / CRX1。cpnr の CTX1 / CRX2 は 0.25 / 0.25 で、U1 の手前だけ 0.2)。
   - ペアのビアの横に GND ビアを置いた。
   - B.Cu を通る区間の真上の In2 は GND の島にした。
   - B 列ビアの周りの抜きを広げた。
