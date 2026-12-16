@@ -104,12 +104,12 @@ module Usb3G2TxFramer (
     // buffer is empty, and at its end only the latency of the first word grows).
     // Replicas per buffer word keep the pop fanout off one net.
     #[sv("syn_preserve=1")]
-    var ov_w     : logic [6];
-    var pop_w    : logic [6];
-    var o_valid_n: logic    ;
-    var started_n: logic    ;
-    var empty    : logic    ; // register: cnt == 0 && pend_n == 0
-    var empty_n  : logic    ;
+    var ov_w     : logic<6>; // (packed: an unpacked array is merged into one RAM register by Gowin)
+    var pop_w    : logic<6>;
+    var o_valid_n: logic   ;
+    var started_n: logic   ;
+    var empty    : logic   ; // register: cnt == 0 && pend_n == 0
+    var empty_n  : logic   ;
     assign pop       = o_valid && i_pop;
     assign started_n = (started && !empty) || (pop && pkt_active);
     assign o_valid_n = cnt_eff >= 8 && (started_n || !pkt_active || cnt_eff >= 40);
@@ -120,9 +120,9 @@ module Usb3G2TxFramer (
     }
     // cnt / cnt_pend replicas, one per buffer word, for the insertion muxes
     #[sv("syn_preserve=1")]
-    var cnt_w: logic<6> [6];
+    var cnt_w: logic<36>;
     #[sv("syn_preserve=1")]
-    var cnt_pend_w: logic<6> [6];
+    var cnt_pend_w: logic<36>;
     assign cnt_pp  = if pop ? cnt - 8 : cnt;
     assign o_data  = if o_valid ? sbuf[63:0] : idle8;
     assign o_busy  = pkt_active || cnt != 0;
@@ -155,8 +155,8 @@ module Usb3G2TxFramer (
         for j in 0..48 {
             var jj: logic<6>;
             jj = j;
-            if jj >= cnt_w[j / 8] && jj <: cnt_pend_w[j / 8] { // (cnt_pend == cnt + pend_n: registers only)
-                ins_d[j * 8+:8] = pend_d[(jj - cnt_w[j / 8]) * 8+:8];
+            if jj >= cnt_w[(j / 8) * 6+:6] && jj <: cnt_pend_w[(j / 8) * 6+:6] { // (cnt_pend == cnt + pend_n: registers only)
+                ins_d[j * 8+:8] = pend_d[(jj - cnt_w[(j / 8) * 6+:6]) * 8+:8];
                 ins_en[j]       = 1;
             }
         }
@@ -351,42 +351,40 @@ module Usb3G2TxFramer (
 
     always_ff {
         if_reset {
-            state   = State::Idle;
-            sbuf    = 0;
-            cnt     = 0;
-            started = 0;
-            o_valid = 0;
-            empty   = 1;
-            for k in 0..6 {
-                ov_w[k]       = 0;
-                cnt_w[k]      = 0;
-                cnt_pend_w[k] = 0;
-            }
-            pend_d    = 0;
-            pend_n    = 0;
-            pend_data = 0;
-            pend_dn   = 0;
-            cnt_pend  = 0;
-            room8     = 1;
-            room12    = 1;
-            fold2     = 0;
-            fold_d    = 0;
-            csel      = 0;
-            fin       = 0;
-            crc32_b   = 0;
-            hdr       = 0;
-            lcw       = 0;
-            lc_w      = 0;
-            has_dpp   = 0;
-            remain    = 0;
-            crc16     = 0;
-            crc32     = 0;
-            addr      = 0;
-            dbuf      = 0;
-            dbuf_v    = 0;
-            rd_pend   = 0;
-            issued    = 0;
-            words     = 0;
+            state      = State::Idle;
+            sbuf       = 0;
+            cnt        = 0;
+            started    = 0;
+            o_valid    = 0;
+            empty      = 1;
+            ov_w       = 0;
+            cnt_w      = 0;
+            cnt_pend_w = 0;
+            pend_d     = 0;
+            pend_n     = 0;
+            pend_data  = 0;
+            pend_dn    = 0;
+            cnt_pend   = 0;
+            room8      = 1;
+            room12     = 1;
+            fold2      = 0;
+            fold_d     = 0;
+            csel       = 0;
+            fin        = 0;
+            crc32_b    = 0;
+            hdr        = 0;
+            lcw        = 0;
+            lc_w       = 0;
+            has_dpp    = 0;
+            remain     = 0;
+            crc16      = 0;
+            crc32      = 0;
+            addr       = 0;
+            dbuf       = 0;
+            dbuf_v     = 0;
+            rd_pend    = 0;
+            issued     = 0;
+            words      = 0;
         } else {
             sbuf      = buf_nx;
             cnt       = cnt_eff;
@@ -427,26 +425,24 @@ module Usb3G2TxFramer (
             o_valid = o_valid_n;
             empty   = empty_n;
             for k in 0..6 {
-                ov_w[k]       = o_valid_n;
-                cnt_w[k]      = cnt_eff;
-                cnt_pend_w[k] = cnt_pend_n;
+                ov_w[k]              = o_valid_n;
+                cnt_w[k * 6+:6]      = cnt_eff;
+                cnt_pend_w[k * 6+:6] = cnt_pend_n;
             }
             if !i_enable {
-                sbuf     = 0;
-                cnt      = 0;
-                cnt_pend = 0;
-                room8    = 1;
-                room12   = 1;
-                started  = 0;
-                o_valid  = 0;
-                empty    = 1;
-                for k in 0..6 {
-                    ov_w[k]       = 0;
-                    cnt_w[k]      = 0;
-                    cnt_pend_w[k] = 0;
-                }
-                pend_n = 0;
-                state  = State::Idle;
+                sbuf       = 0;
+                cnt        = 0;
+                cnt_pend   = 0;
+                room8      = 1;
+                room12     = 1;
+                started    = 0;
+                o_valid    = 0;
+                empty      = 1;
+                ov_w       = 0;
+                cnt_w      = 0;
+                cnt_pend_w = 0;
+                pend_n     = 0;
+                state      = State::Idle;
             }
             rd_pend = o_dpp_rd;
             if o_dpp_rd {

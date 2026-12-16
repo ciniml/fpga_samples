@@ -234,8 +234,10 @@ module Usb3G2RxParser (
     #[sv("syn_preserve=1")]
     var pos_t: logic<5>; // for the start tables (w_ff / w_fk)
     #[sv("syn_preserve=1")]
-    var pos_x  : logic<5>;
-    var avail_e: logic<6>;
+    var pos_x: logic<5>;
+    #[sv("syn_preserve=1")]
+    var shk_w  : logic<12>; // pos_x[4:3] replicas, one per window field (data / ah / ff / fk / sdp / end)
+    var avail_e: logic<6> ;
 
     var shk    : logic<2>; // words shifted out this clock (0..2)
     var fill_pp: logic<6>;
@@ -276,6 +278,7 @@ module Usb3G2RxParser (
             pos_v3  = 0;
             pos_t   = 0;
             pos_x   = 0;
+            shk_w   = 0;
             q_rd    = 0;
             q_rd_t  = 0;
             avail_e = 0;
@@ -289,6 +292,7 @@ module Usb3G2RxParser (
             pos_v3  = 0;
             pos_t   = 0;
             pos_x   = 0;
+            shk_w   = 0;
             q_rd    = 0;
             q_rd_t  = 0;
             avail_e = 0;
@@ -296,23 +300,34 @@ module Usb3G2RxParser (
             w_sdp   = 0;
             w_end   = 0;
         } else {
-            case shk {
-                1: {
-                    w_data = {64'd0, w_data[383:64]};
-                    w_ah   = {8'd0, w_ah[47:8]};
-                    w_ff   = {32'd0, w_ff[191:32]};
-                    w_fk   = {16'd0, w_fk[95:16]};
-                    w_sdp  = {8'd0, w_sdp[47:8]};
-                    w_end  = {8'd0, w_end[47:8]};
-                }
-                2: {
-                    w_data = {128'd0, w_data[383:128]};
-                    w_ah   = {16'd0, w_ah[47:16]};
-                    w_ff   = {64'd0, w_ff[191:64]};
-                    w_fk   = {32'd0, w_fk[95:32]};
-                    w_sdp  = {16'd0, w_sdp[47:16]};
-                    w_end  = {16'd0, w_end[47:16]};
-                }
+            case shk_w[1:0] {
+                1      : w_data = {64'd0, w_data[383:64]};
+                2      : w_data = {128'd0, w_data[383:128]};
+                default: {}
+            }
+            case shk_w[3:2] {
+                1      : w_ah = {8'd0, w_ah[47:8]};
+                2      : w_ah = {16'd0, w_ah[47:16]};
+                default: {}
+            }
+            case shk_w[5:4] {
+                1      : w_ff = {32'd0, w_ff[191:32]};
+                2      : w_ff = {64'd0, w_ff[191:64]};
+                default: {}
+            }
+            case shk_w[7:6] {
+                1      : w_fk = {16'd0, w_fk[95:16]};
+                2      : w_fk = {32'd0, w_fk[95:32]};
+                default: {}
+            }
+            case shk_w[9:8] {
+                1      : w_sdp = {8'd0, w_sdp[47:8]};
+                2      : w_sdp = {16'd0, w_sdp[47:16]};
+                default: {}
+            }
+            case shk_w[11:10] {
+                1      : w_end = {8'd0, w_end[47:8]};
+                2      : w_end = {16'd0, w_end[47:16]};
                 default: {}
             }
             for k in 0..6 {
@@ -338,6 +353,7 @@ module Usb3G2RxParser (
             pos_v3  = pos_n;
             pos_t   = pos_n;
             pos_x   = pos_n;
+            shk_w   = {pos_n[4:3] repeat 6};
             q_rd    = q_rd_n;
             q_rd_t  = q_rd_n;
             avail_e = avail_n;
@@ -392,12 +408,14 @@ module Usb3G2RxParser (
         DppData,
         DppTail,
     }
-    var state  : State    ;
-    var is_dp  : logic    ;
-    var skip_lc: logic    ; // the framing found is LCSTART
-    var skip_n : logic<4> ; // framing offset + 4
-    var rem_d  : logic<11>; // payload bytes not yet popped (decision side; set by the data side from the header)
-    var tail_n : logic<4> ; // remaining bytes + CRC + DPPEND
+    var state   : State    ;
+    var is_dp   : logic    ;
+    var skip_lc : logic    ; // the framing found is LCSTART
+    var skip_n  : logic<4> ; // framing offset + 4
+    var rem_d   : logic<11>; // payload bytes not yet popped (decision side; set by the data side from the header)
+    var rem_ge8 : logic    ; // rem_d >= 8 / >= 16 (registers kept with rem_d)
+    var rem_ge16: logic    ;
+    var tail_n  : logic<4> ; // remaining bytes + CRC + DPPEND
     assign tail_n = rem_d[3:0] + 8;
 
     var nstate: State;
@@ -438,10 +456,10 @@ module Usb3G2RxParser (
                     }
                 }
                 State::DppData: {
-                    if rem_d >= 8 {
+                    if rem_ge8 {
                         if avail_e >= 8 {
                             pop    = 8;
-                            nstate = if rem_d >= 16 ? State::DppData : State::DppTail;
+                            nstate = if rem_ge16 ? State::DppData : State::DppTail;
                         }
                     } else if avail_e >= {2'b0, tail_n} {
                         pop    = tail_n; // payload shorter than a word: its tail at once
@@ -541,6 +559,8 @@ module Usb3G2RxParser (
             skip_lc     = 0;
             skip_n      = 0;
             rem_d       = 0;
+            rem_ge8     = 0;
+            rem_ge16    = 0;
             st_d1       = State::Search;
             pop_d1      = 0;
             is_dp_d1    = 0;
@@ -700,8 +720,10 @@ module Usb3G2RxParser (
                         }
                     }
                     State::DppData: {
-                        if rem_d >= 8 && avail_e >= 8 {
-                            rem_d = rem_d - 8;
+                        if rem_ge8 && avail_e >= 8 {
+                            rem_d    = rem_d - 8;
+                            rem_ge8  = rem_ge16;
+                            rem_ge16 = rem_d >= 24;
                         }
                     }
                     default: {}
@@ -716,15 +738,19 @@ module Usb3G2RxParser (
                 if pop_d {
                     case st_d {
                         State::HpA: {
-                            hdr_a  = v_r[63:0];
-                            crc16  = crc16_w4(16'hFFFF, v_r[31:0]);
-                            c16w   = v_r[63:32];
-                            c16p   = 1;
-                            remain = v_r[58:48]; // Data Length (DW1[31:16], 0..1024)
-                            rem_d  = v_r[58:48];
+                            hdr_a    = v_r[63:0];
+                            crc16    = crc16_w4(16'hFFFF, v_r[31:0]);
+                            c16w     = v_r[63:32];
+                            c16p     = 1;
+                            remain   = v_r[58:48]; // Data Length (DW1[31:16], 0..1024)
+                            rem_d    = v_r[58:48];
+                            rem_ge8  = v_r[58:48] >= 8;
+                            rem_ge16 = v_r[58:48] >= 16;
                             if v_r[63:59] != 0 {
-                                remain = 11'h7FF; // invalid length (> 1024): the DPP will fail
-                                rem_d  = 11'h7FF;
+                                remain   = 11'h7FF; // invalid length (> 1024): the DPP will fail
+                                rem_d    = 11'h7FF;
+                                rem_ge8  = 1;
+                                rem_ge16 = 1;
                             }
                         }
                         State::HpB: {
