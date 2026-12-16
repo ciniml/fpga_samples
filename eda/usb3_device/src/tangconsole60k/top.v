@@ -455,6 +455,7 @@ module top (
     // ---------------------------------------------------------------- statistics (pclk)
     reg [15:0] cnt_u0 = 16'd0, cnt_hp = 16'd0, cnt_reset = 16'd0, cnt_dpp_err = 16'd0, cnt_physt = 16'd0;
     reg [31:0] cnt_bytes = 32'd0;
+    reg [15:0] ts_err_acc = 16'd0;
     reg [4:0]  st_max = 5'd0, st_d = 5'd0;
     reg [31:0] st_seen = 32'd0;
     reg [79:0] st_trace = 80'd0;    // last 16 LTSSM states entered, newest in [4:0]
@@ -472,9 +473,13 @@ module top (
 `endif
         if (phy_status) cnt_physt <= cnt_physt + 16'd1;
 `ifdef GEN2_PHY
-        // lane quality meter: {TS1/TS2 words checked, fixed symbols in error} (saturating; 11 symbols per TS block)
-        if (g2_ts_word && cnt_bytes[31:16] != 16'hFFFF) cnt_bytes[31:16] <= cnt_bytes[31:16] + 16'd1;
-        if (g2_ts_word && cnt_bytes[15:0] != 16'hFFFF) cnt_bytes[15:0] <= cnt_bytes[15:0] + {12'd0, g2_ts_err};
+        // lane quality meter: {symbol errors in the last window of 65536 TS1/TS2 words, running word count};
+        // a TS block is two words with 11 checked symbols, so the window holds 720896 symbols
+        if (g2_ts_word) begin
+            cnt_bytes[15:0] <= cnt_bytes[15:0] + 16'd1;
+            if (cnt_bytes[15:0] == 16'hFFFF) begin cnt_bytes[31:16] <= ts_err_acc + {12'd0, g2_ts_err}; ts_err_acc <= 16'd0; end
+            else if (ts_err_acc < 16'hFFF0) ts_err_acc <= ts_err_acc + {12'd0, g2_ts_err};
+        end
 `else
         if (ep_rx_valid && ep_rx_ready) cnt_bytes <= cnt_bytes + 32'd1;
 `endif

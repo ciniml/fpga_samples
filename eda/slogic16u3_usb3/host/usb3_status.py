@@ -64,7 +64,7 @@ def fmt(s):
             f"addr={s['addr']:3d} pd=P{s['pd']} txEI={s['tx_eidle']} detRx={s['tx_detrx']} rxEI={s['rx_eidle']} "
             f"rxSt={s['rx_status']} rxPol={s['rx_pol']} | u0#={s['u0']} hp={s['hp']} rst={s['resets']} dppErr={s['dpp_err']} "
             f"lfps={s['lfps']} trans={s['trans']} bytes={s['bytes']}"
-            + (f" | TS words={s['bytes'] >> 16} symErr={s['bytes'] & 0xFFFF}" if GEN2 else ""))
+            + f" | TS symErr/720896={s['bytes'] >> 16} ({(s['bytes'] >> 16) / 720896:.1e}/sym) words={s['bytes'] & 0xFFFF}")
 
 
 def main():
