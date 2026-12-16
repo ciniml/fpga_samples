@@ -54,6 +54,7 @@ def read(j):
         'com': f(384, 16), 'dec_err': f(400, 16), 'disp_err': f(416, 16), 'dbg': f(432, 16), 'nrdy': f(448, 16), 'ovf': f(464, 16), 'bl_max': f(480, 13),
         # Tang Console build: SerDes lane debug in the spare bits
         'cmu_ok': f(79, 1), 'rx_lock': f(78, 1), 'lane_rstn': f(71, 1), 'lane_stat': f(69, 2) | (f(61, 3) << 2) | (f(55, 1) << 5),
+        'usb2_dp': f(104, 1), 'usb2_dm': f(105, 1),   # Console default build: D+ / D- pin levels (M15 / M16)
     }
 
 
@@ -91,7 +92,7 @@ def main():
     print('trace (old -> new):', ' > '.join(st(x) for x in reversed(s['trace'])))
     print(fmt(s))
     print(f"rx: COM={s['com']} decode_err={s['dec_err']} disparity_err={s['disp_err']} | device debug events={s['dbg']} | EP1 IN NRDY={s['nrdy']} LA-FIFO model overflows={s['ovf']} max backlog={s['bl_max']} words")
-    print(f"lane (Console build): rx_term={s['rx_term']} qpll_ok={s['cmu_ok']} pma_rx_lock={s['rx_lock']} rstn={s['lane_rstn']} stat[5:0]=0x{s['lane_stat']:02x} astat[5:0]=0x{s['pads']:02x}")
+    print(f"lane (Console build): rx_term={s['rx_term']} qpll_ok={s['cmu_ok']} pma_rx_lock={s['rx_lock']} rstn={s['lane_rstn']} stat[5:0]=0x{s['lane_stat']:02x} astat[5:0]=0x{s['pads']:02x} usb2 D+={s['usb2_dp']} D-={s['usb2_dm']}")
     if a.upar:
         b, l, v = s['bytes'], s['lfps'], s['vreg']
         print(f"upar diag: life_clk={(b & 0xFFFF) * 16 * OSC_HZ / (1 << 18) / 1e6:.3f} MHz drp_clk={(b >> 16) * 16 * OSC_HZ / (1 << 18) / 1e6:.3f} MHz "

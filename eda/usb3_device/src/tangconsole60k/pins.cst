@@ -6,3 +6,8 @@ IO_LOC  "uart_tx" U15;
 IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
 IO_LOC  "uart_rx" V14;
 IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+// USB-A port 1 USB 2.0 pair: left Hi-Z (no internal pull; the board has 15k pull-downs R113/R114).
+IO_LOC  "usb_dp" M15;
+IO_PORT "usb_dp" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "usb_dm" M16;
+IO_PORT "usb_dm" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
