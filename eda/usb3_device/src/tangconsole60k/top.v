@@ -231,7 +231,7 @@ module top (
     wire [63:0] g2_rx_data, g2_tx_data; wire [3:0] g2_rx_synchead, g2_tx_synchead; wire g2_rx_startblock, g2_tx_startblock, g2_tx_datavalid;
     wire [4:0] g2_txfifo_wrnum; wire [4:0] g2_ltssm_state; wire g2_in_u0, g2_rate; wire [7:0] g2_lfps_dbg;
     wire [1:0] g2_power_down; wire g2_tx_elecidle, g2_tx_detectrx, g2_rx_termination, g2_rx_polarity;
-    wire g2_rx_valid, g2_rx_ts_valid, g2_rx_sync, g2_rx_skp, g2_rx_sds, g2_rx_bad; wire [1:0] g2_rx_ts_type; wire [7:0] g2_rx_ts_cfg;
+    wire g2_rx_valid, g2_rx_ts_valid, g2_rx_sync, g2_rx_skp, g2_rx_sds, g2_rx_bad, g2_ts_word; wire [3:0] g2_ts_err; wire [1:0] g2_rx_ts_type; wire [7:0] g2_rx_ts_cfg;
     wire [24:0] g2_lfps_mon;   // {rx_end, rx_burst, rx_bit_valid, rx_bit, rx_scd1, rx_scd2, rx_lbpm_valid, period_t[8:0], low_t[8:0]}
     // LFPS receive diagnostics in the status word (GEN2: the Gen1 packet counters are unused):
     // cnt_hp = Polling-class bursts, cnt_dpp_err = {bits '1', bits '0'} decoded, cnt_reset = {SCD1, SCD2} detections,
@@ -355,7 +355,7 @@ module top (
         .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1),
         .o_ltssm_state(g2_ltssm_state), .o_in_u0(g2_in_u0), .o_lfps_dbg(g2_lfps_dbg), .o_lfps_mon(g2_lfps_mon),
         .o_rx_valid(g2_rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(g2_rx_ts_valid), .o_rx_ts_type(g2_rx_ts_type), .o_rx_ts_cfg(g2_rx_ts_cfg),
-        .o_rx_sync(g2_rx_sync), .o_rx_skp(g2_rx_skp), .o_rx_sds(g2_rx_sds), .o_rx_bad(g2_rx_bad),
+        .o_rx_sync(g2_rx_sync), .o_rx_skp(g2_rx_skp), .o_rx_sds(g2_rx_sds), .o_rx_bad(g2_rx_bad), .o_rx_ts_word(g2_ts_word), .o_rx_ts_err(g2_ts_err),
         .o_rx_hp_valid(rx_hp_valid), .o_rx_hp_hdr(rx_hp_hdr),
         .o_dpp_start(dpp_start), .o_dpp_valid(dpp_valid), .o_dpp_data(dpp_data), .o_dpp_be(dpp_be), .o_dpp_end(dpp_end), .o_dpp_err(dpp_err),
         .i_tx_hp_valid(tx_hp_valid), .i_tx_hp_hdr(tx_hp_hdr), .i_tx_dpp(tx_dpp), .i_tx_dpp_len(tx_dpp_len), .i_tx_dpp_base(tx_dpp_base),
@@ -471,7 +471,13 @@ module top (
         if (dpp_end && dpp_err) cnt_dpp_err <= cnt_dpp_err + 16'd1;
 `endif
         if (phy_status) cnt_physt <= cnt_physt + 16'd1;
+`ifdef GEN2_PHY
+        // lane quality meter: {TS1/TS2 words checked, fixed symbols in error} (saturating; 11 symbols per TS block)
+        if (g2_ts_word && cnt_bytes[31:16] != 16'hFFFF) cnt_bytes[31:16] <= cnt_bytes[31:16] + 16'd1;
+        if (g2_ts_word && cnt_bytes[15:0] != 16'hFFFF) cnt_bytes[15:0] <= cnt_bytes[15:0] + {12'd0, g2_ts_err};
+`else
         if (ep_rx_valid && ep_rx_ready) cnt_bytes <= cnt_bytes + 32'd1;
+`endif
         if (ltssm_state > st_max) st_max <= ltssm_state;
         st_seen[ltssm_state] <= 1'b1;
         st_d <= ltssm_state;

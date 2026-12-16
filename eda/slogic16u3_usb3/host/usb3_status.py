@@ -63,7 +63,8 @@ def fmt(s):
     return (f"{st(s['state']):12s} max={st(s['st_max']):10s} u0={s['in_u0']} link_cfg={s['link_cfg']} dev_cfg={s['dev_cfg']} "
             f"addr={s['addr']:3d} pd=P{s['pd']} txEI={s['tx_eidle']} detRx={s['tx_detrx']} rxEI={s['rx_eidle']} "
             f"rxSt={s['rx_status']} rxPol={s['rx_pol']} | u0#={s['u0']} hp={s['hp']} rst={s['resets']} dppErr={s['dpp_err']} "
-            f"lfps={s['lfps']} trans={s['trans']} bytes={s['bytes']}")
+            f"lfps={s['lfps']} trans={s['trans']} bytes={s['bytes']}"
+            + (f" | TS words={s['bytes'] >> 16} symErr={s['bytes'] & 0xFFFF}" if GEN2 else ""))
 
 
 def main():

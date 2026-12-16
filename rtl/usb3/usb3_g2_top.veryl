@@ -84,6 +84,8 @@ module Usb3G2Top #(
     o_rx_skp     : output logic    ,
     o_rx_sds     : output logic    ,
     o_rx_bad     : output logic    ,
+    o_rx_ts_word : output logic    ,
+    o_rx_ts_err  : output logic<4> ,
 ) {
     import usb3_g2_pkg::*;
 
@@ -211,24 +213,26 @@ module Usb3G2Top #(
     inst u_rx: Usb3G2RxBlock #(
         PHY_SCRAMBLE: PHY_SCRAMBLE,
     ) (
-        i_clk                       ,
-        i_rst                       ,
-        i_enable       : rx_en      ,
-        i_rx_data      : rx_data_blk,
-        i_rx_synchead               ,
-        i_rx_startblock             ,
-        i_rx_datavalid              ,
-        o_valid        : rx_valid   ,
-        o_data         : rx_word    ,
-        o_cls          : rx_cls     ,
-        o_ts_valid     : ts_valid   ,
-        o_ts_type      : ts_type    ,
-        o_ts_cfg       : ts_cfg_rx  ,
-        o_sync         : o_rx_sync  ,
-        o_skp          : o_rx_skp   ,
-        o_sds          : rx_sds     ,
-        o_bad          : o_rx_bad   ,
-        o_inv_hint     : inv_hint   ,
+        i_clk                        ,
+        i_rst                        ,
+        i_enable       : rx_en       ,
+        i_rx_data      : rx_data_blk ,
+        i_rx_synchead                ,
+        i_rx_startblock              ,
+        i_rx_datavalid               ,
+        o_valid        : rx_valid    ,
+        o_data         : rx_word     ,
+        o_cls          : rx_cls      ,
+        o_ts_valid     : ts_valid    ,
+        o_ts_type      : ts_type     ,
+        o_ts_cfg       : ts_cfg_rx   ,
+        o_sync         : o_rx_sync   ,
+        o_skp          : o_rx_skp    ,
+        o_sds          : rx_sds      ,
+        o_bad          : o_rx_bad    ,
+        o_inv_hint     : inv_hint    ,
+        o_ts_word      : o_rx_ts_word,
+        o_ts_err       : o_rx_ts_err ,
     );
 
     // ---------------------------------------------------------------- link layer

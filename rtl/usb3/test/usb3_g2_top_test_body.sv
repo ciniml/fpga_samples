@@ -40,7 +40,7 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
         .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle), .i_power_present(1'b1),
         .o_ltssm_state(st), .o_in_u0(in_u0), .o_lfps_dbg(lfps_dbg), .o_lfps_mon(),
         .o_rx_valid(rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(ts_valid), .o_rx_ts_type(ts_type), .o_rx_ts_cfg(ts_cfg),
-        .o_rx_sync(rx_sync), .o_rx_skp(rx_skp), .o_rx_sds(rx_sds), .o_rx_bad(rx_bad),
+        .o_rx_sync(rx_sync), .o_rx_skp(rx_skp), .o_rx_sds(rx_sds), .o_rx_bad(rx_bad), .o_rx_ts_word(), .o_rx_ts_err(),
         .o_rx_hp_valid(), .o_rx_hp_hdr(), .o_dpp_start(), .o_dpp_valid(), .o_dpp_data(), .o_dpp_be(), .o_dpp_end(), .o_dpp_err(),
         .i_tx_hp_valid(1'b0), .i_tx_hp_hdr(96'd0), .i_tx_dpp(1'b0), .i_tx_dpp_len(11'd0), .i_tx_dpp_base(13'd0),
         .o_tx_hp_ready(), .o_tx_hp_idle(), .o_dpp_rd(), .o_dpp_addr(), .i_dpp_data(64'd0),
