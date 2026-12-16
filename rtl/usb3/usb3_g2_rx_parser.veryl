@@ -286,18 +286,16 @@ module Usb3G2RxParser (
         d  : input logic<64>,
         n  : input logic<4> ,
     ) -> logic<32> {
-        var lo: logic<32>;
-        lo = crc32_w4(crc, d[31:0]);
         return case n {
             0      : crc,
             1      : crc32_w1(crc, d[7:0]),
             2      : crc32_w2(crc, d[15:0]),
             3      : crc32_w3(crc, d[23:0]),
-            4      : lo,
-            5      : crc32_w1(lo, d[39:32]),
-            6      : crc32_w2(lo, d[47:32]),
-            7      : crc32_w3(lo, d[55:32]),
-            default: crc32_w4(lo, d[63:32]),
+            4      : crc32_w4(crc, d[31:0]),
+            5      : crc32_w5(crc, d[39:0]),
+            6      : crc32_w6(crc, d[47:0]),
+            7      : crc32_w7(crc, d[55:0]),
+            default: crc32_w8(crc, d),
         };
     }
     var crc32_n: logic<32>;
