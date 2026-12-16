@@ -22,6 +22,7 @@
 module Usb3Link #(
     param CLK_HZ    : u32 = 125_000_000,
     param PORTCFG_US: u32 = 1000       , // tPortConfiguration is 20 us; be lenient
+    param GEN2      : bit = 0          , // SuperSpeedPlus: 4-bit header sequence numbers, LCRD1_x (Type 1) and LCRD2_x (Type 2: asynchronous DPs) credits, Gen2 LMPs
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -72,7 +73,9 @@ module Usb3Link #(
 ) {
     import usb3_pkg::*;
 
-    const US_CLKS: u32 = CLK_HZ / 1_000_000;
+    const US_CLKS : u32      = CLK_HZ / 1_000_000;
+    const HSN_MASK: logic<4> = {GEN2, 3'b111}; // header sequence numbers mod 8 / mod 16
+    const ADV_N   : logic<4> = {GEN2, !GEN2, 2'b00}; // credits advertised on U0 entry: 4 (Gen1) or 4 + 4 (Gen2)
 
     // ---------------------------------------------------------------- time base
     var us_div : logic<8>;
@@ -163,7 +166,7 @@ module Usb3Link #(
     var txb_dpp : logic     [4];
     var txb_len : logic<11> [4];
     var txb_base: logic<13> [4];
-    var txb_hsn : logic<3>  [4];
+    var txb_hsn : logic<4>  [4];
     var txb_head: logic<2>     ; // oldest unacknowledged
     var txb_cnt : logic<3>     ; // entries (0..4)
     var txb_sent: logic<3>     ; // entries handed to the framer since (re)start (<= txb_cnt)
@@ -171,36 +174,40 @@ module Usb3Link #(
     assign txb_next = txb_head + txb_sent[1:0];
 
     // ---------------------------------------------------------------- link state
-    var tx_hsn       : logic<3> ;
-    var ack_hsn      : logic<3> ;
-    var rx_hsn       : logic<3> ;
-    var remote_credit: logic<3> ;
-    var tx_cred_idx  : logic<2> ; // next LCRD_x letter we send
-    var rx_cred_idx  : logic<2> ; // next LCRD_x letter we expect
-    var adv_rx       : logic    ; // partner's LGOOD_n advertisement received
-    var cred_rx      : logic    ; // at least one LCRD_x received since U0 entry
-    var adv_cnt      : logic<3> ; // advertisement progress: 0 none, 1 LGOOD+LCRD_A, 2..4 LCRD_B..D queued
-    var ignore_hp    : logic    ; // after LBAD until LRTY
-    var lbad_cnt     : logic<2> ;
-    var retry        : logic    ; // LRTY queued, resend unacknowledged entries
-    var lau_sent     : logic    ;
-    var go_u3        : logic    ;
-    var pending_us   : logic<4> ; // PENDING_HP_TIMER (10 us)
-    var pending_on   : logic    ;
-    var pending_tmo  : logic<2> ; // consecutive PENDING_HP_TIMER expiries
-    var credit_us    : logic<13>; // CREDIT_HP_TIMER (5 ms)
-    var credit_on    : logic    ;
-    var u0l_us       : logic<4> ; // tU0LTimeout (10 us)
-    var u0rec_us     : logic<10>; // tU0RecoveryTimeout (1 ms)
-    var pm_us        : logic<4> ; // PM_ENTRY_TIMER (8 us)
-    var portcfg_us   : logic<11>;
-    var portcfg_wait : logic    ;
-    var configured   : logic    ;
-    var force_pm     : logic    ;
-    var lmp_req      : logic<2> ; // 1: Port Capability, 2: Port Configuration Response
-    var go_recovery  : logic    ;
-    var go_inactive  : logic    ;
-    var go_disabled  : logic    ;
+    var tx_hsn        : logic<4> ;
+    var ack_hsn       : logic<4> ;
+    var rx_hsn        : logic<4> ;
+    var remote_credit : logic<3> ; // Type 1 (all headers in Gen1)
+    var remote_credit2: logic<3> ; // Type 2 (Gen2 asynchronous DPs)
+    var tx_cred_idx   : logic<2> ; // next LCRD_x / LCRD1_x letter we send
+    var rx_cred_idx   : logic<2> ; // next LCRD_x / LCRD1_x letter we expect
+    var tx_cred2_idx  : logic<2> ;
+    var rx_cred2_idx  : logic<2> ;
+    var adv_rx        : logic    ; // partner's LGOOD_n advertisement received
+    var cred_rx       : logic    ; // at least one LCRD_x / LCRD1_x received since U0 entry
+    var cred2_rx      : logic    ; // at least one LCRD2_x received since U0 entry (Gen2)
+    var adv_cnt       : logic<4> ; // advertisement progress: 0 none, 1 LGOOD+LCRD_A, 2..4 LCRD_B..D queued, 5..8 LCRD2_A..D (Gen2)
+    var ignore_hp     : logic    ; // after LBAD until LRTY
+    var lbad_cnt      : logic<2> ;
+    var retry         : logic    ; // LRTY queued, resend unacknowledged entries
+    var lau_sent      : logic    ;
+    var go_u3         : logic    ;
+    var pending_us    : logic<4> ; // PENDING_HP_TIMER (10 us)
+    var pending_on    : logic    ;
+    var pending_tmo   : logic<2> ; // consecutive PENDING_HP_TIMER expiries
+    var credit_us     : logic<13>; // CREDIT_HP_TIMER (5 ms)
+    var credit_on     : logic    ;
+    var u0l_us        : logic<4> ; // tU0LTimeout (10 us)
+    var u0rec_us      : logic<10>; // tU0RecoveryTimeout (1 ms)
+    var pm_us         : logic<4> ; // PM_ENTRY_TIMER (8 us)
+    var portcfg_us    : logic<11>;
+    var portcfg_wait  : logic    ;
+    var configured    : logic    ;
+    var force_pm      : logic    ;
+    var lmp_req       : logic<2> ; // 1: Port Capability, 2: Port Configuration Response
+    var go_recovery   : logic    ;
+    var go_inactive   : logic    ;
+    var go_disabled   : logic    ;
 
     assign o_go_recovery = go_recovery;
     assign o_go_u3       = go_u3;
@@ -214,7 +221,10 @@ module Usb3Link #(
     // A header packet may be handed to the framer when the partner advertised
     // and credits remain. New requests are queued into the Tx buffer first.
     var can_send: logic;
-    assign can_send = in_u0 && adv_rx && cred_rx && remote_credit != 0;
+    var next_t2 : logic; // the entry offered next is a Type 2 packet (Gen2 asynchronous DP)
+    assign next_t2  = GEN2 && txb_hdr[txb_next][4:0] == PKT_DP;
+    assign can_send = in_u0 && adv_rx && cred_rx && (!GEN2 || cred2_rx)
+        && (if next_t2 ? remote_credit2 != 0 : remote_credit != 0);
 
     var hp_present: logic   ; // an entry is being offered to the framer
     var txb_unsent: logic<3>; // entries queued but not yet transmitted
@@ -225,7 +235,7 @@ module Usb3Link #(
         && (retry || can_send);
     assign o_hp_valid    = hp_present;
     assign o_hp_hdr      = txb_hdr[txb_next];
-    assign o_hp_lcw      = {8'h0, txb_hsn[txb_next]};
+    assign o_hp_lcw      = {7'h0, txb_hsn[txb_next]};
     assign o_hp_dpp      = txb_dpp[txb_next];
     assign o_hp_dpp_len  = txb_len[txb_next];
     assign o_hp_dpp_base = txb_base[txb_next];
@@ -235,60 +245,65 @@ module Usb3Link #(
 
     // queue acceptance: internal LMP first, then the protocol layer
     var queue_room: logic;
-    assign queue_room    = in_u0 && txb_cnt != 4 && !retry && adv_cnt == 4;
+    assign queue_room    = in_u0 && txb_cnt != 4 && !retry && adv_cnt == ADV_N;
     assign o_tx_hp_ready = queue_room && lmp_req == 0 && i_tx_hp_valid;
 
+    // Gen2: the Link Speed / Num HP Buffers / Response Code fields are reserved (zero) when not at Gen 1x1
     function lmp_port_capability () -> logic<96> {
-        return {32'h0, 32'h0002_0004, 32'h0000_0280};
+        return if GEN2 ? {32'h0, 32'h0, 32'h0000_0080} : {32'h0, 32'h0002_0004, 32'h0000_0280};
     }
     function lmp_port_config_response () -> logic<96> {
-        return {32'h0, 32'h0, 32'h0000_02C0};
+        return if GEN2 ? {32'h0, 32'h0, 32'h0000_00C0} : {32'h0, 32'h0, 32'h0000_02C0};
     }
 
     // ---------------------------------------------------------------- main control
     always_ff {
         if_reset {
-            txb_head      = 0;
-            txb_cnt       = 0;
-            txb_sent      = 0;
-            tx_hsn        = 0;
-            ack_hsn       = 0;
-            rx_hsn        = 0;
-            remote_credit = 0;
-            tx_cred_idx   = 0;
-            rx_cred_idx   = 0;
-            adv_rx        = 0;
-            cred_rx       = 0;
-            adv_cnt       = 0;
-            ignore_hp     = 0;
-            lbad_cnt      = 0;
-            retry         = 0;
-            lau_sent      = 0;
-            go_u3         = 0;
-            pending_us    = 0;
-            pending_on    = 0;
-            pending_tmo   = 0;
-            credit_us     = 0;
-            credit_on     = 0;
-            u0l_us        = 0;
-            u0rec_us      = 0;
-            pm_us         = 0;
-            portcfg_us    = 0;
-            portcfg_wait  = 0;
-            configured    = 0;
-            force_pm      = 0;
-            lmp_req       = 0;
-            go_recovery   = 0;
-            go_inactive   = 0;
-            go_disabled   = 0;
-            push_a        = 0;
-            push_b        = 0;
-            push_c        = 0;
-            lc_a          = 0;
-            lc_b          = 0;
-            lc_c          = 0;
-            o_rx_hp_valid = 0;
-            o_rx_hp_hdr   = 0;
+            txb_head       = 0;
+            txb_cnt        = 0;
+            txb_sent       = 0;
+            tx_hsn         = 0;
+            ack_hsn        = 0;
+            rx_hsn         = 0;
+            remote_credit  = 0;
+            remote_credit2 = 0;
+            tx_cred_idx    = 0;
+            rx_cred_idx    = 0;
+            tx_cred2_idx   = 0;
+            rx_cred2_idx   = 0;
+            adv_rx         = 0;
+            cred_rx        = 0;
+            cred2_rx       = 0;
+            adv_cnt        = 0;
+            ignore_hp      = 0;
+            lbad_cnt       = 0;
+            retry          = 0;
+            lau_sent       = 0;
+            go_u3          = 0;
+            pending_us     = 0;
+            pending_on     = 0;
+            pending_tmo    = 0;
+            credit_us      = 0;
+            credit_on      = 0;
+            u0l_us         = 0;
+            u0rec_us       = 0;
+            pm_us          = 0;
+            portcfg_us     = 0;
+            portcfg_wait   = 0;
+            configured     = 0;
+            force_pm       = 0;
+            lmp_req        = 0;
+            go_recovery    = 0;
+            go_inactive    = 0;
+            go_disabled    = 0;
+            push_a         = 0;
+            push_b         = 0;
+            push_c         = 0;
+            lc_a           = 0;
+            lc_b           = 0;
+            lc_c           = 0;
+            o_rx_hp_valid  = 0;
+            o_rx_hp_hdr    = 0;
         } else {
             var cnt : logic<3> ;
             var head: logic<2> ;
@@ -318,6 +333,7 @@ module Usb3Link #(
                 // outside U0: hold state; counters reset on U0 entry
                 adv_rx       = 0;
                 cred_rx      = 0;
+                cred2_rx     = 0;
                 adv_cnt      = 0;
                 ignore_hp    = 0;
                 lbad_cnt     = 0;
@@ -330,12 +346,15 @@ module Usb3Link #(
                 lmp_req      = 0;
                 sent         = 0; // everything unacknowledged will be retransmitted
                 if i_u0_entry {
-                    remote_credit = 0;
-                    tx_cred_idx   = 0;
-                    rx_cred_idx   = 0;
-                    u0l_us        = 0;
-                    u0rec_us      = 0;
-                    pending_tmo   = if i_from_recovery ? pending_tmo : 0;
+                    remote_credit  = 0;
+                    remote_credit2 = 0;
+                    tx_cred_idx    = 0;
+                    rx_cred_idx    = 0;
+                    tx_cred2_idx   = 0;
+                    rx_cred2_idx   = 0;
+                    u0l_us         = 0;
+                    u0rec_us       = 0;
+                    pending_tmo    = if i_from_recovery ? pending_tmo : 0;
                     if !i_from_recovery {
                         tx_hsn     = 0;
                         rx_hsn     = 0;
@@ -347,10 +366,10 @@ module Usb3Link #(
             } else {
                 // ---- advertisement right after U0 entry: LGOOD_(rx_hsn-1), LCRD_A..D
                 if adv_cnt == 0 {
-                    var hm1        : logic<3>;
-                    hm1         = rx_hsn - 1;
+                    var hm1        : logic<4>;
+                    hm1         = (rx_hsn - 1) & HSN_MASK;
                     pa          = 1;
-                    la          = LC_LGOOD + {8'h0, hm1};
+                    la          = LC_LGOOD + {7'h0, hm1};
                     pb          = 1;
                     lb          = LC_LCRD + 0;
                     adv_cnt     = 1;
@@ -364,11 +383,16 @@ module Usb3Link #(
                         portcfg_wait = 1;
                         portcfg_us   = 0;
                     }
-                } else if adv_cnt <: 4 {
-                    pb          = 1;
-                    lb          = LC_LCRD + {9'h0, tx_cred_idx};
-                    tx_cred_idx = tx_cred_idx + 1;
-                    adv_cnt     = adv_cnt + 1;
+                } else if adv_cnt <: ADV_N {
+                    pb = 1;
+                    if adv_cnt <: 4 {
+                        lb          = LC_LCRD + {9'h0, tx_cred_idx};
+                        tx_cred_idx = tx_cred_idx + 1;
+                    } else {
+                        lb           = LC_LCRD + 11'h004 + {9'h0, tx_cred2_idx}; // LCRD2_x
+                        tx_cred2_idx = tx_cred2_idx + 1;
+                    }
+                    adv_cnt = adv_cnt + 1;
                 }
 
                 // ---- timers
@@ -429,7 +453,11 @@ module Usb3Link #(
                 if hp_accept {
                     sent = sent + 1;
                     if !retry {
-                        remote_credit = remote_credit - 1;
+                        if next_t2 {
+                            remote_credit2 = remote_credit2 - 1;
+                        } else {
+                            remote_credit = remote_credit - 1;
+                        }
                     }
                     if !pending_on {
                         pending_on = 1;
@@ -444,12 +472,12 @@ module Usb3Link #(
                 // ---- received link command
                 if i_lc_valid {
                     u0rec_us = 0;
-                    if i_lc_word[10:3] == 8'h00 {
+                    if i_lc_word[10:4] == 7'h00 {
                         // LGOOD_n
-                        var ng : logic<3>;
-                        var ngp: logic<3>;
-                        ng  = i_lc_word[2:0];
-                        ngp = ng + 1;
+                        var ng : logic<4>;
+                        var ngp: logic<4>;
+                        ng  = i_lc_word[3:0] & HSN_MASK;
+                        ngp = (ng + 1) & HSN_MASK;
                         if !adv_rx {
                             adv_rx  = 1;
                             ack_hsn = ngp;
@@ -458,13 +486,13 @@ module Usb3Link #(
                             if i_from_recovery {
                                 // entries carry consecutive HSNs, so the number already
                                 // received by the partner is (ngp - head HSN) mod 8, capped
-                                var drop: logic<3>;
-                                drop = ngp - txb_hsn[head];
-                                if drop >: cnt {
-                                    drop = cnt;
+                                var drop: logic<4>;
+                                drop = (ngp - txb_hsn[head]) & HSN_MASK;
+                                if drop >: {1'b0, cnt} {
+                                    drop = {1'b0, cnt};
                                 }
                                 head = head + drop[1:0];
-                                cnt  = cnt - drop;
+                                cnt  = cnt - drop[2:0];
                                 sent = 0;
                                 if cnt != 0 {
                                     retry = 1;
@@ -476,7 +504,7 @@ module Usb3Link #(
                             head        = head + 1;
                             cnt         = cnt - 1;
                             sent        = sent - 1;
-                            ack_hsn     = ack_hsn + 1;
+                            ack_hsn     = (ack_hsn + 1) & HSN_MASK;
                             pending_tmo = 0;
                             if cnt == 0 {
                                 pending_on = 0;
@@ -486,8 +514,19 @@ module Usb3Link #(
                         } else {
                             go_recovery = 1;
                         }
-                    } else if i_lc_word[10:2] == 9'h020 {
-                        // LCRD_x
+                    } else if i_lc_word[10:3] == 8'h10 && GEN2 && i_lc_word[2] {
+                        // LCRD2_x (Type 2)
+                        if i_lc_word[1:0] == rx_cred2_idx {
+                            rx_cred2_idx = rx_cred2_idx + 1;
+                            cred2_rx     = 1;
+                            if remote_credit2 != 4 {
+                                remote_credit2 = remote_credit2 + 1;
+                            }
+                        } else {
+                            go_recovery = 1;
+                        }
+                    } else if i_lc_word[10:3] == 8'h10 && !i_lc_word[2] {
+                        // LCRD_x / LCRD1_x
                         if i_lc_word[1:0] == rx_cred_idx {
                             rx_cred_idx = rx_cred_idx + 1;
                             cred_rx     = 1;
@@ -539,17 +578,22 @@ module Usb3Link #(
                         }
                     } else if ignore_hp {
                         // dropped until LRTY
-                    } else if i_hp_lcw[2:0] != rx_hsn {
+                    } else if (i_hp_lcw[3:0] & HSN_MASK) != rx_hsn {
                         go_recovery = 1;
                     } else {
                         lbad_cnt = 0;
                         pa       = 1;
-                        la       = LC_LGOOD + {8'h0, rx_hsn};
-                        rx_hsn   = rx_hsn + 1;
+                        la       = LC_LGOOD + {7'h0, rx_hsn};
+                        rx_hsn   = (rx_hsn + 1) & HSN_MASK;
                         // credit returned right away (our Rx buffers never run out)
-                        pb          = 1;
-                        lb          = LC_LCRD + {9'h0, tx_cred_idx};
-                        tx_cred_idx = tx_cred_idx + 1;
+                        pb = 1;
+                        if GEN2 && i_hp_hdr[4:0] == PKT_DP {
+                            lb           = LC_LCRD + 11'h004 + {9'h0, tx_cred2_idx}; // LCRD2_x
+                            tx_cred2_idx = tx_cred2_idx + 1;
+                        } else {
+                            lb          = LC_LCRD + {9'h0, tx_cred_idx};
+                            tx_cred_idx = tx_cred_idx + 1;
+                        }
                         if i_hp_hdr[4:0] == PKT_LMP {
                             case i_hp_hdr[8:5] {
                                 4'b0001: force_pm = i_hp_hdr[10]; // Set Link Function bit 1
@@ -578,7 +622,7 @@ module Usb3Link #(
                     txb_len[w]  = 0;
                     txb_base[w] = 0;
                     txb_hsn[w]  = tx_hsn;
-                    tx_hsn      = tx_hsn + 1;
+                    tx_hsn      = (tx_hsn + 1) & HSN_MASK;
                     cnt         = cnt + 1;
                     lmp_req     = 0;
                 } else if o_tx_hp_ready {
@@ -589,7 +633,7 @@ module Usb3Link #(
                     txb_len[w]  = i_tx_dpp_len;
                     txb_base[w] = i_tx_dpp_base;
                     txb_hsn[w]  = tx_hsn;
-                    tx_hsn      = tx_hsn + 1;
+                    tx_hsn      = (tx_hsn + 1) & HSN_MASK;
                     cnt         = cnt + 1;
                 }
             }
