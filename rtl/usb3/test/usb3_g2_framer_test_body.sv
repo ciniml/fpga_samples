@@ -78,7 +78,7 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
         for (int i = 0; i < 12; i++) exp_q.push_back(b[i]);
         exp_q.push_back(c[7:0]); exp_q.push_back(c[15:8]); exp_q.push_back(v[7:0]); exp_q.push_back(v[15:8]);
         if (dp) begin
-            exp_q.push_back(h[39:32]); exp_q.push_back(h[47:40]); exp_q.push_back(h[39:32]); exp_q.push_back(h[47:40]);
+            exp_q.push_back(h[55:48]); exp_q.push_back(h[63:56]); exp_q.push_back(h[55:48]); exp_q.push_back(h[63:56]);
             exp_q.push_back(8'h96); exp_q.push_back(8'h96); exp_q.push_back(8'h96); exp_q.push_back(8'h36);
             for (int i = 0; i < len; i++) exp_q.push_back(d[i]);
             c32 = crc32_spec(d);

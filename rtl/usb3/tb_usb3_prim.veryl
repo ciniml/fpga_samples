@@ -52,6 +52,13 @@ module usb3_g2_framer;
 endmodule
 }}}
 
+#[test(usb3_g2_parser)]
+embed (inline) sv{{{
+module usb3_g2_parser;
+    usb3_g2_parser_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
 #[test(usb3_frame)]
 embed (inline) sv{{{
 module usb3_frame;

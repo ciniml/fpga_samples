@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_rx_parser.veryl
+ * @brief Receive-side framing parser for USB 3.2 Gen2 (7.2.1, 7.2.2), eight
+ *        symbols per clock, fed by the data-block words of Usb3G2RxBlock.
+ *
+ * Words are queued (64 entries) and parsed through a 24-symbol window with
+ * a read position, so that a packet may start at any symbol:
+ *   - Search: HPSTART / DPHSTART / LCSTART at window offsets 0..7 (3-of-4
+ *     rule, Table 7-9); the framing is consumed together with the skip
+ *   - header packet: 16 symbols in two words -> o_hp_* (CRC-16 / CRC-5
+ *     checked one clock later); a non-deferred DPH continues with the
+ *     length field replica (4), DPPSTART (4), the payload (8 per clock,
+ *     o_dpp_* with byte enables) and the tail (remaining bytes, CRC-32,
+ *     DPPEND / DPPABORT)
+ *   - link command: LCW and its replica (4) -> o_lc_*
+ * Training sets, SKP and SYNC never reach this module (control blocks).
+ */
+module Usb3G2RxParser (
+    i_clk   : input clock,
+    i_rst   : input reset,
+    i_enable: input logic, // 0: drop everything and stay idle
+
+    i_valid: input logic    , // Usb3G2RxBlock data word
+    i_data : input logic<64>,
+    i_cls  : input logic<64>,
+
+    o_lc_valid: output logic    ,
+    o_lc_word : output logic<11>,
+
+    o_hp_valid : output logic    ,
+    o_hp_hdr   : output logic<96>, // header bytes 0..11, byte 0 = [7:0]
+    o_hp_lcw   : output logic<16>,
+    o_hp_crc_ok: output logic    , // CRC-16 and CRC-5 good
+    o_hp_dp    : output logic    , // started with DPHSTART (a DPP follows)
+
+    o_dpp_start: output logic    ,
+    o_dpp_valid: output logic    ,
+    o_dpp_data : output logic<64>,
+    o_dpp_be   : output logic<8> ,
+    o_dpp_end  : output logic    , // DPPEND seen and CRC-32 good
+    o_dpp_err  : output logic    , // replica mismatch / missing DPPSTART / aborted / corrupt DPP
+
+    o_overflow: output logic, // one clock: a word was dropped (queue full)
+) {
+    import usb3_pkg::lcw_ok;
+    import usb3_g2_pkg::*;
+    import usb3_crc_pkg::*;
+
+    // ---------------------------------------------------------------- word queue
+    const QN    : u32            = 64;
+    var   q_data: logic<64> [QN];
+    var   q_cls : logic<64> [QN];
+    var   q_wp  : logic<6>      ;
+    var   q_rp  : logic<6>      ;
+    var   q_cnt : logic<7>      ;
+    var   q_rd  : logic         ;
+    var   q_full: logic         ;
+    assign q_full = q_cnt == QN as 7;
+    always_ff {
+        if_reset {
+            q_wp       = 0;
+            q_rp       = 0;
+            q_cnt      = 0;
+            o_overflow = 0;
+        } else {
+            o_overflow = 0;
+            if !i_enable {
+                q_wp  = 0;
+                q_rp  = 0;
+                q_cnt = 0;
+            } else {
+                if i_valid && !q_full {
+                    q_data[q_wp] = i_data;
+                    q_cls[q_wp]  = i_cls;
+                    q_wp         = q_wp + 1;
+                }
+                if i_valid && q_full {
+                    o_overflow = 1;
+                }
+                if q_rd {
+                    q_rp = q_rp + 1;
+                }
+                q_cnt = q_cnt + (if i_valid && !q_full ? 7'd1 : 7'd0) - (if q_rd ? 7'd1 : 7'd0);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- window
+    var w_data: logic<192>; // symbol j at [8j+:8], j = 0 oldest
+    var w_cls : logic<192>;
+    var fill  : logic<5>  ; // 0, 8, 16, 24
+    var pos   : logic<4>  ; // read position 0..15
+    var pop   : logic<4>  ; // symbols consumed this clock
+    var avail : logic<5>  ;
+    assign avail = fill - {1'b0, pos};
+    var shift: logic;
+    assign shift = {1'b0, pos} + {1'b0, pop} >= 8;
+    assign q_rd  = q_cnt != 0 && (fill - (if shift ? 5'd8 : 5'd0)) <= 16;
+
+    always_ff {
+        if_reset {
+            w_data = 0;
+            w_cls  = 0;
+            fill   = 0;
+            pos    = 0;
+        } else if !i_enable {
+            fill = 0;
+            pos  = 0;
+        } else {
+            var f: logic<5>;
+            f = fill;
+            if shift {
+                w_data = {64'd0, w_data[191:64]};
+                w_cls  = {64'd0, w_cls[191:64]};
+                f      = f - 8;
+                pos    = pos + pop - 8;
+            } else {
+                pos = pos + pop;
+            }
+            if q_rd {
+                case f {
+                    0: {
+                        w_data[63:0] = q_data[q_rp];
+                        w_cls[63:0]  = q_cls[q_rp];
+                    }
+                    8: {
+                        w_data[127:64] = q_data[q_rp];
+                        w_cls[127:64]  = q_cls[q_rp];
+                    }
+                    default: {
+                        w_data[191:128] = q_data[q_rp];
+                        w_cls[191:128]  = q_cls[q_rp];
+                    }
+                }
+                f = f + 8;
+            }
+            fill = f;
+        }
+    }
+
+    // symbols at the read position (16 of them: enough for pos <= 8 pops of 15)
+    var v_data: logic<128>;
+    var v_cls : logic<128>;
+    always_comb {
+        for j in 0..16 {
+            var p               : logic<5>;
+            p                = {1'b0, pos} + j;
+            v_data[j * 8+:8] = w_data[p * 8+:8];
+            v_cls[j * 8+:8]  = w_cls[p * 8+:8];
+        }
+    }
+    function vc (
+        j: input u32,
+        b: input u32,
+    ) -> logic {
+        return v_cls[j * 8 + b];
+    }
+    // framing ordered set (b b b EPF) at offset j, one symbol may be wrong
+    function fos (
+        j: input u32,
+        b: input u32,
+    ) -> logic {
+        var m0: logic;
+        var m1: logic;
+        var m2: logic;
+        var m3: logic;
+        m0 = vc(j, b);
+        m1 = vc(j + 1, b);
+        m2 = vc(j + 2, b);
+        m3 = vc(j + 3, CLS_EPF);
+        return (m0 && m1 && m2) || (m0 && m1 && m3) || (m0 && m2 && m3) || (m1 && m2 && m3);
+    }
+    // first framing start at offsets 0..7
+    var f_found: logic   ;
+    var f_off  : logic<3>;
+    var f_kind : logic<2>; // 0 HP, 1 DPH, 2 LC
+    always_comb {
+        f_found = 0;
+        f_off   = 0;
+        f_kind  = 0;
+        for j in 0..8 {
+            if !f_found {
+                if fos(j, CLS_SHP) {
+                    f_found = 1;
+                    f_off   = j;
+                    f_kind  = 0;
+                } else if fos(j, CLS_DPHP) {
+                    f_found = 1;
+                    f_off   = j;
+                    f_kind  = 1;
+                } else if fos(j, CLS_SLC) {
+                    f_found = 1;
+                    f_off   = j;
+                    f_kind  = 2;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- parser
+    enum State: logic<3> {
+        Search,
+        HpA,
+        HpB,
+        Rep,
+        DppStart,
+        DppData,
+        DppTail,
+    }
+    var state : State    ;
+    var is_dp : logic    ;
+    var hdr_a : logic<64>;
+    var hdr_b : logic<64>;
+    var hb_v  : logic    ;
+    var crc16 : logic<16>;
+    var c16w  : logic<32>;
+    var c16p  : logic    ;
+    var remain: logic<11>;
+    var crc32 : logic<32>;
+    var cd    : logic<64>;
+    var cm    : logic<4> ;
+    var chk   : logic    ; // tail consumed: fold cd, then compare
+    var chk2  : logic    ;
+    var chk_ok: logic    ; // DPPEND framing seen
+    var chk_c : logic<32>;
+    var lc_p  : logic    ;
+    var lc_d  : logic<32>;
+
+    function crc32_wn (
+        crc: input logic<32>,
+        d  : input logic<64>,
+        n  : input logic<4> ,
+    ) -> logic<32> {
+        var lo: logic<32>;
+        lo = crc32_w4(crc, d[31:0]);
+        return case n {
+            0      : crc,
+            1      : crc32_w1(crc, d[7:0]),
+            2      : crc32_w2(crc, d[15:0]),
+            3      : crc32_w3(crc, d[23:0]),
+            4      : lo,
+            5      : crc32_w1(lo, d[39:32]),
+            6      : crc32_w2(lo, d[47:32]),
+            7      : crc32_w3(lo, d[55:32]),
+            default: crc32_w4(lo, d[63:32]),
+        };
+    }
+    var crc32_n: logic<32>;
+    assign crc32_n = crc32_wn(crc32, cd, cm);
+    var crc16_f: logic<16>;
+    assign crc16_f = if c16p ? crc16_w4(crc16, c16w) : crc16;
+
+    var big_ok: logic; // pops above 8 allowed
+    assign big_ok = pos <= 8;
+    var tail_n: logic<4>; // remaining bytes + CRC + DPPEND
+    assign tail_n = remain[3:0] + 8;
+
+    var nstate: State;
+    var abort : logic; // (always_ff local) the DPP is given up this clock
+    always_comb {
+        pop    = 0;
+        nstate = state;
+        if i_enable {
+            case state {
+                State::Search: {
+                    if f_found {
+                        if big_ok && avail >= {1'b0, f_off} + 4 {
+                            pop    = {1'b0, f_off} + 4;
+                            nstate = if f_kind == 2 ? State::Rep : State::HpA; // LC: its 4 symbols through Rep's pop-4 path
+                        }
+                    } else if avail >= 8 {
+                        pop = 8;
+                    }
+                }
+                State::HpA, State::HpB: {
+                    if avail >= 8 {
+                        pop    = 8;
+                        nstate = if state == State::HpA ? State::HpB : (if is_dp ? State::Rep : State::Search);
+                    }
+                }
+                State::Rep: {
+                    if avail >= 4 {
+                        pop    = 4;
+                        nstate = if is_dp ? State::DppStart : State::Search;
+                    }
+                }
+                State::DppStart: {
+                    if avail >= 4 {
+                        pop    = 4;
+                        nstate = if remain >= 8 ? State::DppData : State::DppTail;
+                    }
+                }
+                State::DppData: {
+                    if avail >= 8 {
+                        pop    = 8;
+                        nstate = if remain >= 16 ? State::DppData : State::DppTail;
+                    }
+                }
+                State::DppTail: {
+                    if big_ok && avail >= {1'b0, tail_n} {
+                        pop    = tail_n;
+                        nstate = State::Search;
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+
+    always_ff {
+        if_reset {
+            state       = State::Search;
+            is_dp       = 0;
+            hdr_a       = 0;
+            hdr_b       = 0;
+            hb_v        = 0;
+            crc16       = 0;
+            c16w        = 0;
+            c16p        = 0;
+            remain      = 0;
+            crc32       = 0;
+            cd          = 0;
+            cm          = 0;
+            chk         = 0;
+            chk2        = 0;
+            chk_ok      = 0;
+            chk_c       = 0;
+            lc_p        = 0;
+            lc_d        = 0;
+            o_lc_valid  = 0;
+            o_lc_word   = 0;
+            o_hp_valid  = 0;
+            o_hp_hdr    = 0;
+            o_hp_lcw    = 0;
+            o_hp_crc_ok = 0;
+            o_hp_dp     = 0;
+            o_dpp_start = 0;
+            o_dpp_valid = 0;
+            o_dpp_data  = 0;
+            o_dpp_be    = 0;
+            o_dpp_end   = 0;
+            o_dpp_err   = 0;
+        } else {
+            o_lc_valid  = 0;
+            o_hp_valid  = 0;
+            o_dpp_start = 0;
+            o_dpp_valid = 0;
+            o_dpp_end   = 0;
+            o_dpp_err   = 0;
+
+            // pipelined checks
+            crc32 = crc32_n;
+            cm    = 0;
+            if c16p {
+                crc16 = crc16_w4(crc16, c16w);
+                c16p  = 0;
+            }
+            if hb_v {
+                // header complete: CRC-16 over bytes 0..11, CRC-5 of the LCW
+                hb_v        = 0;
+                o_hp_valid  = 1;
+                o_hp_hdr    = {hdr_b[31:0], hdr_a};
+                o_hp_lcw    = hdr_b[63:48];
+                o_hp_crc_ok = ~crc16_w4(crc16, hdr_b[31:0]) == hdr_b[47:32] && lcw_ok(hdr_b[63:48]);
+                o_hp_dp     = is_dp;
+            }
+            if lc_p {
+                lc_p = 0;
+                if lc_d[15:0] == lc_d[31:16] && lcw_ok(lc_d[15:0]) {
+                    o_lc_valid = 1;
+                    o_lc_word  = lc_d[10:0];
+                }
+            }
+            chk2 = chk;
+            chk  = 0;
+            if chk2 {
+                if chk_ok && ~crc32 == chk_c {
+                    o_dpp_end = 1;
+                } else {
+                    o_dpp_err = 1;
+                }
+            }
+
+            abort = 0;
+            if !i_enable {
+                state = State::Search;
+                hb_v  = 0;
+                c16p  = 0;
+                lc_p  = 0;
+                chk   = 0;
+                chk2  = 0;
+            } else {
+                case state {
+                    State::Search: {
+                        if pop != 0 && f_found {
+                            is_dp = f_kind == 1;
+                            if f_kind == 2 {
+                                is_dp = 0;
+                            }
+                        }
+                    }
+                    State::HpA: {
+                        if pop != 0 {
+                            hdr_a  = v_data[63:0];
+                            crc16  = crc16_w4(16'hFFFF, v_data[31:0]);
+                            c16w   = v_data[63:32];
+                            c16p   = 1;
+                            remain = v_data[58:48]; // Data Length (DW1[31:16], 0..1024)
+                            if v_data[63:59] != 0 {
+                                remain = 11'h7FF; // invalid length (> 1024): the DPP will fail
+                            }
+                        }
+                    }
+                    State::HpB: {
+                        if pop != 0 {
+                            hdr_b = v_data[63:0];
+                            hb_v  = 1;
+                            crc32 = 32'hFFFFFFFF;
+                        }
+                    }
+                    State::Rep: {
+                        if pop != 0 {
+                            if is_dp {
+                                // length field replica: both copies must equal the header's length
+                                if v_data[15:0] != v_data[31:16] || v_data[10:0] != remain || v_data[15:11] != 0 {
+                                    o_dpp_err = 1;
+                                    abort     = 1;
+                                }
+                            } else {
+                                lc_d = v_data[31:0];
+                                lc_p = 1;
+                            }
+                        }
+                    }
+                    State::DppStart: {
+                        if pop != 0 {
+                            if fos(0, CLS_SDP) {
+                                o_dpp_start = 1;
+                            } else {
+                                o_dpp_err = 1;
+                                abort     = 1;
+                            }
+                        }
+                    }
+                    State::DppData: {
+                        if pop != 0 {
+                            o_dpp_valid = 1;
+                            o_dpp_data  = v_data[63:0];
+                            o_dpp_be    = 8'hFF;
+                            cd          = v_data[63:0];
+                            cm          = 8;
+                            remain      = remain - 8;
+                        }
+                    }
+                    State::DppTail: {
+                        if pop != 0 {
+                            var r: logic<4>;
+                            r = remain[3:0];
+                            if r != 0 {
+                                o_dpp_valid = 1;
+                                o_dpp_data  = v_data[63:0];
+                                for j in 0..8 {
+                                    var jj         : logic<4>;
+                                    jj          = j;
+                                    o_dpp_be[j] = jj <: r;
+                                }
+                            }
+                            cd = v_data[63:0];
+                            cm = r;
+                            for j in 0..4 {
+                                var jj             : logic<4>;
+                                jj              = j;
+                                chk_c[j * 8+:8] = v_data[(jj + r) * 8+:8];
+                            }
+                            chk    = 1;
+                            chk_ok = 0;
+                            // DPPEND at offset r + 4 (one symbol may be wrong), not DPPABORT
+                            for j in 0..8 {
+                                var jj: logic<4>;
+                                jj = j;
+                                if jj == r {
+                                    chk_ok = fos(j + 4, CLS_END);
+                                }
+                            }
+                        }
+                    }
+                    default: {}
+                }
+                if pop != 0 {
+                    state = nstate;
+                }
+                if abort {
+                    state = State::Search;
+                }
+            }
+        }
+    }
+}

@@ -189,7 +189,7 @@ module Usb3G2TxFramer (
                     adv = 1;
                     if has_dpp {
                         push_n = 8;
-                        push_d = {hdr[47:32], hdr[47:32], lcw, ~crc16_fin};
+                        push_d = {hdr[63:48], hdr[63:48], lcw, ~crc16_fin}; // Length Field Replica = Data Length (DW1[31:16]) twice
                     } else {
                         push_n = 4;
                         push_d = {32'd0, lcw, ~crc16_fin};
