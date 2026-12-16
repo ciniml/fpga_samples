@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSL-1.0
 // Copyright Kenta Ida 2026.
-// Tang Console 60K: USB 3.2 Gen1 device sample (SerDes Q0 Lane2 = USB3-A port 1, REFCLK1 = MS5351 125 MHz).
+// Tang Console 60K: USB 3.2 Gen1 device sample (SerDes Q0 Lane3 = USB3-A port 1P with LANE=3, Lane2 = port 2P; REFCLK1 = MS5351 125 MHz).
 // Ported from eda/slogic16u3_usb3 (the configuration proven on the SLogic16U3): same PHY handling,
 // EP1 loopback / PRBS source, JTAG ER1 status + ER2 PIPE trace for the host scripts, plus a UART status line.
 `default_nettype none

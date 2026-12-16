@@ -71,7 +71,10 @@ class MpsseBackend:
         self.usb, self.util = usb, usb.util
         devs = list(usb.core.find(find_all=True, idVendor=vid, idProduct=pid))
         if serial:
-            devs = [d for d in devs if usb.util.get_string(d, d.iSerialNumber) == serial]
+            def _serial(d):   # another probe we cannot read (no permission) must not abort the search
+                try: return usb.util.get_string(d, d.iSerialNumber)
+                except Exception: return None
+            devs = [d for d in devs if _serial(d) == serial]
         if not devs:
             raise SystemExit(f'no {vid:04x}:{pid:04x} probe found' + (f' with serial {serial}' if serial else ''))
         if len(devs) > 1:
