@@ -147,7 +147,7 @@ module usb3_device_test_body #(parameter bit RUN = 0);
         if (d.size() != 18) fail($sformatf("len %0d", d.size()));
         else begin
             $display("device descriptor: %p", d);
-            if (d[0] != 18 || d[1] != 1 || {d[3], d[2]} != 16'h0310 || d[7] != 9) fail("device descriptor fields");
+            if (d[0] != 18 || d[1] != 1 || {d[3], d[2]} != 16'h0320 || d[7] != 9) fail("device descriptor fields");
             if ({d[9], d[8]} != 16'h1209 || {d[11], d[10]} != 16'h0001) fail("vid/pid");
         end
         // short read
@@ -176,10 +176,12 @@ module usb3_device_test_body #(parameter bit RUN = 0);
         end
         stage = "get bos";
         host.control_xfer(8'h80, 8'h06, 16'h0F00, 0, 5, d, res);
-        if (res != 0 || d.size() != 5 || d[1] != 8'h0F || {d[3], d[2]} != 50) fail("bos header");
-        host.control_xfer(8'h80, 8'h06, 16'h0F00, 0, 50, d, res);
-        if (res != 0 || d.size() != 50) fail("bos full");
-        else if (d[5] != 7 || d[7] != 2 || d[12] != 10 || d[14] != 3 || d[22] != 28 || d[24] != 5) fail("bos capabilities");
+        if (res != 0 || d.size() != 5 || d[1] != 8'h0F || {d[3], d[2]} != 70 || d[4] != 4) fail("bos header");
+        host.control_xfer(8'h80, 8'h06, 16'h0F00, 0, 70, d, res);
+        if (res != 0 || d.size() != 70) fail("bos full");
+        // USB 2.0 Extension (7), SuperSpeed (10), SuperSpeedPlus (20: 1 SSID, 2 attributes, 10 Gb/s RX/TX), MS OS 2.0 (28)
+        else if (d[5] != 7 || d[7] != 2 || d[12] != 10 || d[14] != 3 || d[22] != 20 || d[24] != 8'h0A || d[26] != 1 ||
+                 {d[37], d[36], d[35], d[34]} != 32'h000A4030 || {d[41], d[40], d[39], d[38]} != 32'h000A40B0 || d[42] != 28 || d[44] != 5) fail("bos capabilities");
         stage = "get string";
         host.control_xfer(8'h80, 8'h06, 16'h0300, 0, 255, d, res);
         if (res != 0 || d.size() != 4 || {d[3], d[2]} != 16'h0409) fail("string 0");
