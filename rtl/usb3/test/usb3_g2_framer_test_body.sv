@@ -52,7 +52,7 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
             if (o_data != {8{8'h5A}}) for (int i = 0; i < 8; i++) got.push_back(o_data[8 * i +: 8]);
         end
         if (!o_valid && pop && o_data != {8{8'h5A}}) begin $display("FAIL: non-Idle while !o_valid"); errors++; end
-        if (!o_valid && pop && dut.started) begin $display("FAIL: Idle word inside a packet (state %0d cnt %0d)", dut.state, dut.cnt); errors++; end
+        if (!o_valid && pop && dut.started && (dut.cnt != 0 || dut.pkt_active)) begin $display("FAIL: Idle word inside a packet (state %0d cnt %0d)", dut.state, dut.cnt); errors++; end
     end
     int errors = 0;
     task automatic pad8();

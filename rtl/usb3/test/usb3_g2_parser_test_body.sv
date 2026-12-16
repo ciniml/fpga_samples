@@ -5,7 +5,7 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
     import usb3_g2_pkg::*;
     logic clk = 0, rst = 1;
     always #3.2 clk = ~clk;
-    initial if (RUN) begin repeat (600_000) @(posedge clk); $display("stuck: state %0d fill %0d pos %0d qcnt %0d", dut.state, dut.fill, dut.pos, dut.q_cnt); $fatal(1, "TIMEOUT"); end
+    initial if (RUN) begin repeat (600_000) @(posedge clk); $display("stuck: state %0d fill %0d pos %0d qcnt %0d", dut.state, dut.fill, dut.pos_e, dut.q_cnt); $fatal(1, "TIMEOUT"); end
 
     // ---- framer (reference transmitter)
     logic        lc_valid = 0, lc_ready, hp_valid = 0, hp_ready, hp_dpp = 0, f_valid, f_busy, pop = 1;
@@ -80,9 +80,9 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
         return {32'h0, 16'(len), 4'h0, 4'd1, 1'b1, 1'b1, 1'b0, 5'(seq), 7'd3, 20'h0, 5'b01000};
     endfunction
     task automatic settle();
-        // the parser queues a word only when the next one has arrived: flush with an Idle word (on the wire Idle flows continuously)
+        // the parser queues a word only when the two after it have arrived: flush with Idle words (on the wire Idle flows continuously)
         wait (!f_busy); repeat (60) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk);
-        repeat (8) q.push_back(8'h5A); repeat (4) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk); repeat (40) @(posedge clk);
+        repeat (16) q.push_back(8'h5A); repeat (6) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk); repeat (40) @(posedge clk);
     endtask
     task automatic compare_all(string what);
         int bad = 0;
