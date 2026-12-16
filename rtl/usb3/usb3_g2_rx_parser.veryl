@@ -11,7 +11,7 @@
  * Words are queued (64 entries) and parsed through a 32-symbol window with
  * a read position, so that a packet may start at any symbol:
  *   - Search: HPSTART / DPHSTART / LCSTART at window offsets 0..7 (3-of-4
- *     rule, Table 7-9), from hits registered one clock ahead; Skip then
+ *     rule, Table 7-9), from hits computed as the words are queued; Skip then
  *     consumes the framing together with the Idle before it
  *   - header packet: 16 symbols in two words -> o_hp_* (CRC-16 / CRC-5
  *     checked one clock later); a non-deferred DPH continues with the
@@ -52,21 +52,65 @@ module Usb3G2RxParser (
     import usb3_g2_pkg::*;
     import usb3_crc_pkg::*;
 
+    // ---------------------------------------------------------------- framing hits per word
+    // A word is queued once the next one has arrived, with the start-of-packet
+    // and DPP framing hits at each of its 8 symbol offsets (3-of-4 rule over
+    // the word and the first 3 symbols of the next one). The parser then
+    // never looks at symbol classes: every decision comes from registers.
+    var p_data: logic<64>;
+    var p_cls : logic<64>;
+    var p_v   : logic    ;
+    var p_cls2: logic<88>; // previous word's classes followed by the new word's
+    assign p_cls2 = {i_cls[23:0], p_cls};
+    function hit3 (
+        j: input u32,
+        b: input u32,
+    ) -> logic {
+        var m0: logic;
+        var m1: logic;
+        var m2: logic;
+        var m3: logic;
+        m0 = p_cls2[j * 8 + b];
+        m1 = p_cls2[(j + 1) * 8 + b];
+        m2 = p_cls2[(j + 2) * 8 + b];
+        m3 = p_cls2[(j + 3) * 8 + CLS_EPF];
+        return (m0 && m1 && m2) || (m0 && m1 && m3) || (m0 && m2 && m3) || (m1 && m2 && m3);
+    }
+    var h_hp : logic<8>;
+    var h_dph: logic<8>;
+    var h_lc : logic<8>;
+    var h_sdp: logic<8>;
+    var h_end: logic<8>;
+    always_comb {
+        for j in 0..8 {
+            h_hp[j]  = hit3(j, CLS_SHP);
+            h_dph[j] = hit3(j, CLS_DPHP);
+            h_lc[j]  = hit3(j, CLS_SLC);
+            h_sdp[j] = hit3(j, CLS_SDP);
+            h_end[j] = hit3(j, CLS_END);
+        }
+    }
+
     // ---------------------------------------------------------------- word queue
     const QN    : u32            = 64;
     var   q_data: logic<64> [QN];
-    var   q_cls : logic<64> [QN];
+    var   q_hit : logic<40> [QN]; // {end, sdp, lc, dph, hp}
     var   q_wp  : logic<6>      ;
     var   q_rp  : logic<6>      ;
     var   q_cnt : logic<7>      ;
     var   q_rd  : logic         ;
     var   q_full: logic         ;
+    var   q_wr  : logic         ;
     assign q_full = q_cnt == QN as 7;
+    assign q_wr   = i_valid && p_v && !q_full;
     always_ff {
         if_reset {
             q_wp       = 0;
             q_rp       = 0;
             q_cnt      = 0;
+            p_data     = 0;
+            p_cls      = 0;
+            p_v        = 0;
             o_overflow = 0;
         } else {
             o_overflow = 0;
@@ -74,19 +118,25 @@ module Usb3G2RxParser (
                 q_wp  = 0;
                 q_rp  = 0;
                 q_cnt = 0;
+                p_v   = 0;
             } else {
-                if i_valid && !q_full {
-                    q_data[q_wp] = i_data;
-                    q_cls[q_wp]  = i_cls;
+                if i_valid {
+                    p_data = i_data;
+                    p_cls  = i_cls;
+                    p_v    = 1;
+                }
+                if q_wr {
+                    q_data[q_wp] = p_data;
+                    q_hit[q_wp]  = {h_end, h_sdp, h_lc, h_dph, h_hp};
                     q_wp         = q_wp + 1;
                 }
-                if i_valid && q_full {
+                if i_valid && p_v && q_full {
                     o_overflow = 1;
                 }
                 if q_rd {
                     q_rp = q_rp + 1;
                 }
-                q_cnt = q_cnt + (if i_valid && !q_full ? 7'd1 : 7'd0) - (if q_rd ? 7'd1 : 7'd0);
+                q_cnt = q_cnt + (if q_wr ? 7'd1 : 7'd0) - (if q_rd ? 7'd1 : 7'd0);
             }
         }
     }
@@ -96,39 +146,35 @@ module Usb3G2RxParser (
     // whenever at most two words are held, one word is shifted out when the
     // read position passes it. The number of symbols the state machine pops
     // in a clock depends on registers only (state, remaining length, the
-    // registered framing hits); the symbol classes of the next window value
-    // are turned into framing hits one clock ahead so that Search decides
-    // from registers as well.
+    // framing hits held with the words).
     var w_data : logic<256>; // symbol j at [8j+:8], j = 0 oldest
-    var w_cls  : logic<256>;
-    var w_cls_n: logic<256>;
+    var w_hp   : logic<32> ;
+    var w_dph  : logic<32> ;
+    var w_lc   : logic<32> ;
+    var w_sdp  : logic<32> ;
+    var w_end  : logic<32> ;
     var fill   : logic<6>  ; // 0, 8, 16, 24, 32
     var pos    : logic<4>  ; // read position 0..15
     var pop    : logic<4>  ; // symbols consumed this clock
     var avail  : logic<6>  ; // fill - pos (registered)
     var shift  : logic     ;
-    var pos_adv: logic<4>  ; // symbols added to pos this clock (Search: a found framing moves pos to it)
+    var pos_adv: logic<4>  ;
     assign shift = {1'b0, pos} + {1'b0, pos_adv} >= 8;
     assign q_rd  = q_cnt != 0 && fill <= 16;
 
     var fill_pp: logic<6>;
     assign fill_pp = if shift ? fill - 8 : fill;
-    always_comb {
-        w_cls_n = if shift ? {64'd0, w_cls[255:64]} : w_cls;
-        if q_rd {
-            case fill_pp {
-                0      : w_cls_n[63:0]    = q_cls[q_rp];
-                8      : w_cls_n[127:64]  = q_cls[q_rp];
-                16     : w_cls_n[191:128] = q_cls[q_rp];
-                default: w_cls_n[255:192] = q_cls[q_rp];
-            }
-        }
-    }
+    var ld_hit: logic<40>;
+    assign ld_hit = q_hit[q_rp];
 
     always_ff {
         if_reset {
             w_data = 0;
-            w_cls  = 0;
+            w_hp   = 0;
+            w_dph  = 0;
+            w_lc   = 0;
+            w_sdp  = 0;
+            w_end  = 0;
             fill   = 0;
             pos    = 0;
             avail  = 0;
@@ -136,18 +182,32 @@ module Usb3G2RxParser (
             fill  = 0;
             pos   = 0;
             avail = 0;
-            w_cls = 0;
+            w_hp  = 0;
+            w_dph = 0;
+            w_lc  = 0;
+            w_sdp = 0;
+            w_end = 0;
         } else {
-            w_cls = w_cls_n;
             if shift {
                 w_data = {64'd0, w_data[255:64]};
+                w_hp   = {8'd0, w_hp[31:8]};
+                w_dph  = {8'd0, w_dph[31:8]};
+                w_lc   = {8'd0, w_lc[31:8]};
+                w_sdp  = {8'd0, w_sdp[31:8]};
+                w_end  = {8'd0, w_end[31:8]};
             }
             if q_rd {
-                case fill_pp {
-                    0      : w_data[63:0]    = q_data[q_rp];
-                    8      : w_data[127:64]  = q_data[q_rp];
-                    16     : w_data[191:128] = q_data[q_rp];
-                    default: w_data[255:192] = q_data[q_rp];
+                for k in 0..4 {
+                    var kk: logic<6>;
+                    kk = k;
+                    if fill_pp[4:3] == kk[1:0] {
+                        w_data[k * 64+:64] = q_data[q_rp];
+                        w_hp[k * 8+:8]     = ld_hit[7:0];
+                        w_dph[k * 8+:8]    = ld_hit[15:8];
+                        w_lc[k * 8+:8]     = ld_hit[23:16];
+                        w_sdp[k * 8+:8]    = ld_hit[31:24];
+                        w_end[k * 8+:8]    = ld_hit[39:32];
+                    }
                 }
             }
             fill  = fill_pp + (if q_rd ? 6'd8 : 6'd0);
@@ -158,72 +218,11 @@ module Usb3G2RxParser (
 
     // symbols at the read position (16 of them)
     var v_data: logic<128>;
-    var v_cls : logic<128>;
     always_comb {
         for j in 0..16 {
             var p               : logic<5>;
             p                = {1'b0, pos} + j;
             v_data[j * 8+:8] = w_data[p * 8+:8];
-            v_cls[j * 8+:8]  = w_cls[p * 8+:8];
-        }
-    }
-    function vc (
-        j: input u32,
-        b: input u32,
-    ) -> logic {
-        return v_cls[j * 8 + b];
-    }
-    // framing ordered set (b b b EPF) at offset j of the read window, one symbol may be wrong
-    function fos (
-        j: input u32,
-        b: input u32,
-    ) -> logic {
-        var m0: logic;
-        var m1: logic;
-        var m2: logic;
-        var m3: logic;
-        m0 = vc(j, b);
-        m1 = vc(j + 1, b);
-        m2 = vc(j + 2, b);
-        m3 = vc(j + 3, CLS_EPF);
-        return (m0 && m1 && m2) || (m0 && m1 && m3) || (m0 && m2 && m3) || (m1 && m2 && m3);
-    }
-    // the same at absolute window position p of the next window value
-    function wc (
-        p: input u32,
-        b: input u32,
-    ) -> logic {
-        return w_cls_n[p * 8 + b];
-    }
-    function fos_abs (
-        p: input u32,
-        b: input u32,
-    ) -> logic {
-        var m0: logic;
-        var m1: logic;
-        var m2: logic;
-        var m3: logic;
-        m0 = wc(p, b);
-        m1 = wc(p + 1, b);
-        m2 = wc(p + 2, b);
-        m3 = wc(p + 3, CLS_EPF);
-        return (m0 && m1 && m2) || (m0 && m1 && m3) || (m0 && m2 && m3) || (m1 && m2 && m3);
-    }
-    // registered packet start hits at every absolute position (pos <= 15 + offsets 0..7)
-    var hit_hp : logic<23>;
-    var hit_dph: logic<23>;
-    var hit_lc : logic<23>;
-    always_ff {
-        if_reset {
-            hit_hp  = 0;
-            hit_dph = 0;
-            hit_lc  = 0;
-        } else {
-            for p in 0..23 {
-                hit_hp[p]  = fos_abs(p, CLS_SHP);
-                hit_dph[p] = fos_abs(p, CLS_DPHP);
-                hit_lc[p]  = fos_abs(p, CLS_SLC);
-            }
         }
     }
     // first framing start at offsets 0..7 of the read position
@@ -240,9 +239,9 @@ module Usb3G2RxParser (
             var hd: logic   ;
             var hl: logic   ;
             p  = {1'b0, pos} + j;
-            hh = hit_hp[p];
-            hd = hit_dph[p];
-            hl = hit_lc[p];
+            hh = w_hp[p];
+            hd = w_dph[p];
+            hl = w_lc[p];
             if !f_found && (hh || hd || hl) {
                 f_found = 1;
                 f_off   = j;
@@ -309,9 +308,8 @@ module Usb3G2RxParser (
     var tail_n: logic<4>; // remaining bytes + CRC + DPPEND
     assign tail_n = remain[3:0] + 8;
 
-    // The window holds `fill` symbols but the registered hits describe the
-    // current window, whose symbols beyond `fill` are zero classes: a hit is
-    // only complete when its 4 symbols are inside avail, which Skip checks.
+    // A hit at the end of the last loaded word may point at symbols not yet in
+    // the window (the hits were computed with the next word): Skip waits.
     var nstate: State;
     var abort : logic; // (always_ff local) the DPP is given up this clock
     always_comb {
@@ -485,7 +483,7 @@ module Usb3G2RxParser (
                             if is_dp {
                                 // length field replica: both copies must equal the header's length; then DPPSTART
                                 if v_data[15:0] != v_data[31:16] || v_data[10:0] != remain || v_data[15:11] != 0
-                                    || !fos(4, CLS_SDP) {
+                                    || !w_sdp[{1'b0, pos} + 4] {
                                     o_dpp_err = 1;
                                     abort     = 1;
                                 } else {
@@ -530,13 +528,7 @@ module Usb3G2RxParser (
                             chk    = 1;
                             chk_ok = 0;
                             // DPPEND at offset r + 4 (one symbol may be wrong), not DPPABORT
-                            for j in 0..8 {
-                                var jj: logic<4>;
-                                jj = j;
-                                if jj == r {
-                                    chk_ok = fos(j + 4, CLS_END);
-                                }
-                            }
+                            chk_ok = w_end[{1'b0, pos} + {1'b0, r} + 4];
                         }
                     }
                     default: {}

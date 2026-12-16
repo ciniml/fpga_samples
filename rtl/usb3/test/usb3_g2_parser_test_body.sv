@@ -80,7 +80,9 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
         return {32'h0, 16'(len), 4'h0, 4'd1, 1'b1, 1'b1, 1'b0, 5'(seq), 7'd3, 20'h0, 5'b01000};
     endfunction
     task automatic settle();
-        wait (!f_busy); repeat (60) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk); repeat (40) @(posedge clk);
+        // the parser queues a word only when the next one has arrived: flush with an Idle word (on the wire Idle flows continuously)
+        wait (!f_busy); repeat (60) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk);
+        repeat (8) q.push_back(8'h5A); repeat (4) @(posedge clk); while (q.size() >= 8 || p_valid) @(posedge clk); repeat (40) @(posedge clk);
     endtask
     task automatic compare_all(string what);
         int bad = 0;
