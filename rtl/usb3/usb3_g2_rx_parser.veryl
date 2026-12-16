@@ -8,7 +8,7 @@
  * @brief Receive-side framing parser for USB 3.2 Gen2 (7.2.1, 7.2.2), eight
  *        symbols per clock, fed by the data-block words of Usb3G2RxBlock.
  *
- * Words are queued (64 entries) and parsed through a 32-symbol window with
+ * Words are queued (64 entries) and parsed through a 48-symbol window with
  * a read position, so that a packet may start at any symbol:
  *   - Search: HPSTART / DPHSTART / LCSTART at window offsets 0..7 (3-of-4
  *     rule, Table 7-9), from hits computed as the words are queued; Skip then
@@ -142,28 +142,36 @@ module Usb3G2RxParser (
     }
 
     // ---------------------------------------------------------------- window
-    // 32-symbol window (4 words), read position 0..15. A queue word is loaded
-    // whenever at most two words are held, one word is shifted out when the
-    // read position passes it. The number of symbols the state machine pops
-    // in a clock depends on registers only (state, remaining length, the
-    // framing hits held with the words).
-    var w_data : logic<256>; // symbol j at [8j+:8], j = 0 oldest
-    var w_hp   : logic<32> ;
-    var w_dph  : logic<32> ;
-    var w_lc   : logic<32> ;
-    var w_sdp  : logic<32> ;
-    var w_end  : logic<32> ;
-    var fill   : logic<6>  ; // 0, 8, 16, 24, 32
-    var pos    : logic<4>  ; // read position 0..15
-    var pop    : logic<4>  ; // symbols consumed this clock
+    // 48-symbol window (6 words). The state machine decides a pop from
+    // registers (state, remaining length, the framing hits held with the
+    // words) at the effective read position pos_e = pos + pop_r, where pop_r
+    // is the previous clock's pop, applied to the window registers this
+    // clock: the decision never drives the window's shift or enables in the
+    // same clock (that path was 14 logic levels). The window is shifted so
+    // that pos stays below 8; pos_e <= 7 + 15, and 16 symbols are read from
+    // it (pos_e + 15 < 48). A queue word is loaded whenever at most five words
+    // are held.
+    var w_data : logic<384>; // symbol j at [8j+:8], j = 0 oldest
+    var w_hp   : logic<48> ;
+    var w_dph  : logic<48> ;
+    var w_lc   : logic<48> ;
+    var w_sdp  : logic<48> ;
+    var w_end  : logic<48> ;
+    var fill   : logic<6>  ; // 0, 8, .., 48
+    var pos    : logic<3>  ; // read position 0..7
+    var pop    : logic<4>  ; // symbols the state machine consumes this clock (applied next clock)
+    var pop_r  : logic<4>  ;
     var avail  : logic<6>  ; // fill - pos (registered)
-    var shift  : logic     ;
-    var pos_adv: logic<4>  ;
-    assign shift = {1'b0, pos} + {1'b0, pos_adv} >= 8;
-    assign q_rd  = q_cnt != 0 && fill <= 16;
+    var pos_e  : logic<5>  ; // effective read position (pos + pop_r, 0..22)
+    var avail_e: logic<6>  ; // symbols from pos_e to fill
+    assign pos_e   = {2'b0, pos} + {1'b0, pop_r};
+    assign avail_e = avail - {2'b0, pop_r};
+    assign q_rd    = q_cnt != 0 && fill <= 40;
 
+    var shk    : logic<2>; // words shifted out this clock (0..2)
     var fill_pp: logic<6>;
-    assign fill_pp = if shift ? fill - 8 : fill;
+    assign shk     = pos_e[4:3];
+    assign fill_pp = fill - {1'b0, shk, 3'b0};
     var ld_hit: logic<40>;
     assign ld_hit = q_hit[q_rp];
 
@@ -177,10 +185,12 @@ module Usb3G2RxParser (
             w_end  = 0;
             fill   = 0;
             pos    = 0;
+            pop_r  = 0;
             avail  = 0;
         } else if !i_enable {
             fill  = 0;
             pos   = 0;
+            pop_r = 0;
             avail = 0;
             w_hp  = 0;
             w_dph = 0;
@@ -188,19 +198,30 @@ module Usb3G2RxParser (
             w_sdp = 0;
             w_end = 0;
         } else {
-            if shift {
-                w_data = {64'd0, w_data[255:64]};
-                w_hp   = {8'd0, w_hp[31:8]};
-                w_dph  = {8'd0, w_dph[31:8]};
-                w_lc   = {8'd0, w_lc[31:8]};
-                w_sdp  = {8'd0, w_sdp[31:8]};
-                w_end  = {8'd0, w_end[31:8]};
+            case shk {
+                1: {
+                    w_data = {64'd0, w_data[383:64]};
+                    w_hp   = {8'd0, w_hp[47:8]};
+                    w_dph  = {8'd0, w_dph[47:8]};
+                    w_lc   = {8'd0, w_lc[47:8]};
+                    w_sdp  = {8'd0, w_sdp[47:8]};
+                    w_end  = {8'd0, w_end[47:8]};
+                }
+                2: {
+                    w_data = {128'd0, w_data[383:128]};
+                    w_hp   = {16'd0, w_hp[47:16]};
+                    w_dph  = {16'd0, w_dph[47:16]};
+                    w_lc   = {16'd0, w_lc[47:16]};
+                    w_sdp  = {16'd0, w_sdp[47:16]};
+                    w_end  = {16'd0, w_end[47:16]};
+                }
+                default: {}
             }
             if q_rd {
-                for k in 0..4 {
+                for k in 0..6 {
                     var kk: logic<6>;
                     kk = k;
-                    if fill_pp[4:3] == kk[1:0] {
+                    if fill_pp[5:3] == kk[2:0] {
                         w_data[k * 64+:64] = q_data[q_rp];
                         w_hp[k * 8+:8]     = ld_hit[7:0];
                         w_dph[k * 8+:8]    = ld_hit[15:8];
@@ -211,17 +232,18 @@ module Usb3G2RxParser (
                 }
             }
             fill  = fill_pp + (if q_rd ? 6'd8 : 6'd0);
-            pos   = pos + pos_adv - (if shift ? 4'd8 : 4'd0);
-            avail = avail - {2'b0, pos_adv} + (if q_rd ? 6'd8 : 6'd0);
+            pos   = pos_e[2:0];
+            pop_r = pop;
+            avail = avail_e + (if q_rd ? 6'd8 : 6'd0);
         }
     }
 
-    // symbols at the read position (16 of them)
+    // symbols at the effective read position (16 of them)
     var v_data: logic<128>;
     always_comb {
         for j in 0..16 {
-            var p               : logic<5>;
-            p                = {1'b0, pos} + j;
+            var p               : logic<6>;
+            p                = {1'b0, pos_e} + j;
             v_data[j * 8+:8] = w_data[p * 8+:8];
         }
     }
@@ -234,11 +256,11 @@ module Usb3G2RxParser (
         f_off   = 0;
         f_kind  = 0;
         for j in 0..8 {
-            var p : logic<5>;
+            var p : logic<6>;
             var hh: logic   ;
             var hd: logic   ;
             var hl: logic   ;
-            p  = {1'b0, pos} + j;
+            p  = {1'b0, pos_e} + j;
             hh = w_hp[p];
             hd = w_dph[p];
             hl = w_lc[p];
@@ -301,59 +323,58 @@ module Usb3G2RxParser (
     var crc32_n: logic<32>;
     assign crc32_n = crc32_wn(crc32, cd, cm);
 
-    var big_ok: logic; // pops above 8 allowed
-    assign big_ok = pos <= 8;
     var tail_n: logic<4>; // remaining bytes + CRC + DPPEND
     assign tail_n = remain[3:0] + 8;
 
     // A hit at the end of the last loaded word may point at symbols not yet in
     // the window (the hits were computed with the next word): Skip waits.
+    // Pops are applied to the window one clock later (pop_r); the decisions
+    // here use pos_e / avail_e, which already account for it.
     var nstate: State;
     var abort : logic; // (always_ff local) the DPP is given up this clock
     always_comb {
-        pop     = 0;
-        nstate  = state;
-        pos_adv = 0;
+        pop    = 0;
+        nstate = state;
         if i_enable {
             case state {
                 State::Search: {
                     if f_found {
                         nstate = State::Skip;
-                    } else if avail >= 8 {
+                    } else if avail_e >= 8 {
                         pop = 8;
                     }
                 }
                 State::Skip: {
-                    if big_ok && avail >= {2'b0, skip_n} {
+                    if avail_e >= {2'b0, skip_n} {
                         pop    = skip_n;
                         nstate = if is_dp == 0 && skip_lc ? State::Rep : State::HpA;
                     }
                 }
                 State::HpA, State::HpB: {
-                    if avail >= 8 {
+                    if avail_e >= 8 {
                         pop    = 8;
                         nstate = if state == State::HpA ? State::HpB : (if is_dp ? State::Rep : State::Search);
                     }
                 }
                 State::Rep: {
                     if is_dp {
-                        if avail >= 8 {
+                        if avail_e >= 8 {
                             pop    = 8;
                             nstate = if remain >= 8 ? State::DppData : State::DppTail;
                         }
-                    } else if avail >= 4 {
+                    } else if avail_e >= 4 {
                         pop    = 4;
                         nstate = State::Search;
                     }
                 }
                 State::DppData: {
-                    if avail >= 8 {
+                    if avail_e >= 8 {
                         pop    = 8;
                         nstate = if remain >= 16 ? State::DppData : State::DppTail;
                     }
                 }
                 State::DppTail: {
-                    if big_ok && avail >= {2'b0, tail_n} {
+                    if avail_e >= {2'b0, tail_n} {
                         pop    = tail_n;
                         nstate = State::Search;
                     }
@@ -361,7 +382,6 @@ module Usb3G2RxParser (
                 default: {}
             }
         }
-        pos_adv = pop;
     }
     always_ff {
         if_reset {
@@ -481,7 +501,7 @@ module Usb3G2RxParser (
                             if is_dp {
                                 // length field replica: both copies must equal the header's length; then DPPSTART
                                 if v_data[15:0] != v_data[31:16] || v_data[10:0] != remain || v_data[15:11] != 0
-                                    || !w_sdp[{1'b0, pos} + 4] {
+                                    || !w_sdp[{1'b0, pos_e} + 4] {
                                     o_dpp_err = 1;
                                     abort     = 1;
                                 } else {
@@ -526,7 +546,7 @@ module Usb3G2RxParser (
                             chk    = 1;
                             chk_ok = 0;
                             // DPPEND at offset r + 4 (one symbol may be wrong), not DPPABORT
-                            chk_ok = w_end[{1'b0, pos} + {1'b0, r} + 4];
+                            chk_ok = w_end[{1'b0, pos_e} + {2'b0, r} + 4];
                         }
                     }
                     default: {}

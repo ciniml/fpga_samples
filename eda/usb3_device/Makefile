@@ -45,3 +45,25 @@ include ../build_gowin.mk
 
 $(USB3_VERYL_SV): $(wildcard ../../rtl/usb3/*.veryl)
 	cd ../../rtl/usb3 && veryl build
+
+# Module-level timing check (modsyn.tcl): `make modsyn MOD=Usb3G2RxParser [CLK_NS=6.4]` -> build/mod_<MOD>/,
+# logic levels / Fmax of that module alone in a minute or two (full build: ~15 min). MOD_FILES: the .sv
+# files it needs (defaults to the Gen2 core list); MOD_SRC: the module's .sv (derived from the name).
+MOD ?= Usb3G2RxParser
+MOD_SRC ?= ../../rtl/usb3/$(shell echo $(MOD) | sed 's/\([a-z0-9]\)\([A-Z]\)/\1_\2/g; s/G_2/G2_/; s/Usb_3/Usb3/' | tr A-Z a-z).sv
+CLK_NS ?= 6.4
+MOD_FILES ?= usb3_pkg usb3_crc_pkg usb3_g2_pkg usb3_g2_scrambler usb3_g2_lfps usb3_g2_tx_block usb3_g2_rx_block usb3_g2_ltssm usb3_g2_tx_framer usb3_g2_rx_parser usb3_g2_dpp_adapt usb3_link usb3_g2_top usb3_descriptor_rom usb3_device
+.PHONY: modsyn
+modsyn: $(USB3_VERYL_SV)
+	mkdir -p build/mod_$(MOD) && python3 modsyn_wrap.py $(MOD_SRC) $(MOD) build/mod_$(MOD)/modsyn_top.v && cd build/mod_$(MOD) && $(GW_SH) $(abspath modsyn.tcl) $(RTL_DIR) $(DEVICE_FAMILY) $(DEVICE_PART) $(MOD) $(CLK_NS) $(MOD_FILES) > modsyn.log 2>&1; \
+	grep -E "ERROR|Max Frequency|^ *[0-9]+ +i_clk" build/mod_$(MOD)/modsyn.log | head; \
+	sed 's/<[^>]*>/ /g' build/mod_$(MOD)/impl/pnr/$(MOD)_tr_content.html | tr -s ' \n' ' ' | grep -o "Max Frequency Summary.\{0,160\}"; \
+	sed 's/<[^>]*>/ /g' build/mod_$(MOD)/impl/pnr/$(MOD)_tr_content.html | tr -s ' \n' ' ' | grep -o "Setup Paths Table.\{0,700\}" | tail -c 560
+
+# Logic-level estimate in seconds (oss-cad-suite yosys + slang, LUT4 mapping): `make ltp MOD=Usb3G2RxParser`
+# prints the longest register-to-register LUT path. Rule of thumb for GW5A at 156 MHz: keep it under ~7.
+YOSYS ?= $(HOME)/oss-cad-suite/bin/yosys
+.PHONY: ltp
+ltp: $(USB3_VERYL_SV)
+	printf 'plugin -i slang\nread_slang $(addsuffix .sv,$(addprefix ../../rtl/usb3/,$(MOD_FILES))) --top $(MOD)\nsynth -top $(MOD) -flatten\nabc -lut 4\nltp -noff\n' > build/ltp_$(MOD).ys
+	$(YOSYS) -s build/ltp_$(MOD).ys 2>&1 | grep -A40 "Longest topological" | grep -v "abc" | head -12

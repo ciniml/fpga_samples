@@ -73,10 +73,6 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
         if (dut.p_hp_valid) begin n_dbgp++; $display("t=%0t rx HP %024x lcw %04x ok %0d", $time, dut.p_hp_hdr, dut.p_hp_lcw, dut.p_hp_crc_ok); end
         if (st != st_q) begin n_dbgp++; $display("t=%0t LTSSM %0d -> %0d", $time, st_q, st); end
     end
-    always @(posedge clk) if ($time > 560980 && $time < 561100) begin
-        if (dut.u_parser.pop != 0 || dut.u_parser.q_rd || dut.u_parser.hb_v)
-            $display("t=%0t parser state %0d pos %0d fill %0d pop %0d q_cnt %0d q_rd %0d shift %0d v %016x hb_v %0d hdr_a %016x hdr_b %016x", $time, dut.u_parser.state, dut.u_parser.pos, dut.u_parser.fill, dut.u_parser.pop, dut.u_parser.q_cnt, dut.u_parser.q_rd, dut.u_parser.shift, dut.u_parser.v_data[63:0], dut.u_parser.hb_v, dut.u_parser.hdr_a, dut.u_parser.hdr_b);
-    end
     int n_dbgw = 0;
     always @(posedge clk) if (n_dbgw < 80 && in_u0) begin
         if (dut.data_pop && dut.fr_data != {8{8'h5A}}) begin n_dbgw++; $display("t=%0t TX word %016x", $time, dut.fr_data); end
