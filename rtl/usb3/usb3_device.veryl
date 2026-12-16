@@ -199,15 +199,17 @@ module Usb3Device #(
     }
 
     // ---------------------------------------------------------------- received header decode (second register stage)
-    var hp_valid: logic    ;
-    var hp_type : logic<5> ;
-    var hp_sub  : logic<4> ;
-    var hp_rty  : logic    ;
-    var hp_dir  : logic    ;
-    var hp_ept  : logic<4> ;
-    var hp_nump : logic<5> ;
-    var hp_seq  : logic<5> ; // TP sequence number
-    var hp_acked: logic<5> ; // hp_seq - seq_in
+    var hp_valid  : logic   ;
+    var hp_type   : logic<5>;
+    var hp_sub    : logic<4>;
+    var hp_rty    : logic   ;
+    var hp_dir    : logic   ;
+    var hp_ept    : logic<4>;
+    var hp_nump   : logic<5>;
+    var hp_seq    : logic<5>; // TP sequence number
+    var hp_acked  : logic<5>; // hp_seq - seq_in
+    var hp_acked_n: logic<5>;
+    assign hp_acked_n = q_hp_hdr[57:53] - seq_in;
     var dp_seq  : logic<5> ; // DP sequence number
     var dp_setup: logic    ;
     var dp_len  : logic<16>;
@@ -250,7 +252,7 @@ module Usb3Device #(
             hp_seq   = q_hp_hdr[57:53];
             // packets an EP1 IN ACK acknowledges, precomputed here (off the ACK handling path;
             // headers are >= 5 clocks apart, so seq_in cannot change in between)
-            hp_acked = q_hp_hdr[57:53] - seq_in;
+            hp_acked = hp_acked_n;
             dp_seq   = q_hp_hdr[36:32];
             dp_setup = q_hp_hdr[47];
             dp_len   = q_hp_hdr[63:48];
@@ -453,6 +455,27 @@ module Usb3Device #(
     var nx_len  : logic<11>               ; // (one clock late: off the issue decision's critical path)
     var nx_stale: logic                   ; // in_ack / in_nsent / in_ready were changed last clock: nx_* not valid yet
     assign in_acked = hp_acked;
+    // EP1 IN ACK handling, precomputed with hp_acked (no packet is issued while
+    // a header is in q_hp_*, so in_nsent / in_ack hold until the handling clock)
+    var ack_le  : logic         ; // hp_acked <= in_nsent
+    var ack_eq  : logic         ; // hp_acked == in_nsent
+    var ack_clr : logic<IN_BUFS>; // buffers the ACK acknowledges
+    var ack_nrdy: logic         ; // the buffer after them is ready
+    always_ff {
+        if_reset {
+            ack_le   = 0;
+            ack_eq   = 0;
+            ack_clr  = 0;
+            ack_nrdy = 0;
+        } else {
+            ack_le   = hp_acked_n <= in_nsent;
+            ack_eq   = hp_acked_n == in_nsent;
+            ack_nrdy = in_ready[in_ack + hp_acked_n[3:0]];
+            for i in 0..IN_BUFS {
+                ack_clr[i] = {1'b0, ((i as 4) - in_ack) as 4} <: hp_acked_n;
+            }
+        }
+    }
     var in_flow    : logic    ; // NRDY answered: ERDY when a packet becomes ready
     var in_zlp_pend: logic    ; // last closed packet was full: ZLP after idle
     var idle_cnt   : logic<32>;
@@ -893,7 +916,7 @@ module Usb3Device #(
                                     s_nump  = 0;
                                     s_seq   = 0;
                                     s_rty   = 0;
-                                } else if in_acked <= in_nsent {
+                                } else if ack_le {
                                     dbg_ev    = hp_rty;
                                     dbg_stb   = 1;
                                     in_acknow = 1;
@@ -901,7 +924,7 @@ module Usb3Device #(
                                     // (everything before it is acknowledged), NumP = packets it
                                     // accepts from there, Retry = resend from SeqNum
                                     for i in 0..IN_BUFS {
-                                        if {1'b0, ((i as 4) - in_ack) as 4} <: in_acked {
+                                        if ack_clr[i] {
                                             in_ready[i] = 0;
                                         }
                                     }
@@ -914,13 +937,12 @@ module Usb3Device #(
                                     if hp_rty {
                                         dbg_nseq = hp_seq;
                                     }
-                                    if hp_rty || in_nsent == in_acked {
+                                    if hp_rty || ack_eq {
                                         in_stop = 0; // the short packet was acknowledged (or is to be resent)
                                     }
                                     in_limit = hp_nump;
                                     // nothing left to send: NRDY, ERDY once a packet is ready
-                                    if hp_nump != 0 && (hp_rty || in_nsent == in_acked)
-                                        && !in_ready[in_ack + in_acked[3:0]] {
+                                    if hp_nump != 0 && (hp_rty || ack_eq) && !ack_nrdy {
                                         send    = 1;
                                         s_is_dp = 0;
                                         s_sub   = SUB_NRDY;
@@ -991,7 +1013,7 @@ module Usb3Device #(
                 // (not in the clock an ACK is handled: both update in_nsent, the later nonblocking
                 // assignment won and the ACK's decrement was lost - a SeqNum then got skipped)
                 if configured && !halt_in && !in_flow && !in_stop && !in_acknow && in_nsent <: in_limit && in_nsent
-                    != IN_BUFS as 5 && nx_rdy && !nx_stale {
+                    != IN_BUFS as 5 && nx_rdy && !nx_stale && !q_hp_valid {
                     send     = 1;
                     s_is_dp  = 1;
                     s_ept    = 1;

@@ -163,7 +163,7 @@ module Usb3Link #(
 
     // ---------------------------------------------------------------- Tx header buffer (4 entries, in order)
     var txb_hdr : logic<96> [4];
-    var txb_dpp : logic     [4];
+    var txb_dpp : logic<4>     ; // (packed: an unpacked array became a RAM register)
     var txb_len : logic<11> [4];
     var txb_base: logic<13> [4];
     var txb_hsn : logic<4>  [4];

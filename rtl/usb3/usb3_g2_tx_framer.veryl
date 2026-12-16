@@ -299,14 +299,13 @@ module Usb3G2TxFramer (
         adv        = 0;
         case state {
             State::Idle: {
+                // ready does not depend on valid (the link's valid depends on
+                // its own state; valid -> ready -> accept would chain the two)
                 if i_enable && empty {
-                    if i_lc_valid {
-                        start_lc   = 1;
-                        o_lc_ready = 1;
-                    } else if i_hp_valid {
-                        start_hp   = 1;
-                        o_hp_ready = 1;
-                    }
+                    o_lc_ready = 1;
+                    o_hp_ready = !i_lc_valid;
+                    start_lc   = i_lc_valid;
+                    start_hp   = !i_lc_valid && i_hp_valid;
                 }
             }
             State::Lc: {
