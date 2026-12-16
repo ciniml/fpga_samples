@@ -11,7 +11,9 @@ module top (
     input  wire tdi_pad_i,
     output wire tdo_pad_o,
     output wire uart_tx,
-    input  wire uart_rx
+    input  wire uart_rx,
+    input  wire usb_dp,        // USB-A port 1 D+ / D- (M15 / M16): not driven, no internal pull (the board has 15k pull-downs);
+    input  wire usb_dm         // an unused pin would get Gowin's default weak pull-up and fight the pull-downs
 );
     wire osc = sys_clk;   // status / JTAG clock (50 MHz; the SLogic used its ~51.7 MHz oscillator)
 
@@ -366,6 +368,8 @@ module top (
         if (elec_d && !rx_elecidle) cnt_lfps <= cnt_lfps + 16'd1;
     end
 
+    reg [1:0] usb_dp_s = 2'd0, usb_dm_s = 2'd0;   // D+ / D- levels for the status word
+    always @(posedge pclk) begin usb_dp_s <= {usb_dp_s[0], usb_dp}; usb_dm_s <= {usb_dm_s[0], usb_dm}; end
     // snapshot for the status register: refreshed every 1024 pclk, so the JTAG side (osc) sees a
     // value that stays put for ~8 us around its capture
     reg [9:0]  snap_div = 10'd0;
@@ -395,7 +399,7 @@ module top (
 `elsif FORCE_DET
         dbg_upar[5], dbg_upar[2], 2'b0, fd_st, dbg_rxdet, fd_detrx, c_swren, // [111:96]
 `else
-        dbg_upar[5], dbg_upar[2], 6'b0, c_swren,                // [111:96] (upar diag: ready levels, master writes)
+        dbg_upar[5], dbg_upar[2], 4'b0, usb_dm_s[1], usb_dp_s[1], c_swren, // [111:96] (upar diag: ready levels, D-/D+ levels [105:104], master writes)
 `endif
         cnt_trans,                                              // [95:88]
         1'b0, dev_address,                                      // [87:80]
