@@ -38,6 +38,20 @@ module usb3_g2_block;
 endmodule
 }}}
 
+#[test(usb3_g2_top)]
+embed (inline) sv{{{
+module usb3_g2_top;
+    usb3_g2_top_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_framer)]
+embed (inline) sv{{{
+module usb3_g2_framer;
+    usb3_g2_framer_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
 #[test(usb3_frame)]
 embed (inline) sv{{{
 module usb3_frame;

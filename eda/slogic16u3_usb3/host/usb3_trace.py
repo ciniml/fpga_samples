@@ -8,6 +8,12 @@ received in U0. The data symbols are scrambled; the scrambler state of each dire
 from the first run of logical idle (scrambled zeros) and the streams are descrambled from there.
 
     usb3_trace.py [-o trace.json] [--raw]
+
+Console GEN2=1 builds (USB 3.1 PHY, 64-bit 128b/132b PIPE) store a different word:
+{RxStatus, RxDataValid, RxStartBlock, RxSyncHead, RxElecIdle, TxDataValid, TxStartBlock, RxData[63:0]};
+--gen2 decodes it per block (sync header, symbol 0 class, descrambled symbols with the Gen2 LFSR-23
+of rtl/usb3/test/usb3_g2_ref.py; the SKP OS carries the partner's LFSR state, so a mismatch there
+or in the TS1 symbols 1..13 (1Eh) shows a wrong scrambler convention).
 """
 import argparse, json, os, sys
 
@@ -15,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'rtl', 'usb3', 'test'))
 import slogic_probe as sp  # noqa: E402
 from usb3_ref import lfsr_adv8  # noqa: E402
+from usb3_g2_ref import G2Scrambler  # noqa: E402
 
 MAGIC = 0x5B33
 K_NAMES = {0x3C: 'SKP', 0x5C: 'SDP', 0x7C: 'EDB', 0x9C: 'SUB', 0xBC: 'COM', 0xFB: 'SHP', 0xFD: 'END',
@@ -76,9 +83,76 @@ def read_trace(j):
     words = []
     for n in range(1024):
         e = ent[(wp + n) % 1024]
-        words.append({'tx_d': e & 0xFFFFFFFF, 'tx_k': (e >> 32) & 0xF, 'rx_d': (e >> 36) & 0xFFFFFFFF,
-                      'rx_k': (e >> 68) & 0xF, 'rx_v': (e >> 72) & 1, 'rx_st': (e >> 73) & 7})
+        if GEN2:
+            words.append({'rx_d': e & 0xFFFFFFFFFFFFFFFF, 'tx_sb': (e >> 64) & 1, 'tx_dv': (e >> 65) & 1, 'rx_ei': (e >> 66) & 1,
+                          'rx_sh': (e >> 67) & 0xF, 'rx_sb': (e >> 71) & 1, 'rx_v': (e >> 72) & 1, 'rx_st': (e >> 73) & 7})
+        else:
+            words.append({'tx_d': e & 0xFFFFFFFF, 'tx_k': (e >> 32) & 0xF, 'rx_d': (e >> 36) & 0xFFFFFFFF,
+                          'rx_k': (e >> 68) & 0xF, 'rx_v': (e >> 72) & 1, 'rx_st': (e >> 73) & 7})
     return words
+
+
+GEN2 = False
+G2_NAMES = {0x87: 'TSEQ', 0x1E: 'TS1', 0x2D: 'TS2', 0xCC: 'SKP', 0x33: 'SKPEND', 0xE1: 'SDS', 0x00: 'SYNC',
+            0x9A: 'SHP', 0x95: 'DPHP', 0x96: 'SDP', 0x65: 'END', 0x69: 'EDB', 0x4B: 'SLC', 0x36: 'EPF', 0x5A: 'IDL'}
+
+
+def gen2_blocks(words):
+    """Group the valid receive words into 128b/132b blocks (RxStartBlock marks the first word of a
+    block); returns a list of (index, synchead, [16 raw symbols]), partial blocks dropped."""
+    blocks, cur = [], None
+    for n, w in enumerate(words):
+        if not w['rx_v']:
+            continue
+        if w['rx_sb']:
+            cur = [n, w['rx_sh'], []]
+        if cur is None:
+            continue
+        cur[2] += [(w['rx_d'] >> 8 * b) & 0xFF for b in range(8)]
+        if len(cur[2]) == 16:
+            blocks.append(tuple(cur)); cur = None
+        elif len(cur[2]) > 16:
+            cur = None
+    return blocks
+
+
+def gen2_decode(words):
+    """Print the receive blocks: raw symbols and, after the first SYNC OS (the LFSR is seeded at its
+    end), the descrambled ones with the bypass / advance rules of 6.3.2.3."""
+    scr, seeded = G2Scrambler(), False
+    for n, sh, raw in gen2_blocks(words):
+        kind = 'data' if sh == 0x3 else 'ctrl' if sh == 0xC else f'sh={sh:x}?'
+        name = G2_NAMES.get(raw[0], f'{raw[0]:02x}?') if kind == 'ctrl' else ''
+        dec = []
+        if kind == 'data':
+            dec = [scr.symbol(b) for b in raw]
+        elif kind == 'ctrl' and name in ('TSEQ', 'TS1', 'TS2'):
+            dec = [raw[0]] + [scr.symbol(b) for b in raw[1:14]] + [scr.symbol(b, scramble=raw[i] not in (0x20, 0x08, 0xDF, 0xF7)) for i, b in ((14, raw[14]), (15, raw[15]))]
+        elif name in ('SKP', 'SKPEND'):
+            dec = raw[:]
+            exp = scr.skp_state_bytes()
+            try:
+                e = raw.index(0x33)
+                mine = raw[e + 1:e + 4]
+                dec_note = f"  lfsr bytes {' '.join(f'{b:02x}' for b in mine)} (model {' '.join(f'{b:02x}' for b in exp)}) {'OK' if mine == exp else 'DIFF'}"
+            except ValueError:
+                dec_note = ''
+        elif name == 'SYNC':
+            dec = raw[:]
+            scr = G2Scrambler(); seeded = True
+        elif name == 'SDS':
+            dec = [scr.symbol(b) for b in raw]   # bypassed but advancing: show what the LFSR would give
+            dec = raw[:]
+            for _ in range(16):
+                scr.mask()
+        else:
+            dec = raw[:]
+        line = f"{n:5d} {kind} {name:6s} " + ' '.join(f'{b:02x}' for b in raw)
+        if dec and dec != raw:
+            line += '  -> ' + ' '.join(f'{b:02x}' for b in dec) + ('' if seeded else ' (unseeded)')
+        if name in ('SKP', 'SKPEND'):
+            line += dec_note
+        print(line)
 
 
 def read_hlog(j):
@@ -227,7 +301,11 @@ def main():
     ap.add_argument('--cable', choices=['dap', 'ftdi'], default='dap', help='JTAG cable: dap (rust-dap, SLogic16U3) or ftdi (Sipeed USB debugger, Tang Console)')
     ap.add_argument('--osc-hz', type=float, default=OSC_HZ, help='clock of the status block (SLogic: ~51.66 MHz oscillator, Console: 50 MHz sys_clk)')
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
+    ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: 64-bit 128b/132b trace words')
+    ap.add_argument('--lfps', action='store_true', help='with --gen2: decode the LFPS burst log of trigger mode 2 (burst length / period per received burst)')
     a = ap.parse_args()
+    global GEN2
+    GEN2 = a.gen2
     ap_serial = a.serial
     Args.cable = a.cable
     Args.serial = a.serial
@@ -252,6 +330,26 @@ def main():
         words = read_trace(sp.open_jtag(Args()))
         if a.out:
             json.dump(words, open(a.out, 'w'))
+    if GEN2 and a.lfps:
+        # mode-2 log: {ltssm_state[4:0], low_t[8:0], period_t[8:0], ts[23:0], 8'd0} in the 76-bit entry
+        t0 = None
+        for n, w in enumerate(words):
+            e = w['rx_d'] | (w['tx_sb'] << 64) | (w['tx_dv'] << 65) | (w['rx_ei'] << 66) | (w['rx_sh'] << 67) | (w['rx_sb'] << 71) | (w['rx_v'] << 72) | (w['rx_st'] << 73)
+            ts = (e >> 8) & 0xFFFFFF; per = (e >> 32) & 0x1FF; low = (e >> 41) & 0x1FF; st = (e >> 50) & 0x1F
+            if t0 is None:
+                t0 = ts
+            if e == 0:
+                continue
+            print(f"{n:5d} {((ts - t0) & 0xFFFFFF) / 156.25:11.2f} us  state {st:2d}  burst {low / 10:5.1f} us  period {per / 10:5.1f} us")
+        return
+    if GEN2 and a.raw:
+        for n, w in enumerate(words):
+            d = ' '.join(f"{(w['rx_d'] >> 8 * b) & 0xFF:02x}" for b in range(8))
+            print(f"{n:5d} rx[v={w['rx_v']} st={w['rx_st']} ei={w['rx_ei']} sb={w['rx_sb']} sh={w['rx_sh']:x}] {d}   tx[dv={w['tx_dv']} sb={w['tx_sb']}]")
+        return
+    if GEN2:
+        gen2_decode(words)
+        return
     if a.raw:
         for n, w in enumerate(words):
             rx = ' '.join(('K' if w['rx_k'] >> b & 1 else ' ') + f"{(w['rx_d'] >> 8 * b) & 0xFF:02x}" for b in range(4))

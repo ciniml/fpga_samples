@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_tx_framer.veryl
+ * @brief Transmit-side packet framer for USB 3.2 Gen2 (7.2.1, 7.2.2), eight
+ *        symbols per clock, for the data stream of Usb3G2TxBlock.
+ *
+ * Builds link commands (8 symbols), header packets (HPSTART, 20 symbols),
+ * non-deferred data packets (DPHSTART, header, LCW, length field replica,
+ * then the DPP: SDP SDP SDP EPF, data, CRC-32, END END END EPF) from the
+ * requests of the link layer. Symbols are pushed in chunks of 4 or 8 into a
+ * 16-symbol shifter and leave as 8-symbol words, so a packet may start at
+ * any symbol position (allowed in Gen 2, 7.2.1.3); packets start word
+ * aligned here and the gap after one is Logical Idle. o_data is Logical
+ * Idle whenever no full word is available (only between packets by
+ * construction); i_pop tells that the block layer took the word.
+ * Payload words (64 bits, byte 0 in [7:0]) are read from the data RAM one
+ * clock after o_dpp_rd.
+ */
+module Usb3G2TxFramer (
+    i_clk   : input clock,
+    i_rst   : input reset,
+    i_enable: input logic, // U0: otherwise Logical Idle and requests wait
+    i_pop   : input logic, // the block layer took o_data this clock
+
+    i_lc_valid: input  logic    ,
+    i_lc_word : input  logic<11>,
+    o_lc_ready: output logic    ,
+
+    i_hp_valid   : input  logic    ,
+    i_hp_hdr     : input  logic<96>,
+    i_hp_lcw     : input  logic<11>,
+    i_hp_dpp     : input  logic    , // data packet (non-deferred): DPHSTART, replica, DPP
+    i_hp_dpp_len : input  logic<11>, // 0..1024
+    i_hp_dpp_base: input  logic<12>, // 64-bit word address of the payload
+    o_hp_ready   : output logic    ,
+
+    o_dpp_rd  : output logic    ,
+    o_dpp_addr: output logic<12>,
+    i_dpp_data: input  logic<64>,
+
+    o_data : output logic<64>,
+    o_valid: output logic    , // o_data is a packet word (else Logical Idle)
+    o_busy : output logic    ,
+) {
+    import usb3_pkg::*;
+    import usb3_g2_pkg::*;
+    import usb3_crc_pkg::*;
+
+    enum State: logic<3> {
+        Idle,
+        Hp1,
+        Hp2,
+        DppStart,
+        DppData,
+        DppCrc,
+        DppEnd,
+        Flush,
+    }
+
+    var state: State;
+
+    // ---------------------------------------------------------------- symbol shifter
+    var sbuf  : logic<128>;
+    var cnt   : logic<5>  ; // symbols held (0..16)
+    var pop   : logic     ;
+    var cnt_pp: logic<5>  ; // after this clock's pop
+    var buf_pp: logic<128>;
+    var idle8 : logic<64> ;
+    assign idle8   = {G2_IDLE repeat 8};
+    assign pop     = cnt >= 8 && i_pop;
+    assign cnt_pp  = if pop ? cnt - 8 : cnt;
+    assign buf_pp  = if pop ? {64'd0, sbuf[127:64]} : sbuf;
+    assign o_valid = cnt >= 8;
+    assign o_data  = if cnt >= 8 ? sbuf[63:0] : idle8;
+    assign o_busy  = state != State::Idle || cnt != 0;
+
+    // chunk to push this clock
+    var push_n: logic<4> ; // 0..8 symbols
+    var push_d: logic<64>;
+    var room  : logic    ; // 8 symbols fit after the pop
+    assign room = cnt_pp <= 8;
+
+    var buf_nx: logic<128>;
+    always_comb {
+        buf_nx = buf_pp;
+        for j in 0..16 {
+            var jj: logic<5>;
+            jj = j;
+            if jj >= cnt_pp && jj <: cnt_pp + {1'b0, push_n} {
+                buf_nx[j * 8+:8] = push_d[(jj - cnt_pp) * 8+:8];
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- packet state
+    var hdr    : logic<96>;
+    var lcw    : logic<16>;
+    var has_dpp: logic    ;
+    var remain : logic<11>; // payload bytes not yet pushed
+    var crc16  : logic<16>;
+    var crc32  : logic<32>;
+    var addr   : logic<12>;
+    var dbuf   : logic<64>;
+    var dbuf_v : logic    ;
+    var rd_pend: logic    ; // a read was issued last clock: i_dpp_data is valid now
+    var issued : logic<8> ; // words read so far (0..128)
+    var words  : logic<8> ; // payload words to read (ceil(len / 8))
+
+    assign o_dpp_addr = addr;
+
+    var crc16_fin: logic<16>;
+    assign crc16_fin = crc16_w4(crc16, hdr[95:64]);
+
+    // data word to push (dbuf, or the RAM output directly)
+    var dsrc  : logic<64>;
+    var dsrc_v: logic    ;
+    assign dsrc   = if dbuf_v ? dbuf : i_dpp_data;
+    assign dsrc_v = dbuf_v || rd_pend;
+    var dn: logic<4>; // bytes of it that belong to the payload (1..8)
+    assign dn = if remain >= 8 ? 4'd8 : remain[3:0];
+
+    function crc32_wn (
+        crc: input logic<32>,
+        d  : input logic<64>,
+        n  : input logic<4> ,
+    ) -> logic<32> {
+        var lo: logic<32>;
+        lo = crc32_w4(crc, d[31:0]);
+        return case n {
+            1      : crc32_w1(crc, d[7:0]),
+            2      : crc32_w2(crc, d[15:0]),
+            3      : crc32_w3(crc, d[23:0]),
+            4      : lo,
+            5      : crc32_w1(lo, d[39:32]),
+            6      : crc32_w2(lo, d[47:32]),
+            7      : crc32_w3(lo, d[55:32]),
+            default: crc32_w4(lo, d[63:32]),
+        };
+    }
+
+    var start_lc : logic    ;
+    var start_hp : logic    ;
+    var adv      : logic    ; // the state machine's push happens
+    var lcw_c    : logic<16>;
+    var fsym     : logic<8> ;
+    var dbuf_busy: logic    ;
+    var dcons    : logic    ;
+    always_comb {
+        lcw_c      = lcw_make(i_lc_word);
+        fsym       = if i_hp_dpp ? G2_DPHP : G2_SHP;
+        dbuf_busy  = 0;
+        push_n     = 0;
+        push_d     = 0;
+        o_lc_ready = 0;
+        o_hp_ready = 0;
+        o_dpp_rd   = 0;
+        start_lc   = 0;
+        start_hp   = 0;
+        adv        = 0;
+        case state {
+            State::Idle: {
+                if i_enable && room {
+                    if i_lc_valid {
+                        start_lc   = 1;
+                        o_lc_ready = 1;
+                        push_n     = 8;
+                        push_d     = {lcw_c, lcw_c, G2_EPF, G2_SLC, G2_SLC, G2_SLC};
+                    } else if i_hp_valid {
+                        start_hp   = 1;
+                        o_hp_ready = 1;
+                        push_n     = 8;
+                        push_d     = {i_hp_hdr[31:0], G2_EPF, fsym, fsym, fsym};
+                    }
+                }
+            }
+            State::Hp1: {
+                if room {
+                    adv    = 1;
+                    push_n = 8;
+                    push_d = hdr[95:32];
+                }
+            }
+            State::Hp2: {
+                if room {
+                    adv = 1;
+                    if has_dpp {
+                        push_n = 8;
+                        push_d = {hdr[47:32], hdr[47:32], lcw, ~crc16_fin};
+                    } else {
+                        push_n = 4;
+                        push_d = {32'd0, lcw, ~crc16_fin};
+                    }
+                }
+            }
+            State::DppStart: {
+                if room {
+                    adv    = 1;
+                    push_n = 4;
+                    push_d = {32'd0, G2_EPF, G2_SDP, G2_SDP, G2_SDP};
+                }
+            }
+            State::DppData: {
+                if room && dsrc_v {
+                    adv    = 1;
+                    push_n = dn;
+                    push_d = dsrc;
+                }
+            }
+            State::DppCrc: {
+                if room {
+                    adv    = 1;
+                    push_n = 4;
+                    push_d = {32'd0, ~crc32};
+                }
+            }
+            State::DppEnd: {
+                if room {
+                    adv    = 1;
+                    push_n = 4;
+                    push_d = {32'd0, G2_EPF, G2_END, G2_END, G2_END};
+                }
+            }
+            State::Flush: {
+                // pad the last word with Logical Idle
+                if cnt_pp != 0 && cnt_pp <: 8 {
+                    push_n = 8 - cnt_pp[3:0];
+                    push_d = idle8;
+                }
+            }
+            default: {}
+        }
+        dcons = adv && state == State::DppData; // a payload word is consumed this clock
+        // payload prefetch: one word in flight plus one buffered
+        if state == State::DppData || state == State::DppStart {
+            // dbuf will hold a word after this clock unless it is pushed now
+            dbuf_busy = (dbuf_v && !dcons) || (rd_pend && !dcons && !dbuf_v) || (rd_pend && dbuf_v);
+            o_dpp_rd  = issued <: words && !dbuf_busy && !(rd_pend && !dcons);
+        }
+    }
+
+    always_ff {
+        if_reset {
+            state   = State::Idle;
+            sbuf    = 0;
+            cnt     = 0;
+            hdr     = 0;
+            lcw     = 0;
+            has_dpp = 0;
+            remain  = 0;
+            crc16   = 0;
+            crc32   = 0;
+            addr    = 0;
+            dbuf    = 0;
+            dbuf_v  = 0;
+            rd_pend = 0;
+            issued  = 0;
+            words   = 0;
+        } else {
+            sbuf = buf_nx;
+            cnt  = cnt_pp + {1'b0, push_n};
+            if !i_enable {
+                sbuf  = 0;
+                cnt   = 0;
+                state = State::Idle;
+            }
+            rd_pend = o_dpp_rd;
+            if o_dpp_rd {
+                addr   = addr + 1;
+                issued = issued + 1;
+            }
+            // RAM word not pushed this clock: keep it
+            if rd_pend && !(dcons && !dbuf_v) {
+                if !dbuf_v {
+                    dbuf   = i_dpp_data;
+                    dbuf_v = 1;
+                }
+            }
+            if dcons && dbuf_v {
+                dbuf_v = 0;
+                if rd_pend {
+                    dbuf   = i_dpp_data;
+                    dbuf_v = 1;
+                }
+            }
+
+            case state {
+                State::Idle: {
+                    if start_hp {
+                        hdr     = i_hp_hdr;
+                        lcw     = lcw_make(i_hp_lcw);
+                        has_dpp = i_hp_dpp;
+                        remain  = i_hp_dpp_len;
+                        words   = (i_hp_dpp_len + 7) >> 3;
+                        issued  = 0;
+                        crc16   = crc16_w4(16'hFFFF, i_hp_hdr[31:0]);
+                        crc32   = 32'hFFFFFFFF;
+                        addr    = i_hp_dpp_base;
+                        dbuf_v  = 0;
+                        state   = State::Hp1;
+                    }
+                }
+                State::Hp1: {
+                    if adv {
+                        crc16 = crc16_w4(crc16, hdr[63:32]);
+                        state = State::Hp2;
+                    }
+                }
+                State::Hp2: {
+                    if adv {
+                        state = if has_dpp ? State::DppStart : State::Flush;
+                    }
+                }
+                State::DppStart: {
+                    if adv {
+                        state = if remain == 0 ? State::DppCrc : State::DppData;
+                    }
+                }
+                State::DppData: {
+                    if adv {
+                        crc32  = crc32_wn(crc32, dsrc, dn);
+                        remain = remain - {7'd0, dn};
+                        if remain == {7'd0, dn} {
+                            state = State::DppCrc;
+                        }
+                    }
+                }
+                State::DppCrc: {
+                    if adv {
+                        state = State::DppEnd;
+                    }
+                }
+                State::DppEnd: {
+                    if adv {
+                        state = State::Flush;
+                    }
+                }
+                State::Flush: {
+                    if cnt_pp == 0 {
+                        state = State::Idle;
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+}

@@ -73,6 +73,20 @@ module Usb3G2TxBlock (
     var dc_less1 : logic    ; // chosen for symbols 14/15 of this TS: reduce ones
     var dc_use   : logic<2> ; // 0 none, 1 symbol 15 only, 2 symbols 14 and 15
     var dc_choose: logic    ; // decide dc_* from dcb at the end of the first half
+    var n1_v     : logic    ; // pipeline of the DC balance: the word just sent was a TS word
+    var n1_lo    : logic<6> ; // ones in the two halves of the word sent two clocks ago
+    var n1_hi    : logic<6> ;
+    var n1_v_q   : logic    ;
+    var n1_r_q   : logic<7> ;
+    always_ff {
+        if_reset {
+            n1_v_q = 0;
+            n1_r_q = 0;
+        } else {
+            n1_v_q = n1_v;
+            n1_r_q = {1'b0, n1_lo} + {1'b0, n1_hi};
+        }
+    }
 
     // word under construction (before scrambling)
     var w_data   : logic<64>;
@@ -175,13 +189,13 @@ module Usb3G2TxBlock (
     assign sync_due = (ts_mode == 1 && sync_cnt == 16383) || (ts_mode != 1 && sync_cnt[4:0] == 31);
 
     // popcount of the scrambled word for the DC balance
-    function ones64 (
-        v: input logic<64>,
-    ) -> logic<7> {
-        var n: logic<7>;
+    function ones32 (
+        d: input logic<32>,
+    ) -> logic<6> {
+        var n: logic<6>;
         n = 0;
-        for i in 0..64 {
-            n = n + v[i];
+        for i in 0..32 {
+            n = n + {5'b0, d[i]};
         }
         return n;
     }
@@ -198,6 +212,9 @@ module Usb3G2TxBlock (
             sync_cnt        = 0;
             started         = 0;
             dcb             = 0;
+            n1_v            = 0;
+            n1_lo           = 0;
+            n1_hi           = 0;
             dc_less1        = 0;
             dc_use          = 0;
             dc_choose       = 0;
@@ -221,12 +238,18 @@ module Usb3G2TxBlock (
             o_tx_startblock = w_start && w_valid;
             o_tx_datavalid  = !pause;
 
-            // DC balance (TS blocks only; reset when data blocks start)
-            if w_valid && kind == Kind::Ts {
+            // DC balance (TS blocks only; reset when data blocks start). Pipelined for timing: the ones of
+            // the word sent in the previous clock are counted now (n1_r), the balance is updated one clock
+            // later, so the decision for symbols 14/15 misses the two most recent words (receivers ignore
+            // those symbols, the balance only has to be approximate)
+            n1_v  = w_valid && kind == Kind::Ts;
+            n1_lo = ones32(o_tx_data[31:0]);
+            n1_hi = ones32(o_tx_data[63:32]);
+            if n1_v_q {
                 // ones - zeros of the 64 bits = 2 * ones - 64; ones64 is 0..64
                 var n1 : logic<7> ;
                 var sum: logic<12>; // dcb + 512 (unsigned) + delta
-                n1  = ones64(s_data);
+                n1  = n1_r_q;
                 sum = {1'b0, dcb} + 12'd512 + {5'b0, n1, 1'b0} - 12'd64;
                 if sum >= 1023 {
                     dcb = 11'd1023 - 11'd512; // +511

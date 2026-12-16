@@ -45,38 +45,48 @@ module Usb3G2Lfps #(
     o_rx_scd2      : output logic   ,
     o_rx_lbpm_valid: output logic   , // one clock: an LBPM assembled
     o_rx_lbpm      : output logic<8>,
+    o_rx_low_t     : output logic<9>, // length of the last burst (ticks of 100 ns, diagnostics)
+    o_rx_period_t  : output logic<9>, // start-to-start period of the last two bursts
+    o_rx_end       : output logic   , // one clock: a burst ended (o_rx_low_t / o_rx_period_t updated)
 ) {
     // ---------------------------------------------------------------- 100 ns tick
-    var acc : logic<32>;
-    var tick: logic    ;
+    // CLK_HZ / 10 MHz clocks per tick as integer + 8-bit fraction (156.25 MHz: 15 + 160/256)
+    const TICK_INT : u32      = CLK_HZ / 10_000_000;
+    const TICK_FRAC: u32      = ((CLK_HZ % 10_000_000) * 256) / 10_000_000;
+    var   tdiv     : logic<6>;
+    var   tfrac    : logic<9>; // [8] = carry: this tick period is one clock longer
+    var   tick     : logic   ;
     always_ff {
         if_reset {
-            acc  = 0;
-            tick = 0;
-        } else if acc + 10_000_000 >= CLK_HZ {
-            acc  = acc + 10_000_000 - CLK_HZ;
-            tick = 1;
+            tdiv  = 0;
+            tfrac = 0;
+            tick  = 0;
+        } else if tdiv == 0 {
+            tfrac = {1'b0, tfrac[7:0]} + TICK_FRAC as 9;
+            tdiv  = (TICK_INT - 1) as 6 + {5'b0, tfrac[8]}; // period = tdiv + 1 clocks
+            tick  = 1;
         } else {
-            acc  = acc + 10_000_000;
+            tdiv = tdiv - 1;
             tick = 0;
         }
     }
 
     // ---------------------------------------------------------------- transmit
-    const T_BURST  : u32 = 10; // 1.0 us
-    const T_PLAIN  : u32 = 100; // tRepeat 10 us
-    const T_BIT0   : u32 = 75; // 7.5 us
-    const T_BIT1   : u32 = 125; // 12.5 us
-    const T_PWM    : u32 = 22; // 2.2 us
-    const T_PWM_ON0: u32 = 7; // 0.7 us
-    const T_PWM_ON1: u32 = 15; // 1.5 us
+    const T_BURST   : u32 = 10; // 1.0 us
+    const T_PLAIN   : u32 = 100; // tRepeat 10 us
+    const T_BIT0    : u32 = 75; // 7.5 us
+    const T_BIT1    : u32 = 125; // 12.5 us
+    const T_PWM     : u32 = 22; // 2.2 us
+    const T_PWM_ON0 : u32 = 7; // 0.7 us
+    const T_PWM_ON1 : u32 = 15; // 1.5 us
+    const T_SCD_TAIL: u32 = 10 + 300; // extra burst + 30 us electrical idle after an SCD sequence
 
-    var tx_t    : logic<8>; // ticks into the current burst period / PWM slot
+    var tx_t    : logic<9>; // ticks into the current burst period / PWM slot
     var tx_bit  : logic<4>; // bit index: SCD 0..3, LBPM 0 = start delimiter, 1..8 = bits
     var tx_on   : logic   ;
     var tx_mode : logic<3>; // mode latched at the slot boundary
-    var tx_len  : logic<8>; // period of the current slot
-    var tx_onlen: logic<8>; // LFPS length within it
+    var tx_len  : logic<9>; // period of the current slot
+    var tx_onlen: logic<9>; // LFPS length within it
 
     assign o_lfps = tx_on;
 
@@ -110,20 +120,20 @@ module Usb3G2Lfps #(
                     tx_on   = 1;
                     case i_tx_mode {
                         1: {
-                            tx_len   = T_PLAIN as 8;
-                            tx_onlen = T_BURST as 8;
+                            tx_len   = T_PLAIN as 9;
+                            tx_onlen = T_BURST as 9;
                         }
                         2: {
-                            tx_len   = T_BIT0 as 8; // SCD1 bit 0 = 0
-                            tx_onlen = T_BURST as 8;
+                            tx_len   = T_BIT0 as 9; // SCD1 bit 0 = 0
+                            tx_onlen = T_BURST as 9;
                         }
                         3: {
-                            tx_len   = T_BIT1 as 8; // SCD2 bit 0 = 1
-                            tx_onlen = T_BURST as 8;
+                            tx_len   = T_BIT1 as 9; // SCD2 bit 0 = 1
+                            tx_onlen = T_BURST as 9;
                         }
                         default: {
-                            tx_len   = (2 * T_PWM) as 8; // delimiter
-                            tx_onlen = T_PWM as 8;
+                            tx_len   = (2 * T_PWM) as 9; // delimiter
+                            tx_onlen = T_PWM as 9;
                         }
                     }
                 }
@@ -148,7 +158,7 @@ module Usb3G2Lfps #(
                             nb             = 0;
                             done           = 1;
                         }
-                    } else if tx_mode == 1 {
+                    } else if tx_mode == 1 || tx_mode == 6 {
                         nb   = 0;
                         done = 1;
                     } else if tx_bit == 3 {
@@ -158,26 +168,33 @@ module Usb3G2Lfps #(
                     }
                     tx_t   = 0;
                     tx_bit = nb;
-                    if done && i_tx_mode != tx_mode {
+                    if done && (tx_mode == 2 || tx_mode == 3) && i_tx_mode != tx_mode {
+                        // SCD completed: an extra tBurst followed by electrical idle of at least
+                        // 2x the maximum tRepeat (6.9.4.2) before anything else (internal mode 6)
+                        tx_mode  = 6;
+                        tx_on    = 1;
+                        tx_len   = T_SCD_TAIL as 9;
+                        tx_onlen = T_BURST as 9;
+                    } else if done && (i_tx_mode != tx_mode || tx_mode == 6) {
                         // mode change (or stop) at the pattern boundary
                         tx_mode = i_tx_mode;
                         tx_on   = i_tx_mode != 0 && i_tx_mode != 5;
                         case i_tx_mode {
                             1: {
-                                tx_len   = T_PLAIN as 8;
-                                tx_onlen = T_BURST as 8;
+                                tx_len   = T_PLAIN as 9;
+                                tx_onlen = T_BURST as 9;
                             }
                             2: {
-                                tx_len   = T_BIT0 as 8;
-                                tx_onlen = T_BURST as 8;
+                                tx_len   = T_BIT0 as 9;
+                                tx_onlen = T_BURST as 9;
                             }
                             3: {
-                                tx_len   = T_BIT1 as 8;
-                                tx_onlen = T_BURST as 8;
+                                tx_len   = T_BIT1 as 9;
+                                tx_onlen = T_BURST as 9;
                             }
                             4: {
-                                tx_len   = (2 * T_PWM) as 8;
-                                tx_onlen = T_PWM as 8;
+                                tx_len   = (2 * T_PWM) as 9;
+                                tx_onlen = T_PWM as 9;
                             }
                             default: {}
                         }
@@ -185,23 +202,23 @@ module Usb3G2Lfps #(
                         tx_on = 1;
                         case tx_mode {
                             1: {
-                                tx_len   = T_PLAIN as 8;
-                                tx_onlen = T_BURST as 8;
+                                tx_len   = T_PLAIN as 9;
+                                tx_onlen = T_BURST as 9;
                             }
                             2, 3: {
                                 // SCD1 0010 / SCD2 1101, LSb first: bit nb
-                                bitv     = if tx_mode == 2 ? (nb == 2) : (nb != 1);
-                                tx_len   = if bitv ? T_BIT1 as 8 : T_BIT0 as 8;
-                                tx_onlen = T_BURST as 8;
+                                bitv     = if tx_mode == 2 ? (nb == 1) : (nb != 1); // b0 first: SCD1 0,1,0,0 / SCD2 1,0,1,1
+                                tx_len   = if bitv ? T_BIT1 as 9 : T_BIT0 as 9;
+                                tx_onlen = T_BURST as 9;
                             }
                             default: {
                                 if nb == 0 {
-                                    tx_len   = (2 * T_PWM) as 8;
-                                    tx_onlen = T_PWM as 8;
+                                    tx_len   = (2 * T_PWM) as 9;
+                                    tx_onlen = T_PWM as 9;
                                 } else {
                                     bitv     = i_lbpm_tx[nb - 1];
-                                    tx_len   = T_PWM as 8;
-                                    tx_onlen = if bitv ? T_PWM_ON1 as 8 : T_PWM_ON0 as 8;
+                                    tx_len   = T_PWM as 9;
+                                    tx_onlen = if bitv ? T_PWM_ON1 as 9 : T_PWM_ON0 as 9;
                                 }
                             }
                         }
@@ -244,6 +261,9 @@ module Usb3G2Lfps #(
             o_rx_scd2       = 0;
             o_rx_lbpm_valid = 0;
             o_rx_lbpm       = 0;
+            o_rx_low_t      = 0;
+            o_rx_period_t   = 0;
+            o_rx_end        = 0;
         } else {
             var bit_ok         : logic;
             var bit_v          : logic;
@@ -258,6 +278,7 @@ module Usb3G2Lfps #(
             o_rx_scd1       = 0;
             o_rx_scd2       = 0;
             o_rx_lbpm_valid = 0;
+            o_rx_end        = 0;
             if tick {
                 if !ei && low_t != 9'h1FF {
                     low_t = low_t + 1;
@@ -278,16 +299,19 @@ module Usb3G2Lfps #(
                         hist_n = hist_n + 1;
                     }
                     if hist_n >= 3 {
-                        o_rx_scd1 = {hist[2:0], bit_v} == 4'b0010;
+                        o_rx_scd1 = {hist[2:0], bit_v} == 4'b0100; // oldest first: 0,1,0,0 (SCD1 0010 LSb first)
                         o_rx_scd2 = {hist[2:0], bit_v} == 4'b1011;
                     }
                 } else {
                     hist_n = 0;
                 }
-                period_t = 0;
-                low_t    = 0;
+                o_rx_period_t = period_t;
+                period_t      = 0;
+                low_t         = 0;
             }
             if !ei_d && ei {
+                o_rx_low_t = low_t;
+                o_rx_end   = 1;
                 // burst end: classify by length (ticks of 100 ns)
                 is_pol     = low_t >= 3 && low_t <= 30;
                 is_lb0     = low_t >= 4 && low_t <= 9;

@@ -1,0 +1,766 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_ltssm.veryl
+ * @brief LTSSM of a USB 3.2 Gen2 x1 (SuperSpeedPlus, 10 Gbps) upstream port
+ *        on a PIPE PHY with a 64-bit 128b/132b interface (7.5, 6.9.4, 6.9.5).
+ *
+ * Derived from Usb3Ltssm (Gen1). Differences:
+ *   - Polling.LFPS transmits SCD1 and goes through Polling.LFPSPlus (SCD2),
+ *     Polling.PortMatch (PHY Capability LBPM, Gen 2x1) and Polling.PortConfig
+ *     (PHY Ready LBPM) before Polling.RxEQ; the LFPS coding is done by
+ *     Usb3G2Lfps. A link partner that does not answer with SCD1 (SuperSpeed
+ *     only) cannot be served: the PHY runs at 10 Gbps only, Polling.LFPS
+ *     then ends in eSS.Disabled after 360 ms and is retried
+ *   - training sets are produced by Usb3G2TxBlock from o_tx_mode (TSEQ /
+ *     TS1 / TS2 / data stream with the SDS) and o_ts_cfg; received ones
+ *     arrive from Usb3G2RxBlock (i_ts_*, i_idle_word). 524,288 TSEQ
+ *   - no polarity inversion handling (Gen2 receivers align on the block
+ *     header), no Disable Scrambling
+ * The PHY is kept in P0 except in Rx.Detect / Polling.LFPS* / eSS.Inactive
+ * / eSS.Disabled / U3 where LOW_PD is used, as in the Gen1 LTSSM (same
+ * handshake code). Timers count microseconds from CLK_HZ.
+ */
+module Usb3G2Ltssm #(
+    param CLK_HZ           : u32      = 156_250_000,
+    param DISABLED_RETRY_MS: u32      = 1000       , // 0: stay in eSS.Disabled until VBUS cycles
+    param TSEQ_COUNT       : u32      = 524288     , // ordered sets sent in Polling.RxEQ (shorten for simulation)
+    param LOW_PD           : logic<2> = 2'b10      , // PIPE power state used as the "low" state
+    param RXDET_PD         : logic<2> = 2'b10      , // power state while in Rx.Detect
+    param RXDET_ASSUME_US  : u32      = 0          , // >0: a far-end receiver is assumed after this many us without a PHY answer
+) (
+    i_clk: input clock,
+    i_rst: input reset, // PHY reset released and PCLK stable
+
+    // PIPE
+    o_power_down    : output logic<2>,
+    o_tx_elecidle   : output logic   ,
+    o_tx_detectrx   : output logic   ,
+    o_rx_termination: output logic   ,
+    o_rate          : output logic   , // 1 = 10 Gbps (constant)
+    i_phy_status    : input  logic   ,
+    i_rx_status     : input  logic<3>,
+    i_rx_elecidle   : input  logic   , // asynchronous, synchronised here
+    i_power_present : input  logic   , // VBUS
+
+    // receive-side observations (Usb3G2RxBlock)
+    i_ts_valid : input logic   ,
+    i_ts_type  : input logic<2>, // 0 TSEQ (ignored), 1 TS1, 2 TS2
+    i_ts_cfg   : input logic<8>,
+    i_sds      : input logic   ,
+    i_idle_word: input logic   , // a data word of 8 Logical Idle symbols received
+
+    // transmit block layer (Usb3G2TxBlock)
+    o_tx_mode: output logic<3>, // 0 off, 1 TSEQ, 2 TS1, 3 TS2, 4 data stream
+    o_ts_cfg : output logic<8>,
+    i_ts_done: input  logic   , // one clock per ordered set sent
+    i_in_data: input  logic   , // SDS sent, data blocks in progress
+
+    // requests from the link layer
+    i_go_recovery: input logic,
+    i_go_u3      : input logic,
+    i_go_inactive: input logic,
+    i_go_disabled: input logic,
+
+    // status
+    o_state        : output logic<5> ,
+    o_in_u0        : output logic    ,
+    o_u0_entry     : output logic    ,
+    o_from_recovery: output logic    ,
+    o_hot_reset    : output logic    ,
+    o_warm_reset   : output logic    ,
+    o_rx_enable    : output logic    , // block decoder enabled
+    o_rx_flush     : output logic    , // one clock: a new training phase starts
+    o_tx_idle      : output logic    , // Idle only (Polling.Idle etc.)
+    o_lfps_dbg     : output logic<8> , // {scd1_rx, scd2_rx, lbpm_match, lbpm_ready, scd_sent[3:0]} (status word)
+    o_lfps_mon     : output logic<25>, // {rx_end, rx_burst, rx_bit_valid, rx_bit, rx_scd1, rx_scd2, rx_lbpm_valid, period_t[8:0], low_t[8:0]} (diagnostics)
+) {
+    import usb3_g2_pkg::*;
+
+    enum State: logic<5> {
+        PhyWait,
+        Disabled,
+        Inactive,
+        RxDetectReset,
+        RxDetectActive,
+        RxDetectQuiet,
+        PollingLfps,
+        PollingRxEq,
+        PollingActive,
+        PollingConfig,
+        PollingIdle,
+        U0,
+        U3,
+        U3Wake,
+        RecoveryActive,
+        RecoveryConfig,
+        RecoveryIdle,
+        HotResetActive,
+        HotResetExit,
+        PollingLfpsPlus,
+        PollingPortMatch,
+        PollingPortConfig,
+    }
+
+    const US_CLKS: u32 = CLK_HZ / 1_000_000;
+
+    var state: State;
+    assign o_state = state;
+    assign o_rate  = 1;
+
+    // ---------------------------------------------------------------- time base
+    var us_div : logic<8>;
+    var tick_us: logic   ;
+    always_ff {
+        if_reset {
+            us_div  = 0;
+            tick_us = 0;
+        } else if us_div == (US_CLKS - 1) as 8 {
+            us_div  = 0;
+            tick_us = 1;
+        } else {
+            us_div  = us_div + 1;
+            tick_us = 0;
+        }
+    }
+    var t_us: logic<20>; // state timer, microseconds
+
+    // ---------------------------------------------------------------- LFPS receive (raw: warm reset, wake)
+    var ei_sync: logic<2>;
+    var ei     : logic   ;
+    assign ei = ei_sync[1];
+    var lfps_low_clk: logic<6> ;
+    var lfps_low_us : logic<16>;
+    var lfps_long   : logic    ;
+    var warm_reset  : logic    ;
+    always_ff {
+        if_reset {
+            ei_sync      = 2'b11;
+            lfps_low_clk = 0;
+            lfps_low_us  = 0;
+            warm_reset   = 0;
+        } else {
+            ei_sync    = {ei_sync[0], i_rx_elecidle};
+            warm_reset = 0;
+            if !ei {
+                if lfps_low_clk != 6'h3F {
+                    lfps_low_clk = lfps_low_clk + 1;
+                }
+                if tick_us && lfps_low_us != 16'hFFFF {
+                    lfps_low_us = lfps_low_us + 1;
+                }
+                if tick_us && lfps_low_us == 20_000 {
+                    warm_reset = 1; // tResetDelay 18..50 ms
+                }
+            } else {
+                lfps_low_clk = 0;
+                lfps_low_us  = 0;
+            }
+        }
+    }
+    assign lfps_long = !ei && lfps_low_clk >= 30;
+
+    // ---------------------------------------------------------------- LFPS coding (SCD / LBPM)
+    var lfps_mode   : logic<3>;
+    var lfps_mode_c : logic<3>; // combinational, registered into lfps_mode (timing)
+    var lbpm_tx_c   : logic<8>;
+    var lbpm_tx     : logic<8>;
+    var lfps_on     : logic   ;
+    var tx_scd_done : logic   ;
+    var tx_lbpm_done: logic   ;
+    var rx_scd1     : logic   ;
+    var rx_scd2     : logic   ;
+    var rx_lbpm_v   : logic   ;
+    var rx_lbpm     : logic<8>;
+    var rx_present  : logic   ;
+    var mon_burst   : logic   ;
+    var mon_bit_v   : logic   ;
+    var mon_bit     : logic   ;
+    var mon_low     : logic<9>;
+    var mon_period  : logic<9>;
+    var mon_end     : logic   ;
+    inst lfps: Usb3G2Lfps #(
+        CLK_HZ: CLK_HZ,
+    ) (
+        i_clk                         ,
+        i_rst                         ,
+        i_rx_elecidle  : i_rx_elecidle,
+        i_tx_mode      : lfps_mode    ,
+        i_lbpm_tx      : lbpm_tx      ,
+        o_lfps         : lfps_on      ,
+        o_tx_burst_done: _            ,
+        o_tx_scd_done  : tx_scd_done  ,
+        o_tx_lbpm_done : tx_lbpm_done ,
+        o_rx_present   : rx_present   ,
+        o_rx_burst     : mon_burst    ,
+        o_rx_bit_valid : mon_bit_v    ,
+        o_rx_bit       : mon_bit      ,
+        o_rx_scd1      : rx_scd1      ,
+        o_rx_scd2      : rx_scd2      ,
+        o_rx_lbpm_valid: rx_lbpm_v    ,
+        o_rx_lbpm      : rx_lbpm      ,
+        o_rx_low_t     : mon_low      ,
+        o_rx_period_t  : mon_period   ,
+        o_rx_end       : mon_end      ,
+    );
+    assign o_lfps_mon = {mon_end, mon_burst, mon_bit_v, mon_bit, rx_scd1, rx_scd2, rx_lbpm_v, mon_period, mon_low};
+    var scd_rx    : logic   ; // an SCD1 or SCD2 was received in this state
+    var scd2_rx   : logic   ;
+    var scd_sent  : logic<4>; // SCD patterns sent since scd_rx (saturating)
+    var lbpm_cnt  : logic<2>; // consecutive matching LBPMs received (saturating at 2)
+    var lbpm_sent : logic<3>; // LBPMs sent after lbpm_cnt reached 2 (saturating at 4)
+    var lbpm_ready: logic   ; // debug: a PHY Ready LBPM was seen
+    assign o_lfps_dbg = {scd_rx, scd2_rx, lbpm_cnt == 2, lbpm_ready, scd_sent};
+
+    // ---------------------------------------------------------------- training set bookkeeping
+    var ts_cfg_tx: logic<8> ;
+    var ts_sent  : logic<5> ; // ordered sets sent since the event of interest (saturating)
+    var tseq_cnt : logic<20>;
+    var tseq_done: logic    ;
+    var idle_sent: logic<3> ; // data words sent after idle received (saturating)
+    var idle4    : logic    ;
+    var idle_rx  : logic    ;
+    assign o_ts_cfg = ts_cfg_tx;
+
+    var ts_cnt  : logic<4> ;
+    var ts_last : logic<10>;
+    var ts8     : logic    ;
+    var ts8_type: logic<2> ;
+    var ts8_cfg : logic<8> ;
+    var ts2_rst0: logic<2> ;
+    var ts1_seen: logic    ;
+
+    // ---------------------------------------------------------------- PIPE handshakes
+    var pd       : logic<2>;
+    var pd_wait  : logic   ;
+    var st_chg   : logic   ;
+    var det_req  : logic   ;
+    var det_done : logic   ;
+    var det_found: logic   ;
+    var det_fail : logic<4>;
+    var phy_ready: logic   ;
+
+    var in_lfps: logic; // the states that signal with LFPS
+    assign in_lfps = state == State::PollingLfps || state == State::PollingLfpsPlus || state == State::PollingPortMatch
+        || state == State::PollingPortConfig || state == State::U3Wake;
+
+    assign o_power_down  = pd;
+    assign o_tx_detectrx = det_req;
+    // LFPS: TxElecIdle 0 in the low power state; data: TxElecIdle 0 in P0 while a block stream is requested
+    assign o_tx_elecidle    = if pd == 2'b00 ? (o_tx_mode == 0) : !lfps_on;
+    assign o_rx_termination = state != State::Disabled;
+
+    assign o_in_u0 = state == State::U0;
+    var tx_idle_c: logic;
+    assign tx_idle_c = state == State::PollingIdle || state == State::RecoveryIdle || state == State::HotResetExit;
+    always_ff {
+        if_reset {
+            o_tx_idle = 0;
+        } else {
+            o_tx_idle = tx_idle_c;
+        }
+    }
+    var rx_en_c: logic;
+    assign rx_en_c = state == State::PollingRxEq || state == State::PollingActive || state == State::PollingConfig
+        || state == State::PollingIdle || state == State::U0 || state == State::RecoveryActive || state
+        == State::RecoveryConfig || state == State::RecoveryIdle || state == State::HotResetActive || state
+        == State::HotResetExit;
+    always_ff {
+        if_reset {
+            o_rx_enable = 0;
+        } else {
+            o_rx_enable = rx_en_c;
+        }
+    }
+    // transmit mode for the block layer (registered)
+    var tx_mode_c: logic<3>;
+    always_comb {
+        tx_mode_c = 0;
+        // no gap at a state change: the block stream must continue without a break
+        // (TS1 -> TS2 -> SDS), the block layer switches at the next block boundary
+        if pd == 2'b00 && !pd_wait {
+            case state {
+                State::PollingRxEq                                                     : tx_mode_c = 1;
+                State::PollingActive, State::RecoveryActive                            : tx_mode_c = 2;
+                State::PollingConfig, State::RecoveryConfig, State::HotResetActive     : tx_mode_c = 3;
+                State::PollingIdle, State::RecoveryIdle, State::HotResetExit, State::U0: tx_mode_c = 4;
+                default                                                                : tx_mode_c = 0;
+            }
+        }
+    }
+    always_ff {
+        if_reset {
+            o_tx_mode = 0;
+        } else {
+            o_tx_mode = tx_mode_c;
+        }
+    }
+    // LFPS coding per state
+    always_comb {
+        lfps_mode_c = 0;
+        lbpm_tx_c   = LBPM_PHY_CAP_GEN2X1;
+        if !pd_wait && !st_chg {
+            case state {
+                State::PollingLfps      : lfps_mode_c = 2;
+                State::PollingLfpsPlus  : lfps_mode_c = 3;
+                State::PollingPortMatch : lfps_mode_c = 4;
+                State::PollingPortConfig: {
+                    lfps_mode_c = 4;
+                    lbpm_tx_c   = LBPM_PHY_READY;
+                }
+                State::U3Wake: lfps_mode_c = 5;
+                default      : lfps_mode_c = 0;
+            }
+        }
+    }
+    always_ff {
+        if_reset {
+            lfps_mode = 0;
+            lbpm_tx   = 0;
+        } else {
+            lfps_mode = lfps_mode_c;
+            lbpm_tx   = lbpm_tx_c;
+        }
+    }
+
+    // ---------------------------------------------------------------- state machine
+    var tmo_r: logic<8>;
+    var tmo_c: logic<8>;
+    always_comb {
+        tmo_c[0] = t_us >= 100;
+        tmo_c[1] = t_us >= 1000;
+        tmo_c[2] = t_us >= 2_000;
+        tmo_c[3] = t_us >= 6_000;
+        tmo_c[4] = t_us >= 10_000;
+        tmo_c[5] = t_us >= 12_000;
+        tmo_c[6] = t_us >= 360_000;
+        tmo_c[7] = t_us >= (DISABLED_RETRY_MS * 1000) as 20;
+    }
+    always_ff {
+        if_reset {
+            tmo_r = 0;
+        } else {
+            tmo_r = if st_chg ? 0 : tmo_c;
+        }
+    }
+    var tmo: logic<8>;
+    assign tmo = if st_chg ? 8'h00 : tmo_r;
+
+    always_ff {
+        if_reset {
+            state           = State::PhyWait;
+            t_us            = 0;
+            pd              = LOW_PD;
+            pd_wait         = 0;
+            det_req         = 0;
+            det_done        = 0;
+            det_found       = 0;
+            det_fail        = 0;
+            phy_ready       = 0;
+            scd_rx          = 0;
+            scd2_rx         = 0;
+            scd_sent        = 0;
+            lbpm_cnt        = 0;
+            lbpm_sent       = 0;
+            lbpm_ready      = 0;
+            ts_cfg_tx       = 0;
+            ts_sent         = 0;
+            tseq_cnt        = 0;
+            tseq_done       = 0;
+            idle_sent       = 0;
+            idle4           = 0;
+            idle_rx         = 0;
+            ts_cnt          = 0;
+            ts_last         = 0;
+            ts8             = 0;
+            ts8_type        = 0;
+            ts8_cfg         = 0;
+            ts2_rst0        = 0;
+            ts1_seen        = 0;
+            o_u0_entry      = 0;
+            o_from_recovery = 0;
+            o_hot_reset     = 0;
+            o_warm_reset    = 0;
+            o_rx_flush      = 0;
+            st_chg          = 0;
+        } else {
+            var ns          : State;
+            ns           = state;
+            o_u0_entry   = 0;
+            o_hot_reset  = 0;
+            o_warm_reset = 0;
+            o_rx_flush   = 0;
+            det_done     = 0;
+
+            // ---- state timer
+            if tick_us && t_us != 20'hFFFFF {
+                t_us = t_us + 1;
+            }
+            if st_chg {
+                t_us = 0;
+            }
+            if state != State::PollingRxEq {
+                tseq_cnt  = 0;
+                tseq_done = 0;
+            }
+            if state == State::Disabled || state == State::Inactive || state == State::U3 {
+                det_fail = 0;
+            }
+
+            // ---- PowerDown / PhyStatus handshake
+            if i_phy_status {
+                pd_wait   = 0;
+                phy_ready = 1;
+                if det_req {
+                    det_req   = 0;
+                    det_done  = 1;
+                    det_found = i_rx_status == 3'b011;
+                }
+            }
+
+            // ---- LFPS coding events
+            if rx_scd1 || rx_scd2 {
+                scd_rx = 1;
+            }
+            if rx_scd2 {
+                scd2_rx = 1;
+            }
+            if tx_scd_done && scd_sent != 15 {
+                scd_sent = scd_sent + 1;
+            }
+            if (state == State::PollingLfps || state == State::PollingLfpsPlus) && !scd_rx {
+                scd_sent = 0; // "two SCD transmitted after one received": count from the first received
+            }
+            if rx_lbpm_v {
+                var want: logic<8>;
+                want = if state == State::PollingPortConfig ? LBPM_PHY_READY : LBPM_PHY_CAP_GEN2X1;
+                // PortMatch also accepts the partner's PHY Ready (it may have left PortMatch already)
+                if rx_lbpm == want || (state == State::PollingPortMatch && rx_lbpm == LBPM_PHY_READY) {
+                    if lbpm_cnt != 2 {
+                        lbpm_cnt = lbpm_cnt + 1;
+                    }
+                } else {
+                    lbpm_cnt = 0;
+                }
+                if rx_lbpm == LBPM_PHY_READY {
+                    lbpm_ready = 1;
+                }
+            }
+            if tx_lbpm_done && lbpm_cnt == 2 && lbpm_sent != 4 {
+                lbpm_sent = lbpm_sent + 1;
+            }
+            if lbpm_cnt != 2 {
+                lbpm_sent = 0;
+            }
+
+            // ---- consecutive TS reception (TSEQ ignored)
+            if i_ts_valid && i_ts_type != 0 {
+                if ts_cnt != 0 && ts_last == {i_ts_type, i_ts_cfg} {
+                    if ts_cnt != 15 {
+                        ts_cnt = ts_cnt + 1;
+                    }
+                } else {
+                    ts_cnt = 1;
+                }
+                ts_last = {i_ts_type, i_ts_cfg};
+                if (ts_cnt >= 7 && ts_last == {i_ts_type, i_ts_cfg}) && !ts8
+                    && (i_ts_type == 2 || !(state == State::PollingConfig || state == State::RecoveryConfig)) {
+                    ts8      = 1;
+                    ts8_type = i_ts_type;
+                    ts8_cfg  = i_ts_cfg;
+                    ts_sent  = 0;
+                }
+                if i_ts_type == 2 && !i_ts_cfg[0] {
+                    if ts2_rst0 != 3 {
+                        ts2_rst0 = ts2_rst0 + 1;
+                    }
+                } else {
+                    ts2_rst0 = 0;
+                }
+                if i_ts_type == 1 {
+                    ts1_seen = 1;
+                }
+            }
+            if i_idle_word {
+                idle_rx = 1;
+            }
+
+            // ---- training set transmit bookkeeping
+            if i_ts_done {
+                if state == State::PollingRxEq {
+                    if tseq_cnt != 20'hFFFFF {
+                        tseq_cnt = tseq_cnt + 1;
+                    }
+                    if tseq_cnt == (TSEQ_COUNT - 1) as 20 {
+                        tseq_done = 1;
+                    }
+                } else if ts_sent != 31 {
+                    ts_sent = ts_sent + 1;
+                }
+            }
+            // idle words sent after idle received (16 symbols = 2 words)
+            if o_tx_mode == 4 && i_in_data && idle_rx && idle_sent != 7 {
+                idle_sent = idle_sent + 1;
+                if idle_sent >= 2 {
+                    idle4 = 1;
+                }
+            }
+
+            // U0 entry qualifier
+            if state != State::U0 {
+                o_from_recovery = state == State::RecoveryIdle;
+            }
+
+            // ---- PowerDown change on entry -> wait for PhyStatus
+            if st_chg {
+                if (state == State::PollingRxEq || state == State::RecoveryActive) && pd != 2'b00 {
+                    pd      = 2'b00;
+                    pd_wait = 1;
+                } else if (state == State::RxDetectActive || state == State::RxDetectReset) && pd != RXDET_PD {
+                    pd      = RXDET_PD;
+                    pd_wait = 1;
+                } else if (state == State::U3 || state == State::Inactive || state == State::Disabled || state
+                        == State::PollingLfps) && pd != LOW_PD {
+                    pd      = LOW_PD;
+                    pd_wait = 1;
+                }
+            }
+
+            // ---- transitions (none in the first clock of a state: the entry clears below land then)
+            if st_chg {} else if i_power_present == 0 && state != State::PhyWait {
+                ns = State::Disabled;
+            } else if warm_reset && state != State::Disabled && state != State::PhyWait {
+                ns           = State::RxDetectReset;
+                o_warm_reset = 1;
+            } else {
+                case state {
+                    State::PhyWait: {
+                        pd = LOW_PD;
+                        if phy_ready || tmo[1] {
+                            ns = State::RxDetectActive;
+                        }
+                    }
+                    State::Disabled: {
+                        pd = LOW_PD;
+                        if DISABLED_RETRY_MS != 0 && tmo[7] {
+                            ns = State::RxDetectActive;
+                        }
+                    }
+                    State::Inactive: {
+                        pd = LOW_PD;
+                        if tmo[5] && !det_req && !pd_wait {
+                            det_req = 1;
+                            t_us    = 0;
+                        }
+                        if det_done && !det_found {
+                            ns = State::RxDetectActive;
+                        }
+                    }
+                    State::RxDetectReset: {
+                        pd = RXDET_PD;
+                        if ei && lfps_low_clk == 0 {
+                            ns = State::RxDetectActive;
+                        }
+                    }
+                    State::RxDetectActive: {
+                        pd = RXDET_PD;
+                        if !det_req && !pd_wait && !det_done && t_us >= 2 && !st_chg {
+                            det_req = 1;
+                        }
+                        if RXDET_ASSUME_US != 0 && det_req && t_us >= RXDET_ASSUME_US as 20 {
+                            det_req   = 0;
+                            det_done  = 1;
+                            det_found = 1;
+                        }
+                        if det_done {
+                            if det_found {
+                                det_fail = 0;
+                                ns       = State::PollingLfps;
+                            } else if det_fail == 7 {
+                                det_fail = 0;
+                                ns       = State::Disabled;
+                            } else {
+                                det_fail = det_fail + 1;
+                                ns       = State::RxDetectQuiet;
+                            }
+                        }
+                    }
+                    State::RxDetectQuiet: {
+                        pd = RXDET_PD;
+                        if tmo[5] {
+                            ns = State::RxDetectActive;
+                        }
+                    }
+                    State::PollingLfps: {
+                        // SCD1 handshake: two SCD1 sent after one SCD1/SCD2 received
+                        pd = LOW_PD;
+                        if !pd_wait {
+                            if scd_rx && scd_sent >= 2 && !lfps_on {
+                                ns = State::PollingLfpsPlus;
+                            } else if tmo[6] {
+                                ns = State::Disabled; // no SuperSpeedPlus partner (Gen1 fallback not available)
+                            }
+                        }
+                    }
+                    State::PollingLfpsPlus: {
+                        pd = LOW_PD;
+                        if scd2_rx && scd_sent >= 2 && !lfps_on {
+                            ns = State::PollingPortMatch;
+                        } else if tmo[6] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::PollingPortMatch: {
+                        pd = LOW_PD;
+                        if lbpm_sent >= 4 {
+                            ns = State::PollingPortConfig;
+                        } else if tmo[5] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::PollingPortConfig: {
+                        pd = LOW_PD;
+                        if lbpm_sent >= 4 {
+                            ns = State::PollingRxEq;
+                        } else if tmo[5] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::PollingRxEq: {
+                        if tseq_done {
+                            ns = State::PollingActive;
+                        }
+                    }
+                    State::PollingActive: {
+                        if ts8 && i_ts_done {
+                            ns = State::PollingConfig;
+                        } else if tmo[5] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::PollingConfig: {
+                        if ts8 && ts8_type == 2 && ts_sent >= 16 && i_ts_done {
+                            ns = State::PollingIdle;
+                        } else if tmo[5] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::PollingIdle: {
+                        if idle_rx && idle4 {
+                            ns = if ts8_cfg[0] ? State::HotResetActive : State::U0;
+                        } else if tmo[2] {
+                            ns = State::Disabled;
+                        }
+                    }
+                    State::U0: {
+                        if i_go_disabled {
+                            ns = State::Disabled;
+                        } else if i_go_inactive {
+                            ns = State::Inactive;
+                        } else if i_go_u3 {
+                            ns = State::U3;
+                        } else if i_go_recovery || ts1_seen {
+                            ns = State::RecoveryActive;
+                        }
+                    }
+                    State::U3: {
+                        pd = LOW_PD;
+                        if lfps_long && !pd_wait && !st_chg {
+                            ns = State::U3Wake;
+                        }
+                    }
+                    State::U3Wake: {
+                        pd = LOW_PD;
+                        if tmo[0] && ei {
+                            ns = State::RecoveryActive;
+                        } else if tmo[4] {
+                            ns = State::U3;
+                        }
+                    }
+                    State::RecoveryActive: {
+                        pd = 2'b00;
+                        if !pd_wait {
+                            if ts8 && i_ts_done {
+                                ns = State::RecoveryConfig;
+                            } else if tmo[5] {
+                                ns = State::Inactive;
+                            }
+                        }
+                    }
+                    State::RecoveryConfig: {
+                        if ts8 && ts8_type == 2 && ts_sent >= 16 && i_ts_done {
+                            ns = State::RecoveryIdle;
+                        } else if tmo[3] {
+                            ns = State::Inactive;
+                        }
+                    }
+                    State::RecoveryIdle: {
+                        if idle_rx && idle4 {
+                            ns = if ts8_cfg[0] ? State::HotResetActive : State::U0;
+                        } else if tmo[2] {
+                            ns = State::Inactive;
+                        }
+                    }
+                    State::HotResetActive: {
+                        if ts_sent >= 16 && ts_cfg_tx[0] && ts2_rst0 >= 2 && i_ts_done {
+                            ts_cfg_tx = 0;
+                            ts_sent   = 0;
+                        }
+                        if !ts_cfg_tx[0] && ts_sent >= 4 && i_ts_done {
+                            ns = State::HotResetExit;
+                        } else if tmo[5] {
+                            ns = State::Inactive;
+                        }
+                    }
+                    State::HotResetExit: {
+                        if idle_rx && idle4 {
+                            ns = State::U0;
+                        } else if tmo[2] {
+                            ns = State::Inactive;
+                        }
+                    }
+                    default: {}
+                }
+            }
+
+            // ---- entry actions, one clock after the state register changed (timing: the clears
+            // depend on the registered st_chg / state only, not on the next-state logic)
+            if st_chg {
+                ts_cnt     = 0;
+                ts8        = 0;
+                ts_sent    = 0;
+                ts2_rst0   = 0;
+                ts1_seen   = 0;
+                idle_rx    = 0;
+                idle_sent  = 0;
+                idle4      = 0;
+                scd_rx     = 0;
+                scd2_rx    = 0;
+                scd_sent   = 0;
+                lbpm_cnt   = 0;
+                lbpm_sent  = 0;
+                lbpm_ready = 0;
+                o_rx_flush = state == State::PollingActive || state == State::RecoveryActive || state
+                    == State::HotResetActive || !rx_en_c;
+                case state {
+                    State::PollingActive, State::RecoveryActive, State::PollingConfig, State::RecoveryConfig: {
+                        ts_cfg_tx = 0;
+                    }
+                    State::HotResetActive: {
+                        ts_cfg_tx   = 8'h01;
+                        o_hot_reset = 1;
+                    }
+                    State::U0: {
+                        o_u0_entry = 1;
+                    }
+                    default: {}
+                }
+            }
+            st_chg = ns != state;
+            state  = ns;
+        }
+    }
+}

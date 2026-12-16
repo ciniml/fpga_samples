@@ -67,7 +67,9 @@ if {$REF} {
     add_file -type verilog [file normalize ${SRC_DIR}/top.v]
     add_file -type verilog [file normalize ${RTL_DIR}/uart/uart_tx.sv]
     # USB 3.0 core (rtl/usb3, Veryl output - run `veryl build` there after edits)
-    foreach f {usb3_pkg usb3_crc_pkg usb3_scrambler usb3_rx_fifo usb3_rx_parser usb3_tx_framer usb3_ltssm usb3_link usb3_top usb3_descriptor_rom usb3_device} {
+    set core_files [expr {$GEN2 ? {usb3_g2_pkg usb3_g2_scrambler usb3_g2_lfps usb3_g2_tx_block usb3_g2_rx_block usb3_g2_ltssm usb3_g2_top}
+                                : {usb3_pkg usb3_crc_pkg usb3_scrambler usb3_rx_fifo usb3_rx_parser usb3_tx_framer usb3_ltssm usb3_link usb3_top usb3_descriptor_rom usb3_device}}]
+    foreach f $core_files {
         add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv]
     }
 }

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_top.veryl
+ * @brief USB 3.2 Gen2 x1 link bring-up top: LTSSM + 128b/132b block layer on a
+ *        64-bit PIPE. The data stream after the SDS is Logical Idle (the link
+ *        layer / device follow in a later step); every received data word and
+ *        the block events are exposed for the on-chip trace.
+ */
+module Usb3G2Top #(
+    param CLK_HZ           : u32      = 156_250_000,
+    param TSEQ_COUNT       : u32      = 524288     ,
+    param DISABLED_RETRY_MS: u32      = 1000       ,
+    param LOW_PD           : logic<2> = 2'b10      ,
+    param RXDET_PD         : logic<2> = 2'b10      ,
+    param RXDET_ASSUME_US  : u32      = 0          ,
+) (
+    i_clk: input clock,
+    i_rst: input reset,
+
+    // PIPE (64-bit, 128b/132b)
+    o_tx_data       : output logic<64>,
+    o_tx_synchead   : output logic<4> ,
+    o_tx_startblock : output logic    ,
+    o_tx_datavalid  : output logic    ,
+    i_rx_data       : input  logic<64>,
+    i_rx_synchead   : input  logic<4> ,
+    i_rx_startblock : input  logic    ,
+    i_rx_datavalid  : input  logic    ,
+    o_power_down    : output logic<2> ,
+    o_tx_elecidle   : output logic    ,
+    o_tx_detectrx   : output logic    ,
+    o_rx_termination: output logic    ,
+    o_rate          : output logic    ,
+    i_phy_status    : input  logic    ,
+    i_rx_status     : input  logic<3> ,
+    i_rx_elecidle   : input  logic    ,
+    i_power_present : input  logic    ,
+
+    // observations
+    o_ltssm_state: output logic<5> ,
+    o_in_u0      : output logic    ,
+    o_lfps_dbg   : output logic<8> ,
+    o_lfps_mon   : output logic<25>,
+    o_rx_valid   : output logic    , // descrambled data-block word
+    o_rx_word    : output logic<64>,
+    o_rx_cls     : output logic<64>,
+    o_rx_ts_valid: output logic    ,
+    o_rx_ts_type : output logic<2> ,
+    o_rx_ts_cfg  : output logic<8> ,
+    o_rx_sync    : output logic    ,
+    o_rx_skp     : output logic    ,
+    o_rx_sds     : output logic    ,
+    o_rx_bad     : output logic    ,
+) {
+    import usb3_g2_pkg::*;
+
+    var tx_mode  : logic<3> ;
+    var ts_cfg   : logic<8> ;
+    var ts_done  : logic    ;
+    var in_data  : logic    ;
+    var rx_en    : logic    ;
+    var rx_valid : logic    ;
+    var rx_word  : logic<64>;
+    var rx_cls   : logic<64>;
+    var ts_valid : logic    ;
+    var ts_type  : logic<2> ;
+    var ts_cfg_rx: logic<8> ;
+    var rx_sds   : logic    ;
+    var idle_word: logic    ;
+
+    assign o_rx_valid    = rx_valid;
+    assign o_rx_word     = rx_word;
+    assign o_rx_cls      = rx_cls;
+    assign o_rx_ts_valid = ts_valid;
+    assign o_rx_ts_type  = ts_type;
+    assign o_rx_ts_cfg   = ts_cfg_rx;
+    assign o_rx_sds      = rx_sds;
+
+    // a word of 8 Logical Idle symbols (class bit CLS_IDLE set on every symbol)
+    always_comb {
+        idle_word = rx_valid;
+        for i in 0..8 {
+            if !rx_cls[i * 8 + CLS_IDLE] {
+                idle_word = 0;
+            }
+        }
+    }
+
+    inst u_ltssm: Usb3G2Ltssm #(
+        CLK_HZ           : CLK_HZ           ,
+        DISABLED_RETRY_MS: DISABLED_RETRY_MS,
+        TSEQ_COUNT       : TSEQ_COUNT       ,
+        LOW_PD           : LOW_PD           ,
+        RXDET_PD         : RXDET_PD         ,
+        RXDET_ASSUME_US  : RXDET_ASSUME_US  ,
+    ) (
+        i_clk                          ,
+        i_rst                          ,
+        o_power_down                   ,
+        o_tx_elecidle                  ,
+        o_tx_detectrx                  ,
+        o_rx_termination               ,
+        o_rate                         ,
+        i_phy_status                   ,
+        i_rx_status                    ,
+        i_rx_elecidle                  ,
+        i_power_present                ,
+        i_ts_valid      : ts_valid     ,
+        i_ts_type       : ts_type      ,
+        i_ts_cfg        : ts_cfg_rx    ,
+        i_sds           : rx_sds       ,
+        i_idle_word     : idle_word    ,
+        o_tx_mode       : tx_mode      ,
+        o_ts_cfg        : ts_cfg       ,
+        i_ts_done       : ts_done      ,
+        i_in_data       : in_data      ,
+        i_go_recovery   : 1'b0         ,
+        i_go_u3         : 1'b0         ,
+        i_go_inactive   : 1'b0         ,
+        i_go_disabled   : 1'b0         ,
+        o_state         : o_ltssm_state,
+        o_in_u0                        ,
+        o_u0_entry      : _            ,
+        o_from_recovery : _            ,
+        o_hot_reset     : _            ,
+        o_warm_reset    : _            ,
+        o_rx_enable     : rx_en        ,
+        o_rx_flush      : _            ,
+        o_tx_idle       : _            ,
+        o_lfps_dbg                     ,
+        o_lfps_mon                     ,
+    );
+
+    inst u_tx: Usb3G2TxBlock (
+        i_clk                              ,
+        i_rst                              ,
+        i_mode         : tx_mode           ,
+        i_ts_cfg       : ts_cfg            ,
+        i_data         : {G2_IDLE repeat 8},
+        o_data_pop     : _                 ,
+        o_tx_data                          ,
+        o_tx_synchead                      ,
+        o_tx_startblock                    ,
+        o_tx_datavalid                     ,
+        o_ts_done      : ts_done           ,
+        o_sds_done     : _                 ,
+        o_in_data      : in_data           ,
+    );
+
+    inst u_rx: Usb3G2RxBlock (
+        i_clk                     ,
+        i_rst                     ,
+        i_enable       : rx_en    ,
+        i_rx_data                 ,
+        i_rx_synchead             ,
+        i_rx_startblock           ,
+        i_rx_datavalid            ,
+        o_valid        : rx_valid ,
+        o_data         : rx_word  ,
+        o_cls          : rx_cls   ,
+        o_ts_valid     : ts_valid ,
+        o_ts_type      : ts_type  ,
+        o_ts_cfg       : ts_cfg_rx,
+        o_sync         : o_rx_sync,
+        o_skp          : o_rx_skp ,
+        o_sds          : rx_sds   ,
+        o_bad          : o_rx_bad ,
+    );
+}
