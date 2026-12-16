@@ -76,17 +76,24 @@ module Usb3G2TxBlock #(
     var dc_use   : logic<2> ; // 0 none, 1 symbol 15 only, 2 symbols 14 and 15
     var dc_choose: logic    ; // decide dc_* from dcb at the end of the first half
     var n1_v     : logic    ; // pipeline of the DC balance: the word just sent was a TS word
-    var n1_lo    : logic<6> ; // ones in the two halves of the word sent two clocks ago
-    var n1_hi    : logic<6> ;
+    var n1_b     : logic<32>; // ones per byte of the word just sent (8 x 4 bits)
+    var n1_p     : logic<20>; // ones per 16 bits (4 x 5 bits)
     var n1_v_q   : logic    ;
+    var n1_v_q2  : logic    ;
     var n1_r_q   : logic<7> ;
     always_ff {
         if_reset {
-            n1_v_q = 0;
-            n1_r_q = 0;
+            n1_p    = 0;
+            n1_v_q  = 0;
+            n1_v_q2 = 0;
+            n1_r_q  = 0;
         } else {
-            n1_v_q = n1_v;
-            n1_r_q = {1'b0, n1_lo} + {1'b0, n1_hi};
+            n1_v_q  = n1_v;
+            n1_v_q2 = n1_v_q;
+            for i in 0..4 {
+                n1_p[i * 5+:5] = {1'b0, n1_b[i * 8+:4]} + {1'b0, n1_b[i * 8 + 4+:4]};
+            }
+            n1_r_q = {2'b0, n1_p[4:0]} + {2'b0, n1_p[9:5]} + {2'b0, n1_p[14:10]} + {2'b0, n1_p[19:15]};
         }
     }
 
@@ -194,13 +201,13 @@ module Usb3G2TxBlock #(
     assign sync_due = (ts_mode == 1 && sync_cnt == 16383) || (ts_mode != 1 && sync_cnt[4:0] == 31);
 
     // popcount of the scrambled word for the DC balance
-    function ones32 (
-        d: input logic<32>,
-    ) -> logic<6> {
-        var n: logic<6>;
+    function ones8 (
+        d: input logic<8>,
+    ) -> logic<4> {
+        var n: logic<4>;
         n = 0;
-        for i in 0..32 {
-            n = n + {5'b0, d[i]};
+        for i in 0..8 {
+            n = n + {3'b0, d[i]};
         }
         return n;
     }
@@ -218,8 +225,7 @@ module Usb3G2TxBlock #(
             started         = 0;
             dcb             = 0;
             n1_v            = 0;
-            n1_lo           = 0;
-            n1_hi           = 0;
+            n1_b            = 0;
             dc_less1        = 0;
             dc_use          = 0;
             dc_choose       = 0;
@@ -244,13 +250,14 @@ module Usb3G2TxBlock #(
             o_tx_datavalid  = !pause;
 
             // DC balance (TS blocks only; reset when data blocks start). Pipelined for timing: the ones of
-            // the word sent in the previous clock are counted now (n1_r), the balance is updated one clock
-            // later, so the decision for symbols 14/15 misses the two most recent words (receivers ignore
+            // the word sent in the previous clock are counted per byte now (n1_b), summed over two more clocks
+            // (n1_p, n1_r_q), so the decision for symbols 14/15 misses the three most recent words (receivers ignore
             // those symbols, the balance only has to be approximate)
-            n1_v  = w_valid && kind == Kind::Ts;
-            n1_lo = ones32(o_tx_data[31:0]);
-            n1_hi = ones32(o_tx_data[63:32]);
-            if n1_v_q {
+            n1_v = w_valid && kind == Kind::Ts;
+            for i in 0..8 {
+                n1_b[i * 4+:4] = ones8(o_tx_data[i * 8+:8]);
+            }
+            if n1_v_q2 {
                 // ones - zeros of the 64 bits = 2 * ones - 64; ones64 is 0..64
                 var n1 : logic<7> ;
                 var sum: logic<12>; // dcb + 512 (unsigned) + delta

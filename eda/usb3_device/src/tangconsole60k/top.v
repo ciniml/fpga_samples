@@ -344,7 +344,11 @@ module top (
 
 `ifdef GEN2_PHY
     // pclk is 156.25 MHz at Rate 1 (the LTSSM's microsecond base)
+`ifdef G2_PHY_ONLY
+    Usb3G2Top #(.CLK_HZ(156_250_000), .PHY_ONLY(1)) u_g2 (.i_clk(pclk), .i_rst(prst),
+`else
     Usb3G2Top #(.CLK_HZ(156_250_000)) u_g2 (.i_clk(pclk), .i_rst(prst),
+`endif
         .o_tx_data(g2_tx_data), .o_tx_synchead(g2_tx_synchead), .o_tx_startblock(g2_tx_startblock), .o_tx_datavalid(g2_tx_datavalid),
         .i_rx_data(g2_rx_data), .i_rx_synchead(g2_rx_synchead), .i_rx_startblock(g2_rx_startblock), .i_rx_datavalid(rx_valid),
         .o_power_down(g2_power_down), .o_tx_elecidle(g2_tx_elecidle), .o_tx_detectrx(g2_tx_detectrx), .o_rx_termination(g2_rx_termination), .o_rx_polarity(g2_rx_polarity), .o_rate(g2_rate),
@@ -363,6 +367,12 @@ module top (
     assign ltssm_state = g2_ltssm_state; assign in_u0 = g2_in_u0;
     assign dpp_rdata = 32'd0;
 
+`ifdef G2_PHY_ONLY
+    // PHY-only experiment (G2_PHY_ONLY=1): LTSSM + block layers, no link / device logic; receive-quality check of the trace
+    assign dev_configured = 1'b0; assign dev_address = 7'd0; assign dev_reset = 1'b0; assign dbg_event = 1'b0; assign dbg_strobe = 1'b0; assign dbg_state = 64'd0;
+    assign vendor_reg = 16'd0; assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0; assign dpp_rdata64 = 64'd0;
+    assign tx_hp_valid = 1'b0; assign tx_hp_hdr = 96'd0; assign tx_dpp = 1'b0; assign tx_dpp_len = 11'd0; assign tx_dpp_base = 13'd0;
+`else
     Usb3Device #(.CLK_PER_US(156), .STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
         .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
@@ -375,6 +385,7 @@ module top (
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
         .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+`endif
 `else
     Usb3Top #(
 `ifdef LTSSM_LOW_PD
@@ -590,8 +601,9 @@ module top (
         else if (rx_hp_valid && rx_hp_hdr[4:0] == 5'h08) dph_seen <= 1'b1;
     end
 `ifdef GEN2_PHY
-    // GEN2 builds: mode 3 triggers on entry to Polling.Active instead (the first TS1 of the partner as this PHY presents them)
-    wire t_ev3 = ltssm_state == 5'd8 && st_q != 5'd8;
+    // GEN2 builds: mode 3 triggers on the first control block received in Polling.Active (after the receive polarity
+    // has settled: the partner's TS1 as this PHY presents them, for a symbol error check of the lane)
+    wire t_ev3 = ltssm_state == 5'd8 && rx_valid && g2_rx_startblock && g2_rx_synchead == 4'b1100;
 `else
     wire t_ev3 = dbg_event;
 `endif

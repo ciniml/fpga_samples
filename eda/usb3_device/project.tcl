@@ -39,6 +39,7 @@ if {[info exists ::env(FORCE_TX)] && $::env(FORCE_TX) eq "1"} { append defs "`de
 if {$LANE eq "2ln"} { append defs "`define TWO_LANES\n" }
 if {$GEN2} { append defs "`define GEN2_PHY\n" }
 if {[info exists ::env(G2_TRAIN_ALWAYS)] && $::env(G2_TRAIN_ALWAYS) eq "1"} { append defs "`define G2_TRAIN_ALWAYS\n" }
+if {[info exists ::env(G2_PHY_ONLY)] && $::env(G2_PHY_ONLY) eq "1"} { append defs "`define G2_PHY_ONLY\n" }
 if {[info exists ::env(FORCE_DET)] && $::env(FORCE_DET) eq "1"} { append defs "`define FORCE_DET\n" }
 if {[info exists ::env(LTSSM_LOW_PD)] && $::env(LTSSM_LOW_PD) ne ""} { append defs "`define LTSSM_LOW_PD 2'd$::env(LTSSM_LOW_PD)\n`define LTSSM_RXDET_PD 2'd$::env(LTSSM_RXDET_PD)\n`define RXDET_ASSUME_US $::env(RXDET_ASSUME_US)\n`define POLL_LFPS_P2 $::env(POLL_LFPS_P2)\n`define POLL_LFPS_BLIND_US $::env(POLL_LFPS_BLIND_US)\n" }
 if {[info exists ::env(LFPS_DIAG)] && $::env(LFPS_DIAG) eq "1"} { append defs "`define LFPS_DIAG\n" }

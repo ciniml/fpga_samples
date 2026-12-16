@@ -66,7 +66,7 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
 
     int n_dbgp = 0;
     always @(posedge clk) if (n_dbgp < 60) begin
-        if (dut.go_recovery) begin n_dbgp++; $display("t=%0t link: go_recovery (ltssm %0d) rx_hsn %0d ack %0d adv_rx %0d cred %0d/%0d txb_cnt %0d", $time, st, dut.u_link.rx_hsn, dut.u_link.ack_hsn, dut.u_link.adv_rx, dut.u_link.cred_rx, dut.u_link.cred2_rx, dut.u_link.txb_cnt); end
+        if (dut.go_recovery) begin n_dbgp++; $display("t=%0t link: go_recovery (ltssm %0d)", $time, st); end   // (the link internals sit in the generate block g_link; Verilator 5.022 does not resolve dut.g_link.u_link.*)
         if (dut.go_disabled) begin n_dbgp++; $display("t=%0t link: go_disabled", $time); end
         if (dut.go_inactive) begin n_dbgp++; $display("t=%0t link: go_inactive", $time); end
         if (dut.p_lc_valid) begin n_dbgp++; $display("t=%0t rx LC %03x", $time, dut.p_lc_word); end
