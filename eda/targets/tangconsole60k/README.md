@@ -10,8 +10,8 @@ sheet names in braces) and the Mega 60K dock pin file.
 | FPGA_UART.RX | V14 | BANK8 |
 | EX_KEY.0/1/2 | AA13 / AB13 / Y12 | BANK9 is 1.5 V on the 60K |
 | USR_CLK_IN | V10 | BANK9 |
-| USB3-A port 1 | SerDes Q0 Lane2 (RX B10, TX B6), USB 2.0 pair M15 (D+) / M16 (D-) BANK5 | |
-| USB3-A port 2 | SerDes Q0 Lane3 (RX D9, TX D7), USB 2.0 pair H13 (D+) / G13 (D-) BANK4 | |
+| USB3-A port 1 (1P) | SerDes **Q0 Lane3** in the Gowin IP's numbering, USB 2.0 pair M15 (D+) / M16 (D-) BANK5 | confirmed on hardware 2026-12-16 (Sipeed: P1 = Ln3, P2 = Ln2; reverse of the 138K). The schematic net names read as Lane2 |
+| USB3-A port 2 (2P) | SerDes **Q0 Lane2** | |
 | SerDes REFCLK1 | F10 (P) / E10 (N) | MS5351 CLK1 (P) / CLK0 (N), AC-coupled: program both to 125 MHz, CLK0 inverted |
 | SerDes REFCLK0 | F6 / E6 | PCIe connector reference clock |
 | MS5351 I2C | FPGA M13 (SCL) / L13 (SDA) BANK5 = DVI_DDC, 22 R to PLL_TWI which the BL616 (DBG_TWI) also drives | address 0x60 |
@@ -32,13 +32,29 @@ zero). `pll_clk O0=<f> O1=<f>` re-targets CLK1 at a separate divider, so follow 
 `pll O1@D0:0,1` to keep CLK1 as the inverted copy of CLK0. Settings are volatile unless `-s`
 is given; `reboot` restores 125 MHz. The SerDes PCLK follows the programmed frequency.
 
-## USB 3.0 bring-up status (2026-10-18, link not up)
+## USB 3.0 bring-up (resolved 2026-12-16)
 
-Hub ports see the Console's receiver termination (Polling, then SS.Inactive) but the Console
-never detects the hub's LFPS and the hub never answers the Console's LFPS. Unchanged by: cable
-(straight / crossover, old / new), partner (hub, SLogic16U3, USB memory), lane (2 / 3), reference
-100 MHz (as Gowin's reference design, `ip/serdes_r100.toml`) or 125 MHz, IDE 1.9.12 / 1.9.12.03,
-RX sensitivity thresholds, LTSSM power-state variants. Lane self-test: 2P TX -> 1P RX passes
-5 Gb/s data and LFPS, 1P TX -> 2P RX never. Next step is electrical measurement of the SS path.
-Sipeed publishes no USB 3.0 example for the 60K; the only public user of the Gowin USB 3.0 PHY IP is
-GOWIN-FPGA/USB3.0-Device-Controller (GW5AST-138, Q1 Lane1, 100 MHz REFCLK, QPLL1).
+`eda/usb3_device`, `make LANE=3`: SuperSpeed link up on port 1P through a hub with a plain A-A cable,
+enumerates at 5 Gb/s, bulk IN PRBS 446 MB/s with zero byte errors over 60 s (26.8 GB). What had been
+wrong, for the next person:
+
+1. **Lane mapping**: port 1P is Q0 Lane 3, 2P is Q0 Lane 2 (Gowin IP numbering). I had read the
+   schematic net names the other way round.
+2. **Reference clock**: the MS5351 125 MHz is on Q0 REFCLK1. Sipeed's SLogic configuration (shared by
+   kazuhina on Discord) selects REFCLK0, which gives no pclk here; the REFCLK selection in the SerDes
+   CSR (0xc00008 / 0x808104 / 0x808760) is changed to REFCLK1 (`ip_ln3/serdes.csr`, Sipeed's original in
+   `ip_ln3/serdes_sipeed.{csr,ipc}`).
+3. **Do not hand-edit the CSR for another lane**: the earlier "Lane 3" CSR was a Lane 2 CSR patched by
+   sed and kept lane-number fields (0x808638, 0x808618, 0x809620, 0x80962c) at lane 2, so Lane 3 looked
+   dead (`ip_ln3/serdes_handmade.csr`). Generate the IP for the lane.
+4. IDE 1.9.12.03 (kazuhina: 1.9.12.04 has a SerDes CSR generation bug).
+5. The USB 2.0 pair (M15 / M16) is left Hi-Z (board 15 k pull-downs); unused pins would get Gowin's
+   default weak pull-up.
+
+Configuration: USB 3.0 PHY IP, Q0 Lane 3, QPLL0, 125 MHz on REFCLK1, 5 Gb/s, PIPE 32 bit @ 125 MHz,
+standard LTSSM (receiver detection in P2 works on Lane 3). Earlier history (2026-10-18): hub ports saw
+the receiver termination but LFPS never crossed in either direction; unchanged by cable, partner,
+reference 100 / 125 MHz, RX thresholds, LTSSM power-state variants; lane self-test 2P TX -> 1P RX
+passed, 1P TX -> 2P RX never (consistent with the Lane 2 CSR driving the lane that is really 2P).
+Sipeed publishes no USB 3.0 example for the 60K; GOWIN-FPGA/USB3.0-Device-Controller (GW5AST-138,
+Q1 Lane1, 100 MHz, QPLL1) is the only other public user of the PHY IP.
