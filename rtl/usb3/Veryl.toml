@@ -10,6 +10,9 @@ omit_project_prefix = true
 [test]
 include_files = [
     "test/usb3_prim_test_body.sv",
+    "test/usb3_g2_prim_test_body.sv",
+    "test/usb3_g2_lfps_test_body.sv",
+    "test/usb3_g2_block_test_body.sv",
     "test/usb3_frame_test_body.sv",
     "test/usb3_host_bfm.sv",
     "test/usb3_link_test_body.sv",
@@ -19,6 +22,9 @@ include_files = [
 [test.verilator]
 compile_args = [
     "usb3_prim_test_body.sv",
+    "usb3_g2_prim_test_body.sv",
+    "usb3_g2_lfps_test_body.sv",
+    "usb3_g2_block_test_body.sv",
     "usb3_frame_test_body.sv",
     "usb3_host_bfm.sv",
     "usb3_link_test_body.sv",

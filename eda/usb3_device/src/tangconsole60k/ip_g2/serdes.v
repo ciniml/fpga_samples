@@ -8,8 +8,19 @@
 //Device Version: B
 //Created Time: Wed Dec 16 23:50:33 2026
 
-module SerDes_Top (USB3_1_PHY_Top_pclk, USB3_1_PHY_Top_PipeRxData, USB3_1_PHY_Top_PipeRxSyncHead, USB3_1_PHY_Top_PipeRxStartBlock, USB3_1_PHY_Top_PipeRxDataValid, USB3_1_PHY_Top_RxElecIdle, USB3_1_PHY_Top_RxStatus, USB3_1_PHY_Top_PhyStatus, USB3_1_PHY_Top_PowerPresent, USB3_1_PHY_Top_PipeRxDataK, USB3_1_PHY_Top_TxFifoWrNum, USB3_1_PHY_Top_ref_clk, USB3_1_PHY_Top_phy_resetn, USB3_1_PHY_Top_PipeTxDataValid, USB3_1_PHY_Top_PipeTxData, USB3_1_PHY_Top_PipeTxSyncHead, USB3_1_PHY_Top_PipeTxStartBlock, USB3_1_PHY_Top_TxDetectRx_loopback, USB3_1_PHY_Top_TxElecIdle, USB3_1_PHY_Top_RxPolarity, USB3_1_PHY_Top_RxTermination, USB3_1_PHY_Top_PowerDown, USB3_1_PHY_Top_ElasticityBufferMode, USB3_1_PHY_Top_PipeTxDataK, USB3_1_PHY_Top_Rate, USB3_1_PHY_Top_LTSSM_is_Training);
+module SerDes_Top (dbg_ei, dbg_rxdet, dbg_life_clk, dbg_drp_clk, dbg_upar, dbg_cmu_ok, dbg_rx_lock, dbg_rstn, dbg_astat, dbg_lane_stat, USB3_1_PHY_Top_pclk, USB3_1_PHY_Top_PipeRxData, USB3_1_PHY_Top_PipeRxSyncHead, USB3_1_PHY_Top_PipeRxStartBlock, USB3_1_PHY_Top_PipeRxDataValid, USB3_1_PHY_Top_RxElecIdle, USB3_1_PHY_Top_RxStatus, USB3_1_PHY_Top_PhyStatus, USB3_1_PHY_Top_PowerPresent, USB3_1_PHY_Top_PipeRxDataK, USB3_1_PHY_Top_TxFifoWrNum, USB3_1_PHY_Top_ref_clk, USB3_1_PHY_Top_phy_resetn, USB3_1_PHY_Top_PipeTxDataValid, USB3_1_PHY_Top_PipeTxData, USB3_1_PHY_Top_PipeTxSyncHead, USB3_1_PHY_Top_PipeTxStartBlock, USB3_1_PHY_Top_TxDetectRx_loopback, USB3_1_PHY_Top_TxElecIdle, USB3_1_PHY_Top_RxPolarity, USB3_1_PHY_Top_RxTermination, USB3_1_PHY_Top_PowerDown, USB3_1_PHY_Top_ElasticityBufferMode, USB3_1_PHY_Top_PipeTxDataK, USB3_1_PHY_Top_Rate, USB3_1_PHY_Top_LTSSM_is_Training);
 
+// debug taps added by hand (as in ip_ln3/serdes.v): quad status for top.v's status word
+output [2:0] dbg_ei;
+output dbg_rxdet;
+output dbg_life_clk;
+output dbg_drp_clk;
+output [8:0] dbg_upar;
+output dbg_cmu_ok;
+output dbg_rx_lock;
+output dbg_rstn;
+output [5:0] dbg_astat;
+output [12:0] dbg_lane_stat;
 output USB3_1_PHY_Top_pclk;
 output [63:0] USB3_1_PHY_Top_PipeRxData;
 output [3:0] USB3_1_PHY_Top_PipeRxSyncHead;
@@ -638,4 +649,14 @@ USB3_1_PHY_Top USB3_1_PHY_Top_inst (
     .serdes_astat_i(q0_fabric_ln3_astat_o[5:0])
 );
 
+assign dbg_ei = {q0_fabric_ln3_rx_vld_out, q0_fabric_ln3_rxelecidle_o_h, q0_fabric_ln3_rxelecidle_o};
+assign dbg_rxdet = q0_fabric_ln3_rxdet_result;
+assign dbg_life_clk = q0_fabric_cm_life_clk_o;
+assign dbg_drp_clk = upar_arbiter_wrap_SerDes_Top_inst_drp_clk_o[3];
+assign dbg_upar = {upar_rdvld_s, upar_ready_s, upar_wren_s, upar_rden_s, upar_arbiter_wrap_SerDes_Top_inst_drp_resp_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rdvld_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i[3], upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i[3]};
+assign dbg_cmu_ok = q0_fabric_cmu_ok_o;
+assign dbg_rx_lock = q0_fabric_ln3_pma_rx_lock_o;
+assign dbg_rstn = q0_fabric_ln3_rstn_i;
+assign dbg_astat = q0_fabric_ln3_astat_o;
+assign dbg_lane_stat = q0_fabric_ln3_stat_o;
 endmodule //SerDes_Top

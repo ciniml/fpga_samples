@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_rx_block.veryl
+ * @brief Gen2 receive block layer: classifies the 128b/132b blocks the PHY
+ *        delivers on the 64-bit PIPE (RxSyncHeader / RxStartBlock /
+ *        RxDataValid), descrambles them (6.3.2.3) and reports ordered sets.
+ *
+ * Block type from the sync header and symbol 0 of the first word:
+ *   control: SKP / SKPEND -> SKP OS (LFSR frozen, words dropped until the
+ *   next block start), 00h -> SYNC OS (bypass, LFSR re-seeded after it),
+ *   TSEQ / TS1 / TS2 identifiers -> training set (symbol 0 bypass, 1..13
+ *   descrambled; o_ts_* at the end of the block, symbols 14/15 ignored),
+ *   SDS identifier -> o_sds; data: all symbols descrambled -> o_data /
+ *   o_valid (symbol 0 in [7:0], plus per-symbol class bits for the parser).
+ * Words with RxDataValid low are skipped. Outputs are registered (two
+ * clocks after the PIPE word).
+ */
+module Usb3G2RxBlock (
+    i_clk   : input clock,
+    i_rst   : input reset,
+    i_enable: input logic, // 0: ignore everything (and re-seed the descrambler)
+
+    i_rx_data      : input logic<64>,
+    i_rx_synchead  : input logic<4> ,
+    i_rx_startblock: input logic    ,
+    i_rx_datavalid : input logic    ,
+
+    // data stream words
+    o_valid: output logic    ,
+    o_data : output logic<64>,
+    o_cls  : output logic<64>, // usb3_g2_pkg::g2_sym_class per symbol
+
+    // ordered sets
+    o_ts_valid: output logic   , // one clock: a TSEQ/TS1/TS2 block ended
+    o_ts_type : output logic<2>, // 0 TSEQ, 1 TS1, 2 TS2
+    o_ts_cfg  : output logic<8>, // symbol 5
+    o_sync    : output logic   , // SYNC OS received
+    o_skp     : output logic   , // SKP OS started
+    o_sds     : output logic   , // SDS received: a data stream starts
+    o_bad     : output logic   , // sync header neither data nor control, or unknown control symbol 0
+) {
+    import usb3_g2_pkg::*;
+
+    enum Kind: logic<3> {
+        None,
+        Ts,
+        Sync,
+        Skp,
+        Sds,
+        Data,
+    }
+
+    // stage 1: registered PIPE word
+    var r_data : logic<64>;
+    var r_sync : logic<4> ;
+    var r_start: logic    ;
+    var r_valid: logic    ;
+    always_ff {
+        if_reset {
+            r_data  = 0;
+            r_sync  = 0;
+            r_start = 0;
+            r_valid = 0;
+        } else {
+            r_data  = i_rx_data;
+            r_sync  = i_rx_synchead;
+            r_start = i_rx_startblock;
+            r_valid = i_rx_datavalid && i_enable;
+        }
+    }
+
+    // block classification (combinational on the registered word)
+    var kind : Kind    ; // kind of the block in progress (held from its first word)
+    var first: logic   ; // r_start of the current word
+    var ckind: Kind    ; // kind for this word
+    var ts_t : logic<2>;
+    var sym0 : logic<8>;
+    assign sym0 = r_data[7:0];
+    always_comb {
+        var k0: Kind;
+        k0 = Kind::None;
+        if r_sync == BH_DATA {
+            k0 = Kind::Data;
+        } else if r_sync == BH_CTRL {
+            case sym0 {
+                G2_SKP, G2_SKPEND      : k0 = Kind::Skp;
+                G2_SYNC0               : k0 = Kind::Sync;
+                G2_TSEQ, G2_TS1, G2_TS2: k0 = Kind::Ts;
+                G2_SDS                 : k0 = Kind::Sds;
+                default                : k0 = Kind::None;
+            }
+        }
+        ckind = if r_start ? k0 : kind;
+    }
+
+    // descrambler
+    var bypass : logic<8> ;
+    var advance: logic    ;
+    var init   : logic    ;
+    var d_data : logic<64>;
+    always_comb {
+        bypass  = 0;
+        advance = 1;
+        init    = 0;
+        case ckind {
+            Kind::Ts: {
+                bypass = if r_start ? 8'b0000_0001 : 8'b1100_0000;
+            }
+            Kind::Sync: {
+                bypass = 8'hFF;
+                init   = !r_start; // second word
+            }
+            Kind::Skp: {
+                bypass  = 8'hFF;
+                advance = 0;
+            }
+            Kind::Sds: {
+                bypass = 8'hFF;
+            }
+            Kind::Data: {}
+            default: {
+                // no block in progress (before block lock, after a bad header): leave the LFSR alone,
+                // the next SYNC OS re-seeds both sides
+                bypass  = 8'hFF;
+                advance = 0;
+            }
+        }
+    }
+    inst scr: Usb3G2Scrambler (
+        i_clk                       ,
+        i_rst                       ,
+        i_valid  : r_valid          ,
+        i_advance: advance          ,
+        i_bypass : bypass           ,
+        i_init   : init || !i_enable,
+        i_data   : r_data           ,
+        o_data   : d_data           ,
+        o_lfsr   : _                ,
+    );
+
+    // stage 2: outputs
+    var ts_kind: logic<2>;
+    always_ff {
+        if_reset {
+            kind       = Kind::None;
+            ts_kind    = 0;
+            o_valid    = 0;
+            o_data     = 0;
+            o_cls      = 0;
+            o_ts_valid = 0;
+            o_ts_type  = 0;
+            o_ts_cfg   = 0;
+            o_sync     = 0;
+            o_skp      = 0;
+            o_sds      = 0;
+            o_bad      = 0;
+        } else {
+            o_valid    = 0;
+            o_ts_valid = 0;
+            o_sync     = 0;
+            o_skp      = 0;
+            o_sds      = 0;
+            o_bad      = 0;
+            if r_valid {
+                if r_start {
+                    kind = ckind;
+                    if ckind == Kind::None {
+                        o_bad = 1;
+                    }
+                    if ckind == Kind::Skp {
+                        o_skp = 1;
+                    }
+                    if ckind == Kind::Ts {
+                        ts_kind = case sym0 {
+                            G2_TSEQ: 0,
+                            G2_TS1 : 1,
+                            default: 2,
+                        };
+                    }
+                }
+                case ckind {
+                    Kind::Data: {
+                        o_valid = 1;
+                        o_data  = d_data;
+                        for i in 0..8 {
+                            o_cls[i * 8+:8] = g2_sym_class(d_data[i * 8+:8]);
+                        }
+                    }
+                    Kind::Ts: {
+                        if !r_start {
+                            // second word: symbols 8..15; the identifiers 1..3 of the first word are not
+                            // re-checked (the PHY's block alignment already vouches for the block)
+                            o_ts_valid = 1;
+                            o_ts_type  = ts_kind;
+                        } else {
+                            o_ts_cfg = d_data[47:40];
+                        }
+                    }
+                    Kind::Sync: {
+                        if !r_start {
+                            o_sync = 1;
+                        }
+                    }
+                    Kind::Sds: {
+                        if !r_start {
+                            o_sds = 1;
+                        }
+                    }
+                    default: {}
+                }
+            }
+        }
+    }
+}

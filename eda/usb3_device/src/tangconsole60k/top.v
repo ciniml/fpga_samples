@@ -223,6 +223,44 @@ module top (
     wire [1:0] ln3_power_down = power_down; wire ln3_tx_elecidle = tx_elecidle;
 `endif
 `endif
+`ifdef GEN2_PHY
+    // GEN2=1: the Gowin USB 3.1 PHY IP (ip_g2: Q0 Lane 3, QPLL0, REFCLK1 125 MHz, 64-bit PIPE) run at Rate = 0 (5 Gb/s):
+    // stage 1 of the 10 Gb/s work, to learn how this PHY presents Gen1 on the 64-bit interface (pclk, RxDataValid,
+    // TxFifoWrNum). The Gen1 link layer drives the low 32 bits; the block-encoding ports are idle.
+    wire [63:0] g2_rx_data; wire [3:0] g2_rx_synchead; wire g2_rx_startblock; wire [4:0] g2_txfifo_wrnum;
+    assign rx_data = g2_rx_data[31:0];
+    reg [3:0] g2_diag = 4'd0;   // sticky: RxStartBlock seen, RxSyncHead != 0 seen, RxData[63:32] != 0 seen, TxFifoWrNum != 0 seen
+    always @(posedge pclk) g2_diag <= g2_diag | {g2_rx_startblock, |g2_rx_synchead, |g2_rx_data[63:32], |g2_txfifo_wrnum};
+    SerDes_Top u_serdes (
+        .dbg_ei(dbg_ei), .dbg_rxdet(dbg_rxdet), .dbg_life_clk(dbg_life_clk), .dbg_drp_clk(dbg_drp_clk), .dbg_upar(dbg_upar), .dbg_cmu_ok(dbg_cmu_ok), .dbg_rx_lock(dbg_rx_lock), .dbg_rstn(dbg_rstn), .dbg_astat(dbg_astat), .dbg_lane_stat(dbg_lane_stat),
+        .USB3_1_PHY_Top_pclk(pclk),
+        .USB3_1_PHY_Top_PipeRxData(g2_rx_data),
+        .USB3_1_PHY_Top_PipeRxSyncHead(g2_rx_synchead),
+        .USB3_1_PHY_Top_PipeRxStartBlock(g2_rx_startblock),
+        .USB3_1_PHY_Top_PipeRxDataValid(rx_valid),
+        .USB3_1_PHY_Top_RxElecIdle(rx_elecidle),
+        .USB3_1_PHY_Top_RxStatus(rx_status),
+        .USB3_1_PHY_Top_PhyStatus(phy_status),
+        .USB3_1_PHY_Top_PowerPresent(power_present),
+        .USB3_1_PHY_Top_PipeRxDataK(rx_k),
+        .USB3_1_PHY_Top_TxFifoWrNum(g2_txfifo_wrnum),
+        .USB3_1_PHY_Top_ref_clk(ref_clk),
+        .USB3_1_PHY_Top_phy_resetn(phy_resetn),
+        .USB3_1_PHY_Top_PipeTxDataValid(1'b1),
+        .USB3_1_PHY_Top_PipeTxData({32'd0, tx_data}),
+        .USB3_1_PHY_Top_PipeTxSyncHead(4'd0),
+        .USB3_1_PHY_Top_PipeTxStartBlock(1'b0),
+        .USB3_1_PHY_Top_TxDetectRx_loopback(tx_detectrx),
+        .USB3_1_PHY_Top_TxElecIdle(tx_elecidle),
+        .USB3_1_PHY_Top_RxPolarity(rx_polarity),
+        .USB3_1_PHY_Top_RxTermination(rx_termination),
+        .USB3_1_PHY_Top_PowerDown(power_down),
+        .USB3_1_PHY_Top_ElasticityBufferMode(1'b0),
+        .USB3_1_PHY_Top_PipeTxDataK(tx_k),
+        .USB3_1_PHY_Top_Rate(1'b0),
+        .USB3_1_PHY_Top_LTSSM_is_Training(1'b0));
+`else
+    wire [3:0] g2_diag = 4'd0;
     SerDes_Top u_serdes (
 `ifdef FREF_SEL
         // FREF_SEL: fabric reference clock (PLLA 125 MHz from sys_clk) into the quad's REFCLK1 fabric inputs
@@ -259,6 +297,7 @@ module top (
         .USB3_0_PHY_Top_TxOnesZeros(1'b0),
         .USB3_0_PHY_Top_PowerDown(power_down),
         .USB3_0_PHY_Top_ElasticityBufferMode(1'b0));
+`endif
 
     // pclk-domain reset: held for 4096 pclk after phy_resetn (synchronised)
     reg [2:0] prn_s = 3'd0;
@@ -399,7 +438,7 @@ module top (
 `elsif FORCE_DET
         dbg_upar[5], dbg_upar[2], 2'b0, fd_st, dbg_rxdet, fd_detrx, c_swren, // [111:96]
 `else
-        dbg_upar[5], dbg_upar[2], 4'b0, usb_dm_s[1], usb_dp_s[1], c_swren, // [111:96] (upar diag: ready levels, D-/D+ levels [105:104], master writes)
+        dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], c_swren, // [111:96] (upar diag: ready levels, GEN2 PHY sticky flags [109:106], D-/D+ levels [105:104], master writes)
 `endif
         cnt_trans,                                              // [95:88]
         1'b0, dev_address,                                      // [87:80]
@@ -484,9 +523,15 @@ module top (
         if (rearm) begin dph_seen <= 1'b0; tmode_p <= tmode; end
         else if (rx_hp_valid && rx_hp_hdr[4:0] == 5'h08) dph_seen <= 1'b1;
     end
+`ifdef GEN2_PHY
+    // GEN2 builds: mode 3 triggers on entry to Polling.Active instead (the first TS1 of the partner as this PHY presents them)
+    wire t_ev3 = ltssm_state == 5'd8 && st_q != 5'd8;
+`else
+    wire t_ev3 = dbg_event;
+`endif
     wire t_ev = tmode_p == 2'd0 ? (rx_hp_valid && dph_seen) :
                 tmode_p == 2'd2 ? dpp_err :
-                                  dbg_event;
+                                  t_ev3;
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
     reg  [75:0] tbuf [0:1023];
     reg  [9:0]  twp = 10'd0, tpost = 10'd0;

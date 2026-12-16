@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_lfps.veryl
+ * @brief LFPS signalling of a SuperSpeedPlus upstream port: Polling.LFPS
+ *        bursts with tRepeat coding (SCD1/SCD2, 6.9.4) and LFPS based PWM
+ *        messages (LBPM, 6.9.5), transmit and receive.
+ *
+ * Time base: 100 ns ticks from CLK_HZ (fractional divider). Transmit:
+ *   - Polling.LFPS: tBurst 1.0 us; tRepeat 10 us (plain), 7.5 us ('0'),
+ *     12.5 us ('1'); SCD patterns LSb first, back to back (Figure 6-36 b)
+ *   - LBPM: delimiter (2.2 us LFPS, 2.2 us EI), 8 bits LSb first, tPWM
+ *     2.2 us with 0.7 us ('0') / 1.5 us ('1') of LFPS, one delimiter between
+ *     consecutive messages
+ * Receive (from RxElecIdle, synchronised here): burst length and start-to-
+ * start period classify every burst; Polling.LFPS bits (tRepeat 6..9 /
+ * 11..14 us) feed the SCD detector, LBPS bursts (0.45..0.85 / 1.28..1.85 us)
+ * after a delimiter (1.8..2.6 us) assemble an LBPM.
+ * i_tx_mode changes take effect at the next burst / bit boundary.
+ */
+module Usb3G2Lfps #(
+    param CLK_HZ: u32 = 125_000_000,
+) (
+    i_clk: input clock,
+    i_rst: input reset,
+
+    i_rx_elecidle: input logic, // PHY RxElecIdle, asynchronous
+
+    i_tx_mode: input logic<3>, // 0 off, 1 Polling.LFPS plain, 2 SCD1, 3 SCD2, 4 LBPM (i_lbpm_tx), 5 LFPS on
+    i_lbpm_tx: input logic<8>,
+
+    o_lfps         : output logic, // LFPS on the line (TxElecIdle 0 in P2)
+    o_tx_burst_done: output logic, // one clock: a Polling.LFPS burst ended (modes 1..3)
+    o_tx_scd_done  : output logic, // one clock: the 4th bit of an SCD pattern ended
+    o_tx_lbpm_done : output logic, // one clock: 8 bits of an LBPM sent
+
+    o_rx_present   : output logic   , // LFPS present now
+    o_rx_burst     : output logic   , // one clock: a Polling.LFPS-class burst (0.3..3 us) ended
+    o_rx_bit_valid : output logic   , // one clock: tRepeat of the previous burst decoded (at a burst start)
+    o_rx_bit       : output logic   ,
+    o_rx_scd1      : output logic   , // one clock: the last 4 bits were SCD1
+    o_rx_scd2      : output logic   ,
+    o_rx_lbpm_valid: output logic   , // one clock: an LBPM assembled
+    o_rx_lbpm      : output logic<8>,
+) {
+    // ---------------------------------------------------------------- 100 ns tick
+    var acc : logic<32>;
+    var tick: logic    ;
+    always_ff {
+        if_reset {
+            acc  = 0;
+            tick = 0;
+        } else if acc + 10_000_000 >= CLK_HZ {
+            acc  = acc + 10_000_000 - CLK_HZ;
+            tick = 1;
+        } else {
+            acc  = acc + 10_000_000;
+            tick = 0;
+        }
+    }
+
+    // ---------------------------------------------------------------- transmit
+    const T_BURST  : u32 = 10; // 1.0 us
+    const T_PLAIN  : u32 = 100; // tRepeat 10 us
+    const T_BIT0   : u32 = 75; // 7.5 us
+    const T_BIT1   : u32 = 125; // 12.5 us
+    const T_PWM    : u32 = 22; // 2.2 us
+    const T_PWM_ON0: u32 = 7; // 0.7 us
+    const T_PWM_ON1: u32 = 15; // 1.5 us
+
+    var tx_t    : logic<8>; // ticks into the current burst period / PWM slot
+    var tx_bit  : logic<4>; // bit index: SCD 0..3, LBPM 0 = start delimiter, 1..8 = bits
+    var tx_on   : logic   ;
+    var tx_mode : logic<3>; // mode latched at the slot boundary
+    var tx_len  : logic<8>; // period of the current slot
+    var tx_onlen: logic<8>; // LFPS length within it
+
+    assign o_lfps = tx_on;
+
+    always_ff {
+        if_reset {
+            tx_t            = 0;
+            tx_bit          = 0;
+            tx_on           = 0;
+            tx_mode         = 0;
+            tx_len          = 0;
+            tx_onlen        = 0;
+            o_tx_burst_done = 0;
+            o_tx_scd_done   = 0;
+            o_tx_lbpm_done  = 0;
+        } else {
+            o_tx_burst_done = 0;
+            o_tx_scd_done   = 0;
+            o_tx_lbpm_done  = 0;
+            if i_tx_mode == 5 {
+                tx_on   = 1;
+                tx_mode = 5;
+                tx_t    = 0;
+                tx_bit  = 0;
+            } else if tx_mode == 0 || tx_mode == 5 {
+                // idle: start a slot when a mode is requested
+                tx_on = 0;
+                if i_tx_mode != 0 && tick {
+                    tx_mode = i_tx_mode;
+                    tx_t    = 0;
+                    tx_bit  = 0;
+                    tx_on   = 1;
+                    case i_tx_mode {
+                        1: {
+                            tx_len   = T_PLAIN as 8;
+                            tx_onlen = T_BURST as 8;
+                        }
+                        2: {
+                            tx_len   = T_BIT0 as 8; // SCD1 bit 0 = 0
+                            tx_onlen = T_BURST as 8;
+                        }
+                        3: {
+                            tx_len   = T_BIT1 as 8; // SCD2 bit 0 = 1
+                            tx_onlen = T_BURST as 8;
+                        }
+                        default: {
+                            tx_len   = (2 * T_PWM) as 8; // delimiter
+                            tx_onlen = T_PWM as 8;
+                        }
+                    }
+                }
+            } else if tick {
+                tx_t = tx_t + 1;
+                if tx_t + 1 == tx_onlen {
+                    tx_on = 0;
+                    if tx_mode != 4 {
+                        o_tx_burst_done = 1;
+                    }
+                }
+                if tx_t + 1 == tx_len {
+                    // slot boundary
+                    var nb  : logic<4>;
+                    var bitv: logic   ;
+                    var done: logic   ;
+                    done = 0;
+                    nb   = tx_bit + 1;
+                    if tx_mode == 4 {
+                        if tx_bit == 8 {
+                            o_tx_lbpm_done = 1;
+                            nb             = 0;
+                            done           = 1;
+                        }
+                    } else if tx_mode == 1 {
+                        nb   = 0;
+                        done = 1;
+                    } else if tx_bit == 3 {
+                        o_tx_scd_done = 1;
+                        nb            = 0;
+                        done          = 1;
+                    }
+                    tx_t   = 0;
+                    tx_bit = nb;
+                    if done && i_tx_mode != tx_mode {
+                        // mode change (or stop) at the pattern boundary
+                        tx_mode = i_tx_mode;
+                        tx_on   = i_tx_mode != 0 && i_tx_mode != 5;
+                        case i_tx_mode {
+                            1: {
+                                tx_len   = T_PLAIN as 8;
+                                tx_onlen = T_BURST as 8;
+                            }
+                            2: {
+                                tx_len   = T_BIT0 as 8;
+                                tx_onlen = T_BURST as 8;
+                            }
+                            3: {
+                                tx_len   = T_BIT1 as 8;
+                                tx_onlen = T_BURST as 8;
+                            }
+                            4: {
+                                tx_len   = (2 * T_PWM) as 8;
+                                tx_onlen = T_PWM as 8;
+                            }
+                            default: {}
+                        }
+                    } else {
+                        tx_on = 1;
+                        case tx_mode {
+                            1: {
+                                tx_len   = T_PLAIN as 8;
+                                tx_onlen = T_BURST as 8;
+                            }
+                            2, 3: {
+                                // SCD1 0010 / SCD2 1101, LSb first: bit nb
+                                bitv     = if tx_mode == 2 ? (nb == 2) : (nb != 1);
+                                tx_len   = if bitv ? T_BIT1 as 8 : T_BIT0 as 8;
+                                tx_onlen = T_BURST as 8;
+                            }
+                            default: {
+                                if nb == 0 {
+                                    tx_len   = (2 * T_PWM) as 8;
+                                    tx_onlen = T_PWM as 8;
+                                } else {
+                                    bitv     = i_lbpm_tx[nb - 1];
+                                    tx_len   = T_PWM as 8;
+                                    tx_onlen = if bitv ? T_PWM_ON1 as 8 : T_PWM_ON0 as 8;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- receive
+    var ei_sync: logic<2>;
+    var ei     : logic   ;
+    var ei_d   : logic   ;
+    assign ei           = ei_sync[1];
+    assign o_rx_present = !ei;
+
+    var low_t   : logic<9>; // ticks of LFPS in the current burst (saturating)
+    var period_t: logic<9>; // ticks since the previous burst start (saturating)
+    var prev_pol: logic   ; // the previous burst was a Polling.LFPS-class burst
+    var hist    : logic<4>; // last decoded Polling.LFPS bits, oldest in [3]
+    var hist_n  : logic<3>; // valid bits in hist (saturating at 4)
+    var lb_state: logic<4>; // 0 idle, 1..8 collecting bit (n-1), 9 complete
+    var lb_sr   : logic<8>;
+
+    always_ff {
+        if_reset {
+            ei_sync         = 2'b11;
+            ei_d            = 1;
+            low_t           = 0;
+            period_t        = 9'h1FF;
+            prev_pol        = 0;
+            hist            = 0;
+            hist_n          = 0;
+            lb_state        = 0;
+            lb_sr           = 0;
+            o_rx_burst      = 0;
+            o_rx_bit_valid  = 0;
+            o_rx_bit        = 0;
+            o_rx_scd1       = 0;
+            o_rx_scd2       = 0;
+            o_rx_lbpm_valid = 0;
+            o_rx_lbpm       = 0;
+        } else {
+            var bit_ok         : logic;
+            var bit_v          : logic;
+            var is_pol         : logic;
+            var is_lb0         : logic;
+            var is_lb1         : logic;
+            var is_del         : logic;
+            ei_sync         = {ei_sync[0], i_rx_elecidle};
+            ei_d            = ei;
+            o_rx_burst      = 0;
+            o_rx_bit_valid  = 0;
+            o_rx_scd1       = 0;
+            o_rx_scd2       = 0;
+            o_rx_lbpm_valid = 0;
+            if tick {
+                if !ei && low_t != 9'h1FF {
+                    low_t = low_t + 1;
+                }
+                if period_t != 9'h1FF {
+                    period_t = period_t + 1;
+                }
+            }
+            if ei_d && !ei {
+                // burst start: tRepeat of the previous (Polling-class) burst
+                bit_ok = prev_pol && ((period_t >= 55 && period_t <= 95) || (period_t >= 105 && period_t <= 145));
+                bit_v  = period_t >= 105;
+                if bit_ok {
+                    o_rx_bit_valid = 1;
+                    o_rx_bit       = bit_v;
+                    hist           = {hist[2:0], bit_v};
+                    if hist_n != 4 {
+                        hist_n = hist_n + 1;
+                    }
+                    if hist_n >= 3 {
+                        o_rx_scd1 = {hist[2:0], bit_v} == 4'b0010;
+                        o_rx_scd2 = {hist[2:0], bit_v} == 4'b1011;
+                    }
+                } else {
+                    hist_n = 0;
+                }
+                period_t = 0;
+                low_t    = 0;
+            }
+            if !ei_d && ei {
+                // burst end: classify by length (ticks of 100 ns)
+                is_pol     = low_t >= 3 && low_t <= 30;
+                is_lb0     = low_t >= 4 && low_t <= 9;
+                is_lb1     = low_t >= 12 && low_t <= 18;
+                is_del     = low_t >= 19 && low_t <= 26;
+                o_rx_burst = is_pol;
+                prev_pol   = is_pol;
+                if is_del {
+                    lb_state = 1;
+                } else if lb_state != 0 && (is_lb0 || is_lb1) {
+                    lb_sr = {is_lb1, lb_sr[7:1]};
+                    if lb_state == 8 {
+                        o_rx_lbpm_valid = 1;
+                        o_rx_lbpm       = {is_lb1, lb_sr[7:1]};
+                        lb_state        = 0; // the next delimiter restarts
+                    } else {
+                        lb_state = lb_state + 1;
+                    }
+                } else {
+                    lb_state = 0;
+                }
+            }
+            // a long silence ends any message
+            if ei && period_t == 9'h1FF {
+                lb_state = 0;
+                hist_n   = 0;
+                prev_pol = 0;
+            }
+        }
+    }
+}

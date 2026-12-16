@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_scrambler.veryl
+ * @brief 8-symbol/clock USB 3.2 Gen2 (128b/132b) (de)scrambler, 6.3.2.3.
+ *
+ * One 64-bit PIPE word (half a block, symbol 0 in bits [7:0]) per clock. The
+ * block layer decides per word how the LFSR is used; the rules of 6.3.2.3
+ * reduce to "all symbols of a word advance, or none" plus per-symbol bypass:
+ *   - Data Block: all symbols scrambled, LFSR advances
+ *   - TS1/TS2/TSEQ: symbol 0 bypassed, 1..13 scrambled, 14/15 bypassed when
+ *     they carry DC-balance symbols; LFSR advances for every symbol
+ *   - SKP OS: bypassed, LFSR frozen (receivers: symbol 0 of the control
+ *     block SKP/SKPEND -> no advance for the block)
+ *   - SDS: bypassed, advances
+ *   - SYNC: bypassed; LFSR re-seeded after its last symbol (i_init)
+ * The same module serves both directions. o_data is combinational from
+ * i_data and the state; the state moves at the clock edge when i_valid is set.
+ */
+module Usb3G2Scrambler (
+    i_clk    : input  clock    ,
+    i_rst    : input  reset    ,
+    i_valid  : input  logic    , // consume this word
+    i_advance: input  logic    , // LFSR advances 64 shifts over this word
+    i_bypass : input  logic<8> , // per symbol: pass through unscrambled
+    i_init   : input  logic    , // re-seed after this word (last word of a SYNC OS)
+    i_data   : input  logic<64>,
+    o_data   : output logic<64>,
+    o_lfsr   : output logic<23>, // state before this word (SKP OS seed bytes, debug)
+) {
+    import usb3_g2_pkg::*;
+
+    var lfsr: logic<23>;
+    assign o_lfsr = lfsr;
+
+    var mask: logic<64>;
+    assign mask = lfsr23_mask64(lfsr);
+    always_comb {
+        for i in 0..8 {
+            o_data[i * 8+:8] = if (i_bypass[i] || !i_advance) ? i_data[i * 8+:8] : i_data[i * 8+:8] ^ mask[i * 8+:8];
+        }
+    }
+
+    always_ff {
+        if_reset {
+            lfsr = LFSR23_INIT;
+        } else if i_valid {
+            if i_init {
+                lfsr = LFSR23_INIT;
+            } else if i_advance {
+                lfsr = lfsr23_adv64(lfsr);
+            }
+        }
+    }
+}
