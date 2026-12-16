@@ -38,6 +38,7 @@ if {$FREF ne ""} { append defs "`define FREF_SEL 3'd$FREF\n" }
 if {[info exists ::env(FORCE_TX)] && $::env(FORCE_TX) eq "1"} { append defs "`define FORCE_TX\n" }
 if {$LANE eq "2ln"} { append defs "`define TWO_LANES\n" }
 if {$GEN2} { append defs "`define GEN2_PHY\n" }
+if {[info exists ::env(G2_TRAIN_ALWAYS)] && $::env(G2_TRAIN_ALWAYS) eq "1"} { append defs "`define G2_TRAIN_ALWAYS\n" }
 if {[info exists ::env(FORCE_DET)] && $::env(FORCE_DET) eq "1"} { append defs "`define FORCE_DET\n" }
 if {[info exists ::env(LTSSM_LOW_PD)] && $::env(LTSSM_LOW_PD) ne ""} { append defs "`define LTSSM_LOW_PD 2'd$::env(LTSSM_LOW_PD)\n`define LTSSM_RXDET_PD 2'd$::env(LTSSM_RXDET_PD)\n`define RXDET_ASSUME_US $::env(RXDET_ASSUME_US)\n`define POLL_LFPS_P2 $::env(POLL_LFPS_P2)\n`define POLL_LFPS_BLIND_US $::env(POLL_LFPS_BLIND_US)\n" }
 if {[info exists ::env(LFPS_DIAG)] && $::env(LFPS_DIAG) eq "1"} { append defs "`define LFPS_DIAG\n" }
@@ -67,7 +68,7 @@ if {$REF} {
     add_file -type verilog [file normalize ${SRC_DIR}/top.v]
     add_file -type verilog [file normalize ${RTL_DIR}/uart/uart_tx.sv]
     # USB 3.0 core (rtl/usb3, Veryl output - run `veryl build` there after edits)
-    set core_files [expr {$GEN2 ? {usb3_g2_pkg usb3_g2_scrambler usb3_g2_lfps usb3_g2_tx_block usb3_g2_rx_block usb3_g2_ltssm usb3_g2_top}
+    set core_files [expr {$GEN2 ? {usb3_pkg usb3_crc_pkg usb3_g2_pkg usb3_g2_scrambler usb3_g2_lfps usb3_g2_tx_block usb3_g2_rx_block usb3_g2_ltssm usb3_g2_tx_framer usb3_g2_rx_parser usb3_g2_dpp_adapt usb3_link usb3_g2_top usb3_descriptor_rom usb3_device}
                                 : {usb3_pkg usb3_crc_pkg usb3_scrambler usb3_rx_fifo usb3_rx_parser usb3_tx_framer usb3_ltssm usb3_link usb3_top usb3_descriptor_rom usb3_device}}]
     foreach f $core_files {
         add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv]

@@ -64,6 +64,7 @@ module Usb3Device #(
     i_dpp_rd     : input  logic    ,
     i_dpp_addr   : input  logic<13>,
     o_dpp_data   : output logic<32>,
+    o_dpp_data64 : output logic<64>, // Gen2 framer: the 64-bit word at i_dpp_addr[12:1] (i_dpp_addr[0] ignored)
 
     // ---- status ----
     o_configured: output logic    ,
@@ -102,29 +103,45 @@ module Usb3Device #(
     // framer read address map (words): EP1 IN buffers 0x0000-0x0FFF, ROM 0x1000 (ROM_BASE), small_r 0x1800
 
     // ---------------------------------------------------------------- memories
-    var in_ram  : logic<32> [IN_BUFS * 256]; // EP1 IN packet buffers
-    var out_ram : logic<32> [256]          ; // EP1 OUT packet buffer
-    var rom_q   : logic<32>                ;
-    var rom_addr: logic<8>                 ;
+    var in_ram_lo: logic<32> [IN_BUFS * 128]; // EP1 IN packet buffers, even words
+    var in_ram_hi: logic<32> [IN_BUFS * 128]; // odd words (read together for the 64-bit port)
+    var out_ram  : logic<32> [256]          ; // EP1 OUT packet buffer
+    var rom_q    : logic<32>                ;
+    var rom_q_lo : logic<32>                ;
+    var rom_q_hi : logic<32>                ;
 
-    inst u_rom: Usb3DescriptorRom #(
+    inst u_rom_lo: Usb3DescriptorRom #(
         VENDOR_ID : VENDOR_ID ,
         PRODUCT_ID: PRODUCT_ID,
     ) (
-        i_addr: rom_addr,
-        o_data: rom_q   ,
+        i_addr: {i_dpp_addr[7:1], 1'b0},
+        o_data: rom_q_lo               ,
     );
-    assign rom_addr = i_dpp_addr[7:0];
+    inst u_rom_hi: Usb3DescriptorRom #(
+        VENDOR_ID : VENDOR_ID ,
+        PRODUCT_ID: PRODUCT_ID,
+    ) (
+        i_addr: {i_dpp_addr[7:1], 1'b1},
+        o_data: rom_q_hi               ,
+    );
+    assign rom_q = if i_dpp_addr[0] ? rom_q_hi : rom_q_lo;
 
     var small_r: logic<32>;
+    var ram_lo : logic<32>;
+    var ram_hi : logic<32>;
+    assign ram_lo = in_ram_lo[i_dpp_addr[11:1]];
+    assign ram_hi = in_ram_hi[i_dpp_addr[11:1]];
     always_ff {
         if i_dpp_rd {
             if i_dpp_addr[12:11] == 2'b11 {
-                o_dpp_data = small_r;
+                o_dpp_data   = small_r;
+                o_dpp_data64 = {32'h0, small_r};
             } else if i_dpp_addr[12] {
-                o_dpp_data = rom_q;
+                o_dpp_data   = rom_q;
+                o_dpp_data64 = {rom_q_hi, rom_q_lo};
             } else {
-                o_dpp_data = in_ram[i_dpp_addr[11:0]];
+                o_dpp_data   = if i_dpp_addr[0] ? ram_hi : ram_lo;
+                o_dpp_data64 = {ram_hi, ram_lo};
             }
         }
     }
@@ -626,14 +643,22 @@ module Usb3Device #(
             // (flush is cleared by new data and by the close it causes: once set it used to stay
             // set, so every later one-clock gap in the stream closed a short packet)
             if tx_ww {
-                in_ram[{in_fill, in_wptr[9:2]}] = i_txw_data;
-                in_wptr                         = in_wptr + 4;
-                idle_cnt                        = 0;
-                flush                           = 0;
+                if in_wptr[2] {
+                    in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                } else {
+                    in_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                }
+                in_wptr  = in_wptr + 4;
+                idle_cnt = 0;
+                flush    = 0;
             } else if tx_we {
                 in_word[in_wptr[1:0] * 8+:8] = i_tx_data;
                 if in_wptr[1:0] == 3 {
-                    in_ram[{in_fill, in_wptr[9:2]}] = {i_tx_data, in_word[23:0]};
+                    if in_wptr[2] {
+                        in_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                    } else {
+                        in_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                    }
                 }
                 in_wptr  = in_wptr + 1;
                 idle_cnt = 0;
@@ -649,7 +674,11 @@ module Usb3Device #(
             }
             if !tx_any && in_close && !in_ready[in_fill] {
                 if in_wptr[1:0] != 0 {
-                    in_ram[{in_fill, in_wptr[9:2]}] = in_word; // partial last word
+                    if in_wptr[2] {
+                        in_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; // partial last word
+                    } else {
+                        in_ram_lo[{in_fill, in_wptr[9:3]}] = in_word;
+                    }
                 }
                 in_len[in_fill]   = in_wptr;
                 in_ready[in_fill] = 1;

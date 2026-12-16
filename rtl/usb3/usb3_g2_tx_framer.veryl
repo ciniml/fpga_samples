@@ -64,33 +64,44 @@ module Usb3G2TxFramer (
     var state: State;
 
     // ---------------------------------------------------------------- symbol shifter
-    var sbuf  : logic<128>;
-    var cnt   : logic<5>  ; // symbols held (0..16)
-    var pop   : logic     ;
-    var cnt_pp: logic<5>  ; // after this clock's pop
-    var buf_pp: logic<128>;
-    var idle8 : logic<64> ;
-    assign idle8   = {G2_IDLE repeat 8};
-    assign pop     = cnt >= 8 && i_pop;
-    assign cnt_pp  = if pop ? cnt - 8 : cnt;
-    assign buf_pp  = if pop ? {64'd0, sbuf[127:64]} : sbuf;
-    assign o_valid = cnt >= 8;
-    assign o_data  = if cnt >= 8 ? sbuf[63:0] : idle8;
-    assign o_busy  = state != State::Idle || cnt != 0;
+    // The block layer takes 8 symbols every clock once a word is offered and
+    // transmits Logical Idle otherwise; an Idle word inside a packet would
+    // corrupt it. Some stages push only 4 symbols (DPPSTART, CRC-32), so a
+    // packet starts leaving only when 24 symbols are buffered (or it is
+    // complete), and from then on the buffer never runs dry (deficit <= 8).
+    // A new packet is only started with an empty buffer.
+    var sbuf      : logic<256>;
+    var cnt       : logic<6>  ; // symbols held (0..32)
+    var pop       : logic     ;
+    var cnt_pp    : logic<6>  ; // after this clock's pop
+    var buf_pp    : logic<256>;
+    var idle8     : logic<64> ;
+    var pkt_active: logic     ; // a packet is being built (its symbols are not all in the buffer yet)
+    var started   : logic     ; // the packet in the buffer has begun to leave
+    assign idle8      = {G2_IDLE repeat 8};
+    assign pkt_active = state != State::Idle;
+    assign o_valid    = cnt >= 8 && (started || !pkt_active || cnt >= 24);
+    assign pop        = o_valid && i_pop;
+    assign cnt_pp     = if pop ? cnt - 8 : cnt;
+    assign buf_pp     = if pop ? {64'd0, sbuf[255:64]} : sbuf;
+    assign o_data     = if o_valid ? sbuf[63:0] : idle8;
+    assign o_busy     = pkt_active || cnt != 0;
 
-    // chunk to push this clock
-    var push_n: logic<4> ; // 0..8 symbols
-    var push_d: logic<64>;
+    // chunk to push this clock (up to 12 symbols: a 4-symbol stage plus the pad to a word boundary)
+    var push_n: logic<4> ; // 0..12 symbols
+    var push_d: logic<96>;
     var room  : logic    ; // 8 symbols fit after the pop
-    assign room = cnt_pp <= 8;
+    var pad_n : logic<4> ; // Idle symbols that complete the word after a 4-symbol push
+    assign room  = cnt_pp <= 24;
+    assign pad_n = {1'b0, 3'd4 - cnt_pp[2:0]};
 
-    var buf_nx: logic<128>;
+    var buf_nx: logic<256>;
     always_comb {
         buf_nx = buf_pp;
-        for j in 0..16 {
-            var jj: logic<5>;
+        for j in 0..32 {
+            var jj: logic<6>;
             jj = j;
-            if jj >= cnt_pp && jj <: cnt_pp + {1'b0, push_n} {
+            if jj >= cnt_pp && jj <: cnt_pp + {2'b0, push_n} {
                 buf_nx[j * 8+:8] = push_d[(jj - cnt_pp) * 8+:8];
             }
         }
@@ -163,17 +174,17 @@ module Usb3G2TxFramer (
         adv        = 0;
         case state {
             State::Idle: {
-                if i_enable && room {
+                if i_enable && cnt_pp == 0 {
                     if i_lc_valid {
                         start_lc   = 1;
                         o_lc_ready = 1;
                         push_n     = 8;
-                        push_d     = {lcw_c, lcw_c, G2_EPF, G2_SLC, G2_SLC, G2_SLC};
+                        push_d     = {32'd0, lcw_c, lcw_c, G2_EPF, G2_SLC, G2_SLC, G2_SLC};
                     } else if i_hp_valid {
                         start_hp   = 1;
                         o_hp_ready = 1;
                         push_n     = 8;
-                        push_d     = {i_hp_hdr[31:0], G2_EPF, fsym, fsym, fsym};
+                        push_d     = {32'd0, i_hp_hdr[31:0], G2_EPF, fsym, fsym, fsym};
                     }
                 }
             }
@@ -181,7 +192,7 @@ module Usb3G2TxFramer (
                 if room {
                     adv    = 1;
                     push_n = 8;
-                    push_d = hdr[95:32];
+                    push_d = {32'd0, hdr[95:32]};
                 }
             }
             State::Hp2: {
@@ -189,10 +200,10 @@ module Usb3G2TxFramer (
                     adv = 1;
                     if has_dpp {
                         push_n = 8;
-                        push_d = {hdr[63:48], hdr[63:48], lcw, ~crc16_fin}; // Length Field Replica = Data Length (DW1[31:16]) twice
+                        push_d = {32'd0, hdr[63:48], hdr[63:48], lcw, ~crc16_fin}; // Length Field Replica = Data Length (DW1[31:16]) twice
                     } else {
-                        push_n = 4;
-                        push_d = {32'd0, lcw, ~crc16_fin};
+                        push_n = 4 + pad_n; // last stage: pad the word with Idle
+                        push_d = {idle8, lcw, ~crc16_fin};
                     }
                 }
             }
@@ -200,35 +211,35 @@ module Usb3G2TxFramer (
                 if room {
                     adv    = 1;
                     push_n = 4;
-                    push_d = {32'd0, G2_EPF, G2_SDP, G2_SDP, G2_SDP};
+                    push_d = {64'd0, G2_EPF, G2_SDP, G2_SDP, G2_SDP};
                 }
             }
             State::DppData: {
                 if room && dsrc_v {
                     adv    = 1;
                     push_n = dn;
-                    push_d = dsrc;
+                    push_d = {32'd0, dsrc};
                 }
             }
             State::DppCrc: {
                 if room {
                     adv    = 1;
                     push_n = 4;
-                    push_d = {32'd0, ~crc32};
+                    push_d = {64'd0, ~crc32};
                 }
             }
             State::DppEnd: {
                 if room {
                     adv    = 1;
-                    push_n = 4;
-                    push_d = {32'd0, G2_EPF, G2_END, G2_END, G2_END};
+                    push_n = 4 + pad_n; // last stage: pad the word with Idle
+                    push_d = {idle8, G2_EPF, G2_END, G2_END, G2_END};
                 }
             }
             State::Flush: {
-                // pad the last word with Logical Idle
-                if cnt_pp != 0 && cnt_pp <: 8 {
-                    push_n = 8 - cnt_pp[3:0];
-                    push_d = idle8;
+                // (the last stages pad themselves; kept for safety)
+                if cnt_pp[2:0] != 0 {
+                    push_n = {1'b0, 3'd0 - cnt_pp[2:0]};
+                    push_d = {32'd0, idle8};
                 }
             }
             default: {}
@@ -247,6 +258,7 @@ module Usb3G2TxFramer (
             state   = State::Idle;
             sbuf    = 0;
             cnt     = 0;
+            started = 0;
             hdr     = 0;
             lcw     = 0;
             has_dpp = 0;
@@ -261,11 +273,18 @@ module Usb3G2TxFramer (
             words   = 0;
         } else {
             sbuf = buf_nx;
-            cnt  = cnt_pp + {1'b0, push_n};
+            cnt  = cnt_pp + {2'b0, push_n};
+            if pop && pkt_active {
+                started = 1;
+            }
+            if cnt_pp + {2'b0, push_n} == 0 {
+                started = 0;
+            }
             if !i_enable {
-                sbuf  = 0;
-                cnt   = 0;
-                state = State::Idle;
+                sbuf    = 0;
+                cnt     = 0;
+                started = 0;
+                state   = State::Idle;
             }
             rd_pend = o_dpp_rd;
             if o_dpp_rd {
@@ -339,7 +358,7 @@ module Usb3G2TxFramer (
                     }
                 }
                 State::Flush: {
-                    if cnt_pp == 0 {
+                    if cnt_pp[2:0] == 0 {
                         state = State::Idle;
                     }
                 }

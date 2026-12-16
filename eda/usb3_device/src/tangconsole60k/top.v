@@ -248,7 +248,12 @@ module top (
     wire [3:0] g2_diag = g2_lfps_dbg[7:4];   // status word [109:106]: SCD received, SCD2 received, LBPM matched, PHY Ready LBPM seen (current state)
     // the PHY's training hint: asserted while the LTSSM trains the link (Polling / Recovery / Hot Reset, not in U0 and not
     // while signalling with LFPS); the meaning of the port is not documented, this is the natural reading
-    wire g2_training = g2_ltssm_state >= 5'd7 && g2_ltssm_state != 5'd11 && g2_ltssm_state <= 5'd18;
+    wire g2_training_c = g2_ltssm_state >= 5'd7 && g2_ltssm_state != 5'd11 && g2_ltssm_state <= 5'd18;
+`ifdef G2_TRAIN_LTSSM
+    wire g2_training = g2_training_c;   // (the PHY stops descrambling data blocks when this drops: the host's Idle came out as scrambled garbage in U0)
+`else
+    wire g2_training = 1'b1;            // held high: the PHY then scrambles / descrambles everything (TS1/TS2 and U0 data alike), confirmed 2026-12-17
+`endif
     SerDes_Top u_serdes (
         .dbg_ei(dbg_ei), .dbg_rxdet(dbg_rxdet), .dbg_life_clk(dbg_life_clk), .dbg_drp_clk(dbg_drp_clk), .dbg_upar(dbg_upar), .dbg_cmu_ok(dbg_cmu_ok), .dbg_rx_lock(dbg_rx_lock), .dbg_rstn(dbg_rstn), .dbg_astat(dbg_astat), .dbg_lane_stat(dbg_lane_stat),
         .USB3_1_PHY_Top_pclk(pclk),
@@ -331,7 +336,7 @@ module top (
     wire rx_hp_valid; wire [95:0] rx_hp_hdr;
     wire dpp_start, dpp_valid, dpp_end, dpp_err; wire [31:0] dpp_data; wire [3:0] dpp_be;
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
-    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata;
+    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [3:0] g2_dbg_parser;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
@@ -346,18 +351,30 @@ module top (
         .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1),
         .o_ltssm_state(g2_ltssm_state), .o_in_u0(g2_in_u0), .o_lfps_dbg(g2_lfps_dbg), .o_lfps_mon(g2_lfps_mon),
         .o_rx_valid(g2_rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(g2_rx_ts_valid), .o_rx_ts_type(g2_rx_ts_type), .o_rx_ts_cfg(g2_rx_ts_cfg),
-        .o_rx_sync(g2_rx_sync), .o_rx_skp(g2_rx_skp), .o_rx_sds(g2_rx_sds), .o_rx_bad(g2_rx_bad));
+        .o_rx_sync(g2_rx_sync), .o_rx_skp(g2_rx_skp), .o_rx_sds(g2_rx_sds), .o_rx_bad(g2_rx_bad),
+        .o_rx_hp_valid(rx_hp_valid), .o_rx_hp_hdr(rx_hp_hdr),
+        .o_dpp_start(dpp_start), .o_dpp_valid(dpp_valid), .o_dpp_data(dpp_data), .o_dpp_be(dpp_be), .o_dpp_end(dpp_end), .o_dpp_err(dpp_err),
+        .i_tx_hp_valid(tx_hp_valid), .i_tx_hp_hdr(tx_hp_hdr), .i_tx_dpp(tx_dpp), .i_tx_dpp_len(tx_dpp_len), .i_tx_dpp_base(tx_dpp_base),
+        .o_tx_hp_ready(tx_hp_ready), .o_tx_hp_idle(tx_hp_idle),
+        .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_rdata64),
+        .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_configured(link_configured), .o_dbg_parser(g2_dbg_parser));
     assign u3_tx_data = 32'd0; assign u3_tx_k = 4'd0; assign u3_tx_elecidle = g2_tx_elecidle; assign u3_tx_detectrx = g2_tx_detectrx;
     assign u3_power_down = g2_power_down; assign u3_rx_polarity = 1'b0; assign u3_rx_termination = g2_rx_termination;
     assign ltssm_state = g2_ltssm_state; assign in_u0 = g2_in_u0;
-    reg g2_in_u0_q = 1'b0; always @(posedge pclk) g2_in_u0_q <= g2_in_u0;
-    assign u0_entry = g2_in_u0 && !g2_in_u0_q; assign hot_reset = 1'b0; assign warm_reset = 1'b0; assign link_configured = 1'b0;
-    assign rx_hp_valid = 1'b0; assign rx_hp_hdr = 96'd0;
-    assign dpp_start = 1'b0; assign dpp_valid = 1'b0; assign dpp_end = 1'b0; assign dpp_err = 1'b0; assign dpp_data = 32'd0; assign dpp_be = 4'd0;
-    assign tx_hp_valid = 1'b0; assign tx_dpp = 1'b0; assign tx_hp_ready = 1'b0; assign tx_hp_idle = 1'b1; assign tx_hp_hdr = 96'd0; assign tx_dpp_len = 11'd0; assign tx_dpp_base = 13'd0;
-    assign dpp_rd = 1'b0; assign dpp_addr = 13'd0; assign dpp_rdata = 32'd0;
-    assign dev_configured = 1'b0; assign dev_reset = 1'b0; assign dbg_event = 1'b0; assign dbg_strobe = 1'b0; assign dbg_state = 64'd0; assign dev_address = 7'd0; assign vendor_reg = 16'd0;
-    assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0;
+    assign dpp_rdata = 32'd0;
+
+    Usb3Device #(.CLK_PER_US(156), .STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
+        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+        .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
+        .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
+        .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
+        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(), .o_dpp_data64(dpp_rdata64),
+        .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(dbg_event), .o_dbg_strobe(dbg_strobe), .o_dbg_state(dbg_state),
+        .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h03}),
+        .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),
+        .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
+        .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
+        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
 `else
     Usb3Top #(
 `ifdef LTSSM_LOW_PD
@@ -381,7 +398,7 @@ module top (
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
-        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata),
+        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata), .o_dpp_data64(),
         .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(dbg_event), .o_dbg_strobe(dbg_strobe), .o_dbg_state(dbg_state),
         .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h03}),
         .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),

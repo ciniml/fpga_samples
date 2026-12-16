@@ -40,7 +40,11 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
         .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle), .i_power_present(1'b1),
         .o_ltssm_state(st), .o_in_u0(in_u0), .o_lfps_dbg(lfps_dbg), .o_lfps_mon(),
         .o_rx_valid(rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(ts_valid), .o_rx_ts_type(ts_type), .o_rx_ts_cfg(ts_cfg),
-        .o_rx_sync(rx_sync), .o_rx_skp(rx_skp), .o_rx_sds(rx_sds), .o_rx_bad(rx_bad));
+        .o_rx_sync(rx_sync), .o_rx_skp(rx_skp), .o_rx_sds(rx_sds), .o_rx_bad(rx_bad),
+        .o_rx_hp_valid(), .o_rx_hp_hdr(), .o_dpp_start(), .o_dpp_valid(), .o_dpp_data(), .o_dpp_be(), .o_dpp_end(), .o_dpp_err(),
+        .i_tx_hp_valid(1'b0), .i_tx_hp_hdr(96'd0), .i_tx_dpp(1'b0), .i_tx_dpp_len(11'd0), .i_tx_dpp_base(13'd0),
+        .o_tx_hp_ready(), .o_tx_hp_idle(), .o_dpp_rd(), .o_dpp_addr(), .i_dpp_data(64'd0),
+        .o_u0_entry(), .o_hot_reset(), .o_warm_reset(), .o_configured(), .o_dbg_parser());
 
     int errors = 0;
     task automatic check(string what, int got, int lo, int hi);
@@ -58,6 +62,25 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
         if (rx_sds) n_sds++;
         if (ts_valid && ts_type == 1) n_ts1++;
         if (ts_valid && ts_type == 2) n_ts2++;
+    end
+
+    int n_dbgp = 0;
+    always @(posedge clk) if (n_dbgp < 60) begin
+        if (dut.go_recovery) begin n_dbgp++; $display("t=%0t link: go_recovery (ltssm %0d) rx_hsn %0d ack %0d adv_rx %0d cred %0d/%0d txb_cnt %0d", $time, st, dut.u_link.rx_hsn, dut.u_link.ack_hsn, dut.u_link.adv_rx, dut.u_link.cred_rx, dut.u_link.cred2_rx, dut.u_link.txb_cnt); end
+        if (dut.go_disabled) begin n_dbgp++; $display("t=%0t link: go_disabled", $time); end
+        if (dut.go_inactive) begin n_dbgp++; $display("t=%0t link: go_inactive", $time); end
+        if (dut.p_lc_valid) begin n_dbgp++; $display("t=%0t rx LC %03x", $time, dut.p_lc_word); end
+        if (dut.p_hp_valid) begin n_dbgp++; $display("t=%0t rx HP %024x lcw %04x ok %0d", $time, dut.p_hp_hdr, dut.p_hp_lcw, dut.p_hp_crc_ok); end
+        if (st != st_q) begin n_dbgp++; $display("t=%0t LTSSM %0d -> %0d", $time, st_q, st); end
+    end
+    always @(posedge clk) if ($time > 560980 && $time < 561100) begin
+        if (dut.u_parser.pop != 0 || dut.u_parser.q_rd || dut.u_parser.hb_v)
+            $display("t=%0t parser state %0d pos %0d fill %0d pop %0d q_cnt %0d q_rd %0d shift %0d v %016x hb_v %0d hdr_a %016x hdr_b %016x", $time, dut.u_parser.state, dut.u_parser.pos, dut.u_parser.fill, dut.u_parser.pop, dut.u_parser.q_cnt, dut.u_parser.q_rd, dut.u_parser.shift, dut.u_parser.v_data[63:0], dut.u_parser.hb_v, dut.u_parser.hdr_a, dut.u_parser.hdr_b);
+    end
+    int n_dbgw = 0;
+    always @(posedge clk) if (n_dbgw < 80 && in_u0) begin
+        if (dut.data_pop && dut.fr_data != {8{8'h5A}}) begin n_dbgw++; $display("t=%0t TX word %016x", $time, dut.fr_data); end
+        if (dut.rx_valid && dut.rx_word != {8{8'h5A}}) begin n_dbgw++; $display("t=%0t RX word %016x", $time, dut.rx_word); end
     end
 
     initial if (RUN) begin

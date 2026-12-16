@@ -23,6 +23,31 @@ module Usb3G2Top #(
     i_clk: input clock,
     i_rst: input reset,
 
+    // link / protocol layer (as Usb3Top; the DPP read port is 64 bits wide, i_dpp_data = word at o_dpp_addr[12:1])
+    o_rx_hp_valid: output logic    ,
+    o_rx_hp_hdr  : output logic<96>,
+    o_dpp_start  : output logic    ,
+    o_dpp_valid  : output logic    ,
+    o_dpp_data   : output logic<32>,
+    o_dpp_be     : output logic<4> ,
+    o_dpp_end    : output logic    ,
+    o_dpp_err    : output logic    ,
+    i_tx_hp_valid: input  logic    ,
+    i_tx_hp_hdr  : input  logic<96>,
+    i_tx_dpp     : input  logic    ,
+    i_tx_dpp_len : input  logic<11>,
+    i_tx_dpp_base: input  logic<13>,
+    o_tx_hp_ready: output logic    ,
+    o_tx_hp_idle : output logic    ,
+    o_dpp_rd     : output logic    ,
+    o_dpp_addr   : output logic<13>,
+    i_dpp_data   : input  logic<64>,
+    o_u0_entry   : output logic    ,
+    o_hot_reset  : output logic    ,
+    o_warm_reset : output logic    ,
+    o_configured : output logic    ,
+    o_dbg_parser : output logic<4> , // {adapter overflow, parser overflow, lc_valid, hp_valid} (one clock each)
+
     // PIPE (64-bit, 128b/132b)
     o_tx_data       : output logic<64>,
     o_tx_synchead   : output logic<4> ,
@@ -92,6 +117,14 @@ module Usb3G2Top #(
         }
     }
 
+    var go_recovery  : logic    ;
+    var go_u3        : logic    ;
+    var go_inactive  : logic    ;
+    var go_disabled  : logic    ;
+    var from_recovery: logic    ;
+    var fr_data      : logic<64>;
+    var data_pop     : logic    ;
+
     inst u_ltssm: Usb3G2Ltssm #(
         CLK_HZ           : CLK_HZ           ,
         DISABLED_RETRY_MS: DISABLED_RETRY_MS,
@@ -120,16 +153,16 @@ module Usb3G2Top #(
         o_ts_cfg        : ts_cfg       ,
         i_ts_done       : ts_done      ,
         i_in_data       : in_data      ,
-        i_go_recovery   : 1'b0         ,
-        i_go_u3         : 1'b0         ,
-        i_go_inactive   : 1'b0         ,
-        i_go_disabled   : 1'b0         ,
+        i_go_recovery   : go_recovery  ,
+        i_go_u3         : go_u3        ,
+        i_go_inactive   : go_inactive  ,
+        i_go_disabled   : go_disabled  ,
         o_state         : o_ltssm_state,
         o_in_u0                        ,
-        o_u0_entry      : _            ,
-        o_from_recovery : _            ,
-        o_hot_reset     : _            ,
-        o_warm_reset    : _            ,
+        o_u0_entry                     ,
+        o_from_recovery : from_recovery,
+        o_hot_reset                    ,
+        o_warm_reset                   ,
         o_rx_enable     : rx_en        ,
         o_rx_flush      : _            ,
         o_tx_idle       : _            ,
@@ -155,19 +188,19 @@ module Usb3G2Top #(
     inst u_tx: Usb3G2TxBlock #(
         PHY_SCRAMBLE: PHY_SCRAMBLE,
     ) (
-        i_clk                              ,
-        i_rst                              ,
-        i_mode         : tx_mode           ,
-        i_ts_cfg       : ts_cfg            ,
-        i_data         : {G2_IDLE repeat 8},
-        o_data_pop     : _                 ,
-        o_tx_data      : tx_data_blk       ,
-        o_tx_synchead                      ,
-        o_tx_startblock                    ,
-        o_tx_datavalid                     ,
-        o_ts_done      : ts_done           ,
-        o_sds_done     : _                 ,
-        o_in_data      : in_data           ,
+        i_clk                       ,
+        i_rst                       ,
+        i_mode         : tx_mode    ,
+        i_ts_cfg       : ts_cfg     ,
+        i_data         : fr_data    ,
+        o_data_pop     : data_pop   ,
+        o_tx_data      : tx_data_blk,
+        o_tx_synchead               ,
+        o_tx_startblock             ,
+        o_tx_datavalid              ,
+        o_ts_done      : ts_done    ,
+        o_sds_done     : _          ,
+        o_in_data      : in_data    ,
     );
 
     inst u_rx: Usb3G2RxBlock #(
@@ -190,5 +223,142 @@ module Usb3G2Top #(
         o_skp          : o_rx_skp   ,
         o_sds          : rx_sds     ,
         o_bad          : o_rx_bad   ,
+    );
+
+    // ---------------------------------------------------------------- link layer
+    var p_lc_valid   : logic    ;
+    var p_lc_word    : logic<11>;
+    var p_hp_valid   : logic    ;
+    var p_hp_hdr     : logic<96>;
+    var p_hp_lcw     : logic<16>;
+    var p_hp_crc_ok  : logic    ;
+    var p_dpp_start  : logic    ;
+    var p_dpp_valid  : logic    ;
+    var p_dpp_data   : logic<64>;
+    var p_dpp_be     : logic<8> ;
+    var p_dpp_end    : logic    ;
+    var p_dpp_err    : logic    ;
+    var p_overflow   : logic    ;
+    var a_overflow   : logic    ;
+    var f_lc_valid   : logic    ;
+    var f_lc_word    : logic<11>;
+    var f_lc_ready   : logic    ;
+    var f_hp_valid   : logic    ;
+    var f_hp_hdr     : logic<96>;
+    var f_hp_lcw     : logic<11>;
+    var f_hp_dpp     : logic    ;
+    var f_hp_dpp_len : logic<11>;
+    var f_hp_dpp_base: logic<13>;
+    var f_hp_ready   : logic    ;
+    var f_busy       : logic    ;
+    var f_dpp_addr   : logic<12>;
+    assign o_dpp_addr   = {f_dpp_addr, 1'b0};
+    assign o_dbg_parser = {a_overflow, p_overflow, p_lc_valid, p_hp_valid};
+
+    inst u_parser: Usb3G2RxParser (
+        i_clk                   ,
+        i_rst                   ,
+        i_enable   : in_data    ,
+        i_valid    : rx_valid   ,
+        i_data     : rx_word    ,
+        i_cls      : rx_cls     ,
+        o_lc_valid : p_lc_valid ,
+        o_lc_word  : p_lc_word  ,
+        o_hp_valid : p_hp_valid ,
+        o_hp_hdr   : p_hp_hdr   ,
+        o_hp_lcw   : p_hp_lcw   ,
+        o_hp_crc_ok: p_hp_crc_ok,
+        o_hp_dp    : _          ,
+        o_dpp_start: p_dpp_start,
+        o_dpp_valid: p_dpp_valid,
+        o_dpp_data : p_dpp_data ,
+        o_dpp_be   : p_dpp_be   ,
+        o_dpp_end  : p_dpp_end  ,
+        o_dpp_err  : p_dpp_err  ,
+        o_overflow : p_overflow ,
+    );
+
+    inst u_adapt: Usb3G2DppAdapt (
+        i_clk                  ,
+        i_rst                  ,
+        i_start   : p_dpp_start,
+        i_valid   : p_dpp_valid,
+        i_data    : p_dpp_data ,
+        i_be      : p_dpp_be   ,
+        i_end     : p_dpp_end  ,
+        i_err     : p_dpp_err  ,
+        o_start   : o_dpp_start,
+        o_valid   : o_dpp_valid,
+        o_data    : o_dpp_data ,
+        o_be      : o_dpp_be   ,
+        o_end     : o_dpp_end  ,
+        o_err     : o_dpp_err  ,
+        o_overflow: a_overflow ,
+    );
+
+    inst u_link: Usb3Link #(
+        CLK_HZ: CLK_HZ,
+        GEN2  : 1     ,
+    ) (
+        i_clk                         ,
+        i_rst                         ,
+        i_in_u0        : o_in_u0      ,
+        i_u0_entry     : o_u0_entry   ,
+        i_from_recovery: from_recovery,
+        o_go_recovery  : go_recovery  ,
+        o_go_u3        : go_u3        ,
+        o_go_inactive  : go_inactive  ,
+        o_go_disabled  : go_disabled  ,
+        i_lc_valid     : p_lc_valid   ,
+        i_lc_word      : p_lc_word    ,
+        i_hp_valid     : p_hp_valid   ,
+        i_hp_hdr       : p_hp_hdr     ,
+        i_hp_lcw       : p_hp_lcw     ,
+        i_hp_crc_ok    : p_hp_crc_ok  ,
+        o_lc_valid     : f_lc_valid   ,
+        o_lc_word      : f_lc_word    ,
+        i_lc_ready     : f_lc_ready   ,
+        o_hp_valid     : f_hp_valid   ,
+        o_hp_hdr       : f_hp_hdr     ,
+        o_hp_lcw       : f_hp_lcw     ,
+        o_hp_dpp       : f_hp_dpp     ,
+        o_hp_dpp_len   : f_hp_dpp_len ,
+        o_hp_dpp_base  : f_hp_dpp_base,
+        i_hp_ready     : f_hp_ready   ,
+        i_tx_busy      : f_busy       ,
+        o_rx_hp_valid                 ,
+        o_rx_hp_hdr                   ,
+        i_tx_hp_valid                 ,
+        i_tx_hp_hdr                   ,
+        i_tx_dpp                      ,
+        i_tx_dpp_len                  ,
+        i_tx_dpp_base                 ,
+        o_tx_hp_ready                 ,
+        o_tx_hp_idle                  ,
+        o_configured                  ,
+        o_force_pm     : _            ,
+    );
+
+    inst u_framer: Usb3G2TxFramer (
+        i_clk                             ,
+        i_rst                             ,
+        i_enable     : in_data            ,
+        i_pop        : data_pop           ,
+        i_lc_valid   : f_lc_valid         ,
+        i_lc_word    : f_lc_word          ,
+        o_lc_ready   : f_lc_ready         ,
+        i_hp_valid   : f_hp_valid         ,
+        i_hp_hdr     : f_hp_hdr           ,
+        i_hp_lcw     : f_hp_lcw           ,
+        i_hp_dpp     : f_hp_dpp           ,
+        i_hp_dpp_len : f_hp_dpp_len       ,
+        i_hp_dpp_base: f_hp_dpp_base[12:1],
+        o_hp_ready   : f_hp_ready         ,
+        o_dpp_rd     : o_dpp_rd           ,
+        o_dpp_addr   : f_dpp_addr         ,
+        i_dpp_data                        ,
+        o_data       : fr_data            ,
+        o_valid      : _                  ,
+        o_busy       : f_busy             ,
     );
 }
