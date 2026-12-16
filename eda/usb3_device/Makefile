@@ -5,7 +5,7 @@ TARGET ?= tangconsole60k
 # REF=1: Gowin's reference device controller on the same PHY (top_ref.v, cross-check)
 REF ?=
 export REF
-# LANE=3: SerDes Lane 3 (Console USB-A port 2P) instead of Lane 2 (port 1P)
+# LANE=3: SerDes Lane 3 = Console USB-A port 1P (confirmed on hardware 2026-12-16, Sipeed: P1 = Ln3, P2 = Ln2); the default Lane 2 is port 2P
 LANE ?=
 export LANE
 # FORCE_TX=1: diagnostic, PHY held in P0 transmitting a fixed stream; CSR_FILE: alternative SerDes CSR (e.g. loopback)
@@ -24,7 +24,7 @@ LFPS_DIAG ?=
 FORCE_LFPS ?=
 FREF_SEL ?=
 LFPS_BURST ?=
-export FREF_SEL LFPS_BURST FORCE_LFPS POLL_LFPS_P2 EI_RAW LFPS_DIAG FORCE_TX FORCE_DET FD_PD CSR_FILE LTSSM_LOW_PD LTSSM_RXDET_PD RXDET_ASSUME_US
+export FREF_SEL LFPS_BURST FORCE_LFPS POLL_LFPS_P2 POLL_LFPS_BLIND_US EI_RAW LFPS_DIAG FORCE_TX FORCE_DET FD_PD CSR_FILE LTSSM_LOW_PD LTSSM_RXDET_PD RXDET_ASSUME_US
 PLACE_OPT ?=
 ROUTE_OPT ?=
 PNR_EXTRA ?=

@@ -24,7 +24,7 @@ if {[info exists ::env(PNR_EXTRA)]} {
 }
 set_device -name $DEVICE_FAMILY $DEVICE_PART
 
-# LANE=3: the Lane 3 IP set (ip_ln3, Console USB-A port 2P) instead of Lane 2 (ip, port 1P)
+# LANE=3: the Lane 3 IP set (ip_ln3, Console USB-A port 1P; its serdes.csr is Sipeed's known-good Lane 3 CSR with REFCLK1 selected) instead of Lane 2 (ip, port 2P)
 set LANE [expr {[info exists ::env(LANE)] ? $::env(LANE) : "2"}]
 set FREF [expr {[info exists ::env(FREF_SEL)] ? $::env(FREF_SEL) : ""}]
 set IPDIR [file normalize ${SRC_DIR}/[expr {$LANE eq "3" ? "ip_ln3" : ($LANE eq "2ln" ? "ip_2ln" : ($FREF ne "" ? "ip_fref" : "ip"))}]]
