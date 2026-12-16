@@ -170,8 +170,8 @@ module Usb3Link #(
     var txb_head: logic<2>     ; // oldest unacknowledged
     var txb_cnt : logic<3>     ; // entries (0..4)
     var txb_sent: logic<3>     ; // entries handed to the framer since (re)start (<= txb_cnt)
-    var txb_next: logic<2>     ; // = head + sent
-    assign txb_next = txb_head + txb_sent[1:0];
+    var txb_next: logic<2>     ; // = head + sent (a register, kept with them: the offered entry's selects are one level)
+    var txb_t2  : logic<4>     ; // per entry: a Type 2 packet (Gen2 asynchronous DP)
 
     // ---------------------------------------------------------------- link state
     var tx_hsn        : logic<4> ;
@@ -222,7 +222,7 @@ module Usb3Link #(
     // and credits remain. New requests are queued into the Tx buffer first.
     var can_send: logic;
     var next_t2 : logic; // the entry offered next is a Type 2 packet (Gen2 asynchronous DP)
-    assign next_t2  = GEN2 && txb_hdr[txb_next][4:0] == PKT_DP;
+    assign next_t2  = GEN2 && txb_t2[txb_next];
     assign can_send = in_u0 && adv_rx && cred_rx && (!GEN2 || cred2_rx)
         && (if next_t2 ? remote_credit2 != 0 : remote_credit != 0);
 
@@ -260,6 +260,8 @@ module Usb3Link #(
     always_ff {
         if_reset {
             txb_head       = 0;
+            txb_next       = 0;
+            txb_t2         = 0;
             txb_cnt        = 0;
             txb_sent       = 0;
             tx_hsn         = 0;
@@ -618,6 +620,7 @@ module Usb3Link #(
                     var w          : logic<2>;
                     w           = txb_head + txb_cnt[1:0]; // free slot from the registered state (a pop this clock only moves head)
                     txb_hdr[w]  = if lmp_req == 1 ? lmp_port_capability() : lmp_port_config_response();
+                    txb_t2[w]   = 0;
                     txb_dpp[w]  = 0;
                     txb_len[w]  = 0;
                     txb_base[w] = 0;
@@ -629,6 +632,7 @@ module Usb3Link #(
                     var w          : logic<2>;
                     w           = txb_head + txb_cnt[1:0]; // free slot from the registered state (a pop this clock only moves head)
                     txb_hdr[w]  = i_tx_hp_hdr;
+                    txb_t2[w]   = i_tx_hp_hdr[4:0] == PKT_DP;
                     txb_dpp[w]  = i_tx_dpp;
                     txb_len[w]  = i_tx_dpp_len;
                     txb_base[w] = i_tx_dpp_base;
@@ -639,6 +643,7 @@ module Usb3Link #(
             }
 
             txb_head = head;
+            txb_next = head + sent[1:0];
             txb_cnt  = cnt;
             txb_sent = sent;
             push_a   = pa;

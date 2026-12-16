@@ -6,7 +6,7 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
     import usb3_g2_pkg::*;
     logic clk = 0, rst = 1;
     always #3.2 clk = ~clk;
-    initial if (RUN) begin repeat (400_000) @(posedge clk); $display("stuck: state %0d cnt %0d dbuf_v %0d rd_pend %0d issued %0d words %0d remain %0d pop %0d o_valid %0d got %0d exp %0d", dut.state, dut.cnt, dut.dbuf_v, dut.rd_pend, dut.issued, dut.words, dut.remain, pop, o_valid, got.size(), exp_q.size()); $fatal(1, "TIMEOUT"); end
+    initial if (RUN) begin repeat (400_000) @(posedge clk); $display("stuck: state %0d cnt %0d v0 %0d rd_pend %0d rem_rd %0d words %0d remain %0d pop %0d o_valid %0d got %0d exp %0d", dut.state, dut.cnt, dut.v0, dut.rd_pend, dut.rem_rd, dut.words, dut.remain, pop, o_valid, got.size(), exp_q.size()); $fatal(1, "TIMEOUT"); end
 
     logic        lc_valid = 0, lc_ready, hp_valid = 0, hp_ready, hp_dpp = 0, enable = 0, pop = 0, o_valid, busy;
     logic [10:0] lc_word = 0, hp_lcw = 0, hp_len = 0;
