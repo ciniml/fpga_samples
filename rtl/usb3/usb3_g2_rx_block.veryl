@@ -19,7 +19,9 @@
  * Words with RxDataValid low are skipped. Outputs are registered (two
  * clocks after the PIPE word).
  */
-module Usb3G2RxBlock (
+module Usb3G2RxBlock #(
+    param PHY_SCRAMBLE: bit = 0, // 1: the PHY descrambles (Gowin USB 3.1 PHY): symbols are taken as they come
+) (
     i_clk   : input clock,
     i_rst   : input reset,
     i_enable: input logic, // 0: ignore everything (and re-seed the descrambler)
@@ -128,6 +130,9 @@ module Usb3G2RxBlock (
                 bypass  = 8'hFF;
                 advance = 0;
             }
+        }
+        if PHY_SCRAMBLE {
+            bypass = 8'hFF;
         }
     }
     inst scr: Usb3G2Scrambler (

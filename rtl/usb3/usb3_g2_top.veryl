@@ -17,6 +17,8 @@ module Usb3G2Top #(
     param LOW_PD           : logic<2> = 2'b10      ,
     param RXDET_PD         : logic<2> = 2'b10      ,
     param RXDET_ASSUME_US  : u32      = 0          ,
+    param PHY_SCRAMBLE     : bit      = 1          , // the PHY scrambles / descrambles (Gowin USB 3.1 PHY IP)
+    param PIPE_SYM0_MSB    : bit      = 1          , // symbol 0 of a word is PipeData[63:56] (Gowin USB 3.1 PHY IP)
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -135,14 +137,31 @@ module Usb3G2Top #(
         o_lfps_mon                     ,
     );
 
-    inst u_tx: Usb3G2TxBlock (
+    // byte order at the PIPE: the blocks keep symbol 0 in [7:0]
+    var tx_data_blk: logic<64>;
+    var rx_data_blk: logic<64>;
+    always_comb {
+        for i in 0..8 {
+            if PIPE_SYM0_MSB {
+                o_tx_data[i * 8+:8]   = tx_data_blk[(7 - i) * 8+:8];
+                rx_data_blk[i * 8+:8] = i_rx_data[(7 - i) * 8+:8];
+            } else {
+                o_tx_data[i * 8+:8]   = tx_data_blk[i * 8+:8];
+                rx_data_blk[i * 8+:8] = i_rx_data[i * 8+:8];
+            }
+        }
+    }
+
+    inst u_tx: Usb3G2TxBlock #(
+        PHY_SCRAMBLE: PHY_SCRAMBLE,
+    ) (
         i_clk                              ,
         i_rst                              ,
         i_mode         : tx_mode           ,
         i_ts_cfg       : ts_cfg            ,
         i_data         : {G2_IDLE repeat 8},
         o_data_pop     : _                 ,
-        o_tx_data                          ,
+        o_tx_data      : tx_data_blk       ,
         o_tx_synchead                      ,
         o_tx_startblock                    ,
         o_tx_datavalid                     ,
@@ -151,23 +170,25 @@ module Usb3G2Top #(
         o_in_data      : in_data           ,
     );
 
-    inst u_rx: Usb3G2RxBlock (
-        i_clk                     ,
-        i_rst                     ,
-        i_enable       : rx_en    ,
-        i_rx_data                 ,
-        i_rx_synchead             ,
-        i_rx_startblock           ,
-        i_rx_datavalid            ,
-        o_valid        : rx_valid ,
-        o_data         : rx_word  ,
-        o_cls          : rx_cls   ,
-        o_ts_valid     : ts_valid ,
-        o_ts_type      : ts_type  ,
-        o_ts_cfg       : ts_cfg_rx,
-        o_sync         : o_rx_sync,
-        o_skp          : o_rx_skp ,
-        o_sds          : rx_sds   ,
-        o_bad          : o_rx_bad ,
+    inst u_rx: Usb3G2RxBlock #(
+        PHY_SCRAMBLE: PHY_SCRAMBLE,
+    ) (
+        i_clk                       ,
+        i_rst                       ,
+        i_enable       : rx_en      ,
+        i_rx_data      : rx_data_blk,
+        i_rx_synchead               ,
+        i_rx_startblock             ,
+        i_rx_datavalid              ,
+        o_valid        : rx_valid   ,
+        o_data         : rx_word    ,
+        o_cls          : rx_cls     ,
+        o_ts_valid     : ts_valid   ,
+        o_ts_type      : ts_type    ,
+        o_ts_cfg       : ts_cfg_rx  ,
+        o_sync         : o_rx_sync  ,
+        o_skp          : o_rx_skp   ,
+        o_sds          : rx_sds     ,
+        o_bad          : o_rx_bad   ,
     );
 }

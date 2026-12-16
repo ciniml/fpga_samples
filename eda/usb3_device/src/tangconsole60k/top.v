@@ -579,7 +579,7 @@ module top (
     wire t_ev3 = dbg_event;
 `endif
 `ifdef GEN2_PHY
-    wire t_ev2 = 1'b1;          // GEN2 mode 2: the LFPS log starts at arming
+    wire t_ev2 = ltssm_state == 5'd6 && st_q != 5'd6;   // GEN2 mode 2: the LFPS log starts at the next Polling.LFPS entry (one older burst kept)
 `else
     wire t_ev2 = dpp_err;
 `endif
@@ -605,8 +605,8 @@ module top (
             if (tmode_p != 2'd2 || g2_lfps_mon[24]) begin
                 twp <= twp + 10'd1;
                 if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
-                else if (t_ev) ttrig <= 1'b1;
             end
+            if (!ttrig && t_ev) ttrig <= 1'b1;   // (the trigger is a one-clock event, not tied to a logged entry)
 `else
             tbuf[twp] <= {rx_status, rx_valid, rx_k, rx_data, tx_k, tx_data};
             twp <= twp + 10'd1;

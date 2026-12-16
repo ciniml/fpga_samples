@@ -108,7 +108,7 @@ def gen2_blocks(words):
             cur = [n, w['rx_sh'], []]
         if cur is None:
             continue
-        cur[2] += [(w['rx_d'] >> 8 * b) & 0xFF for b in range(8)]
+        cur[2] += [(w['rx_d'] >> 8 * b) & 0xFF for b in reversed(range(8))]   # symbol 0 is PipeRxData[63:56]
         if len(cur[2]) == 16:
             blocks.append(tuple(cur)); cur = None
         elif len(cur[2]) > 16:
@@ -116,15 +116,20 @@ def gen2_blocks(words):
     return blocks
 
 
-def gen2_decode(words):
+def gen2_decode(words, phy_descrambled=True):
     """Print the receive blocks: raw symbols and, after the first SYNC OS (the LFSR is seeded at its
-    end), the descrambled ones with the bypass / advance rules of 6.3.2.3."""
+    end), the descrambled ones with the bypass / advance rules of 6.3.2.3. The Gowin USB 3.1 PHY
+    descrambles itself (confirmed on hardware 2026-12-17: TS1 symbols 1-13 arrive as plain 1E, the
+    DC balance symbols 14/15 arrive XORed with the LFSR), so by default only the raw symbols are shown."""
     scr, seeded = G2Scrambler(), False
     for n, sh, raw in gen2_blocks(words):
         kind = 'data' if sh == 0x3 else 'ctrl' if sh == 0xC else f'sh={sh:x}?'
         name = G2_NAMES.get(raw[0], f'{raw[0]:02x}?') if kind == 'ctrl' else ''
         dec = []
-        if kind == 'data':
+        if phy_descrambled:
+            dec = raw[:]
+            dec_note = ''
+        elif kind == 'data':
             dec = [scr.symbol(b) for b in raw]
         elif kind == 'ctrl' and name in ('TSEQ', 'TS1', 'TS2'):
             dec = [raw[0]] + [scr.symbol(b) for b in raw[1:14]] + [scr.symbol(b, scramble=raw[i] not in (0x20, 0x08, 0xDF, 0xF7)) for i, b in ((14, raw[14]), (15, raw[15]))]

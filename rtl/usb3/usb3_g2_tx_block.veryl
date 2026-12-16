@@ -25,7 +25,9 @@
  * The scrambler follows 6.3.2.3 (TS symbol 0 and DC-balance symbols bypass,
  * SKP frozen, SYNC re-seeds). Outputs are registered.
  */
-module Usb3G2TxBlock (
+module Usb3G2TxBlock #(
+    param PHY_SCRAMBLE: bit = 0, // 1: the PHY scrambles (Gowin USB 3.1 PHY): every symbol leaves unscrambled
+) (
     i_clk: input clock,
     i_rst: input reset,
 
@@ -179,6 +181,9 @@ module Usb3G2TxBlock (
             default: {
                 w_valid = 0;
             }
+        }
+        if PHY_SCRAMBLE {
+            w_bypass = 8'hFF;
         }
     }
 
