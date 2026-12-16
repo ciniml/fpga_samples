@@ -61,6 +61,7 @@ module Usb3G2Top #(
     o_tx_elecidle   : output logic    ,
     o_tx_detectrx   : output logic    ,
     o_rx_termination: output logic    ,
+    o_rx_polarity   : output logic    ,
     o_rate          : output logic    ,
     i_phy_status    : input  logic    ,
     i_rx_status     : input  logic<3> ,
@@ -86,6 +87,7 @@ module Usb3G2Top #(
     import usb3_g2_pkg::*;
 
     var tx_mode  : logic<3> ;
+    var inv_hint : logic    ;
     var ts_cfg   : logic<8> ;
     var ts_done  : logic    ;
     var in_data  : logic    ;
@@ -139,6 +141,7 @@ module Usb3G2Top #(
         o_tx_elecidle                  ,
         o_tx_detectrx                  ,
         o_rx_termination               ,
+        o_rx_polarity                  ,
         o_rate                         ,
         i_phy_status                   ,
         i_rx_status                    ,
@@ -149,6 +152,7 @@ module Usb3G2Top #(
         i_ts_cfg        : ts_cfg_rx    ,
         i_sds           : rx_sds       ,
         i_idle_word     : idle_word    ,
+        i_inv_hint      : inv_hint     ,
         o_tx_mode       : tx_mode      ,
         o_ts_cfg        : ts_cfg       ,
         i_ts_done       : ts_done      ,
@@ -223,6 +227,7 @@ module Usb3G2Top #(
         o_skp          : o_rx_skp   ,
         o_sds          : rx_sds     ,
         o_bad          : o_rx_bad   ,
+        o_inv_hint     : inv_hint   ,
     );
 
     // ---------------------------------------------------------------- link layer

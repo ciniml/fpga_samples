@@ -230,7 +230,7 @@ module top (
     // first: pclk 125 MHz but the receiver never locked, garbage data, RxDataValid toggling.)
     wire [63:0] g2_rx_data, g2_tx_data; wire [3:0] g2_rx_synchead, g2_tx_synchead; wire g2_rx_startblock, g2_tx_startblock, g2_tx_datavalid;
     wire [4:0] g2_txfifo_wrnum; wire [4:0] g2_ltssm_state; wire g2_in_u0, g2_rate; wire [7:0] g2_lfps_dbg;
-    wire [1:0] g2_power_down; wire g2_tx_elecidle, g2_tx_detectrx, g2_rx_termination;
+    wire [1:0] g2_power_down; wire g2_tx_elecidle, g2_tx_detectrx, g2_rx_termination, g2_rx_polarity;
     wire g2_rx_valid, g2_rx_ts_valid, g2_rx_sync, g2_rx_skp, g2_rx_sds, g2_rx_bad; wire [1:0] g2_rx_ts_type; wire [7:0] g2_rx_ts_cfg;
     wire [24:0] g2_lfps_mon;   // {rx_end, rx_burst, rx_bit_valid, rx_bit, rx_scd1, rx_scd2, rx_lbpm_valid, period_t[8:0], low_t[8:0]}
     // LFPS receive diagnostics in the status word (GEN2: the Gen1 packet counters are unused):
@@ -347,7 +347,7 @@ module top (
     Usb3G2Top #(.CLK_HZ(156_250_000)) u_g2 (.i_clk(pclk), .i_rst(prst),
         .o_tx_data(g2_tx_data), .o_tx_synchead(g2_tx_synchead), .o_tx_startblock(g2_tx_startblock), .o_tx_datavalid(g2_tx_datavalid),
         .i_rx_data(g2_rx_data), .i_rx_synchead(g2_rx_synchead), .i_rx_startblock(g2_rx_startblock), .i_rx_datavalid(rx_valid),
-        .o_power_down(g2_power_down), .o_tx_elecidle(g2_tx_elecidle), .o_tx_detectrx(g2_tx_detectrx), .o_rx_termination(g2_rx_termination), .o_rate(g2_rate),
+        .o_power_down(g2_power_down), .o_tx_elecidle(g2_tx_elecidle), .o_tx_detectrx(g2_tx_detectrx), .o_rx_termination(g2_rx_termination), .o_rx_polarity(g2_rx_polarity), .o_rate(g2_rate),
         .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1),
         .o_ltssm_state(g2_ltssm_state), .o_in_u0(g2_in_u0), .o_lfps_dbg(g2_lfps_dbg), .o_lfps_mon(g2_lfps_mon),
         .o_rx_valid(g2_rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(g2_rx_ts_valid), .o_rx_ts_type(g2_rx_ts_type), .o_rx_ts_cfg(g2_rx_ts_cfg),
@@ -359,7 +359,7 @@ module top (
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_rdata64),
         .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_configured(link_configured), .o_dbg_parser(g2_dbg_parser));
     assign u3_tx_data = 32'd0; assign u3_tx_k = 4'd0; assign u3_tx_elecidle = g2_tx_elecidle; assign u3_tx_detectrx = g2_tx_detectrx;
-    assign u3_power_down = g2_power_down; assign u3_rx_polarity = 1'b0; assign u3_rx_termination = g2_rx_termination;
+    assign u3_power_down = g2_power_down; assign u3_rx_polarity = g2_rx_polarity; assign u3_rx_termination = g2_rx_termination;
     assign ltssm_state = g2_ltssm_state; assign in_u0 = g2_in_u0;
     assign dpp_rdata = 32'd0;
 

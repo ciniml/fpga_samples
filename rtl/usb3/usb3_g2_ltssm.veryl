@@ -18,7 +18,8 @@
  *   - training sets are produced by Usb3G2TxBlock from o_tx_mode (TSEQ /
  *     TS1 / TS2 / data stream with the SDS) and o_ts_cfg; received ones
  *     arrive from Usb3G2RxBlock (i_ts_*, i_idle_word). 524,288 TSEQ
- *   - no polarity inversion handling (Gen2 receivers align on the block
+ *   - polarity inversion: a run of data blocks while TS1/TS2 are expected toggles
+ *     RxPolarity (Gen2 receivers align on the block
  *     header), no Disable Scrambling
  * The PHY is kept in P0 except in Rx.Detect / Polling.LFPS* / eSS.Inactive
  * / eSS.Disabled / U3 where LOW_PD is used, as in the Gen1 LTSSM (same
@@ -40,6 +41,7 @@ module Usb3G2Ltssm #(
     o_tx_elecidle   : output logic   ,
     o_tx_detectrx   : output logic   ,
     o_rx_termination: output logic   ,
+    o_rx_polarity   : output logic   , // toggled when the receiver reports inverted blocks while training
     o_rate          : output logic   , // 1 = 10 Gbps (constant)
     i_phy_status    : input  logic   ,
     i_rx_status     : input  logic<3>,
@@ -52,6 +54,7 @@ module Usb3G2Ltssm #(
     i_ts_cfg   : input logic<8>,
     i_sds      : input logic   ,
     i_idle_word: input logic   , // a data word of 8 Logical Idle symbols received
+    i_inv_hint : input logic   , // Usb3G2RxBlock: a run of data blocks where control blocks are expected
 
     // transmit block layer (Usb3G2TxBlock)
     o_tx_mode: output logic<3>, // 0 off, 1 TSEQ, 2 TS1, 3 TS2, 4 data stream
@@ -252,6 +255,27 @@ module Usb3G2Ltssm #(
     // LFPS: TxElecIdle 0 in the low power state; data: TxElecIdle 0 in P0 while a block stream is requested
     assign o_tx_elecidle    = if pd == 2'b00 ? (o_tx_mode == 0) : !lfps_on;
     assign o_rx_termination = state != State::Disabled;
+
+    // receive polarity: reset for every new Rx.Detect, inverted on the block decoder's hint in the
+    // Polling states that expect TS1/TS2 only, with a holdoff for the PHY to realign
+    var pol_hold: logic<8>;
+    always_ff {
+        if_reset {
+            o_rx_polarity = 0;
+            pol_hold      = 0;
+        } else {
+            if tick_us && pol_hold != 0 {
+                pol_hold = pol_hold - 1;
+            }
+            if state == State::RxDetectActive {
+                o_rx_polarity = 0;
+                pol_hold      = 0;
+            } else if (state == State::PollingRxEq || state == State::PollingActive) && i_inv_hint && pol_hold == 0 {
+                o_rx_polarity = !o_rx_polarity;
+                pol_hold      = 100;
+            }
+        }
+    }
 
     assign o_in_u0 = state == State::U0;
     var tx_idle_c: logic;

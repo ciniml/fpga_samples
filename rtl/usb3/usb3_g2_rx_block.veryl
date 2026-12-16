@@ -44,6 +44,7 @@ module Usb3G2RxBlock #(
     o_skp     : output logic   , // SKP OS started
     o_sds     : output logic   , // SDS received: a data stream starts
     o_bad     : output logic   , // sync header neither data nor control, or unknown control symbol 0
+    o_inv_hint: output logic   , // 32 data blocks in a row and no control block: the receive polarity is likely inverted
 ) {
     import usb3_g2_pkg::*;
 
@@ -149,6 +150,7 @@ module Usb3G2RxBlock #(
 
     // stage 2: outputs
     var ts_kind: logic<2>;
+    var inv_cnt: logic<5>;
     always_ff {
         if_reset {
             kind       = Kind::None;
@@ -163,8 +165,23 @@ module Usb3G2RxBlock #(
             o_skp      = 0;
             o_sds      = 0;
             o_bad      = 0;
+            o_inv_hint = 0;
+            inv_cnt    = 0;
         } else {
             o_valid    = 0;
+            o_inv_hint = 0;
+            // polarity hint: during training only control blocks (TS1/TS2, SYNC, SKP) are sent; an
+            // inverted lane shows the inverted sync header (data) with scrambled-looking content
+            if r_valid && r_start {
+                if r_sync == BH_DATA {
+                    inv_cnt = inv_cnt + 1;
+                    if inv_cnt == 31 {
+                        o_inv_hint = 1;
+                    }
+                } else {
+                    inv_cnt = 0;
+                }
+            }
             o_ts_valid = 0;
             o_sync     = 0;
             o_skp      = 0;
