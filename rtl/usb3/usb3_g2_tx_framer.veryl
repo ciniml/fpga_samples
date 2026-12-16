@@ -251,14 +251,16 @@ module Usb3G2TxFramer (
         var sdn       : logic<6>;
         var s4        : logic<6>;
         var sfl       : logic<6>;
-        s8         = cnt_base + 8;
-        s12        = cnt_base + 12;
-        s4p        = cnt_base + 4 + {2'b0, pad_n};
-        sdn        = cnt_base + {2'b0, dn};
-        s4         = cnt_base + 4;
-        sfl        = cnt_base + {3'b0, 3'd0 - cnt_pend[2:0]};
-        cnt_pend_n = (if pk == 0 ? cnt_base : 6'd0) | (if pk[0] ? s8 : 6'd0) | (if pk[1] ? s12 : 6'd0)
+        var sum       : logic<6>;
+        s8         = cnt_pend + 8;
+        s12        = cnt_pend + 12;
+        s4p        = cnt_pend + 4 + {2'b0, pad_n};
+        sdn        = cnt_pend + {2'b0, dn};
+        s4         = cnt_pend + 4;
+        sfl        = cnt_pend + {3'b0, 3'd0 - cnt_pend[2:0]};
+        sum        = (if pk == 0 ? cnt_pend : 6'd0) | (if pk[0] ? s8 : 6'd0) | (if pk[1] ? s12 : 6'd0)
             | (if pk[2] ? s4p : 6'd0) | (if pk[3] ? sdn : 6'd0) | (if pk[4] ? s4 : 6'd0) | (if pk[5] ? sfl : 6'd0);
+        cnt_pend_n = if pop ? sum - 8 : sum; // (pop arrives late from the block layer: one level at the end)
     }
 
     function crc32_wn (
@@ -383,7 +385,7 @@ module Usb3G2TxFramer (
             }
             default: {}
         }
-        dcons = adv && state == State::DppData; // a payload word is consumed this clock
+        dcons = state == State::DppData && room8 && dsrc_v; // a payload word is consumed this clock (registers only)
         // payload prefetch: one word in flight plus one buffered
         if state == State::DppData || state == State::Hp2 {
             // two words may be held or in flight after this clock

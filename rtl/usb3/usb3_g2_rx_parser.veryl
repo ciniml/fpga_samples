@@ -57,9 +57,10 @@ module Usb3G2RxParser (
     import usb3_crc_pkg::*;
 
     // ---------------------------------------------------------------- per-position tables at the queue input
-    // Words pass through a two-stage input pipeline (s2 = the word to queue,
-    // s1 = the next, i_* = the one after), so that for every symbol position
-    // p of s2 these are known when it is queued:
+    // Words pass through a three-stage input pipeline (s3 = the word to queue,
+    // s2 = the next, s1 the one after; its hits need the first symbols of i_*),
+    // so that for every symbol position p of s3 these are known when it is
+    // queued, from registered hits only:
     //   ah[p]      a packet start (HPSTART / DPHSTART / LCSTART, 3-of-4 rule)
     //              begins within positions p..p+7
     //   ff[p]      offset of the first one plus 4 (the symbols Skip pops), fk[p] its kind (0 HP, 1 DPH, 2 LC)
@@ -74,6 +75,13 @@ module Usb3G2RxParser (
     var s2_lc  : logic<8> ;
     var s2_sdp : logic<8> ;
     var s2_end : logic<8> ;
+    var s3_data: logic<64>;
+    var s3_v   : logic    ;
+    var s3_hp  : logic<8> ;
+    var s3_dph : logic<8> ;
+    var s3_lc  : logic<8> ;
+    var s3_sdp : logic<8> ;
+    var s3_end : logic<8> ;
     var c1     : logic<88>; // s1's classes followed by the first 3 of the new word
     assign c1 = {i_cls[23:0], s1_cls};
     function hit3 (
@@ -104,13 +112,13 @@ module Usb3G2RxParser (
             h1_end[j] = hit3(j, CLS_END);
         }
     }
-    // s2's tables over the 16 positions of s2 followed by s1
+    // s3's tables over the 16 positions of s3 followed by s2
     var any16: logic<16>;
     var hp16 : logic<16>;
     var dph16: logic<16>;
-    assign hp16  = {h1_hp, s2_hp};
-    assign dph16 = {h1_dph, s2_dph};
-    assign any16 = hp16 | dph16 | {h1_lc, s2_lc};
+    assign hp16  = {s2_hp, s3_hp};
+    assign dph16 = {s2_dph, s3_dph};
+    assign any16 = hp16 | dph16 | {s2_lc, s3_lc};
     var t_ah: logic<8> ;
     var t_ff: logic<32>;
     var t_fk: logic<16>;
@@ -148,7 +156,7 @@ module Usb3G2RxParser (
     var   q_wr   : logic         ;
     var   q_cnt_n: logic<7>      ; // next q_cnt (assigned at the window)
     assign q_full = q_cnt == QN as 7;
-    assign q_wr   = i_valid && s2_v && !q_full;
+    assign q_wr   = i_valid && s3_v && !q_full;
     always_ff {
         if_reset {
             q_wp       = 0;
@@ -164,6 +172,13 @@ module Usb3G2RxParser (
             s2_lc      = 0;
             s2_sdp     = 0;
             s2_end     = 0;
+            s3_data    = 0;
+            s3_v       = 0;
+            s3_hp      = 0;
+            s3_dph     = 0;
+            s3_lc      = 0;
+            s3_sdp     = 0;
+            s3_end     = 0;
             o_overflow = 0;
         } else {
             o_overflow = 0;
@@ -173,6 +188,7 @@ module Usb3G2RxParser (
                 q_cnt = 0;
                 s1_v  = 0;
                 s2_v  = 0;
+                s3_v  = 0;
             } else {
                 if i_valid {
                     s1_data = i_data;
@@ -185,13 +201,20 @@ module Usb3G2RxParser (
                     s2_lc   = h1_lc;
                     s2_sdp  = h1_sdp;
                     s2_end  = h1_end;
+                    s3_data = s2_data;
+                    s3_v    = s2_v;
+                    s3_hp   = s2_hp;
+                    s3_dph  = s2_dph;
+                    s3_lc   = s2_lc;
+                    s3_sdp  = s2_sdp;
+                    s3_end  = s2_end;
                 }
                 if q_wr {
-                    q_data[q_wp] = s2_data;
-                    q_tab[q_wp]  = {s2_end, s2_sdp, t_fk, t_ff, t_ah};
+                    q_data[q_wp] = s3_data;
+                    q_tab[q_wp]  = {s3_end, s3_sdp, t_fk, t_ff, t_ah};
                     q_wp         = q_wp + 1;
                 }
-                if i_valid && s2_v && q_full {
+                if i_valid && s3_v && q_full {
                     o_overflow = 1;
                 }
                 if q_rd {
