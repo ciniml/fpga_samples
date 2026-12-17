@@ -632,11 +632,11 @@ USB3_1_PHY_Top USB3_1_PHY_Top_inst (
     .serdes_upar_rddata_i(upar_arbiter_wrap_SerDes_Top_inst_drp_rddata_o[127:96]),
     .serdes_upar_rdvld_i(upar_arbiter_wrap_SerDes_Top_inst_drp_rdvld_o[3]),
     .serdes_upar_ready_i(upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o[3]),
-    .serdes_q0_qpll0_ok_i(q0_fabric_cmu_ok_o),
+    .serdes_q0_qpll0_ok_i(gw_gnd),
     .serdes_q0_qpll1_ok_i(gw_gnd),
     .serdes_q1_qpll0_ok_i(gw_gnd),
     .serdes_q1_qpll1_ok_i(gw_gnd),
-    .serdes_cpll_ok_i(gw_gnd),
+    .serdes_cpll_ok_i(q0_fabric_lane3_cmu_ok_o),
     .serdes_pcs_tx_clk_i(q0_lane3_pcs_tx_o_fabric_clk),
     .serdes_tx_fifo_wrusewd_i(q0_lane3_tx_if_fifo_wrusewd[4:0]),
     .serdes_pcs_rx_clk_i(q0_lane3_pcs_rx_o_fabric_clk),
@@ -654,7 +654,7 @@ assign dbg_rxdet = q0_fabric_ln3_rxdet_result;
 assign dbg_life_clk = q0_fabric_cm_life_clk_o;
 assign dbg_drp_clk = upar_arbiter_wrap_SerDes_Top_inst_drp_clk_o[3];
 assign dbg_upar = {upar_rdvld_s, upar_ready_s, upar_wren_s, upar_rden_s, upar_arbiter_wrap_SerDes_Top_inst_drp_resp_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rdvld_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i[3], upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i[3]};
-assign dbg_cmu_ok = q0_fabric_cmu_ok_o;
+assign dbg_cmu_ok = q0_fabric_lane3_cmu_ok_o;
 assign dbg_rx_lock = q0_fabric_ln3_pma_rx_lock_o;
 assign dbg_rstn = q0_fabric_ln3_rstn_i;
 assign dbg_astat = q0_fabric_ln3_astat_o;

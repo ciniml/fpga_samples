@@ -297,7 +297,7 @@ cpll_ref_sel = 0
 [q0.ln3]
 tx_data_rate = "10G"
 rx_data_rate = "10G"
-pcs_tx_clk_src = 1
+pcs_tx_clk_src = 0
 loopBack = "OFF"
 enable = true
 width_mode = 16
