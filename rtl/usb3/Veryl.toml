@@ -12,6 +12,7 @@ include_files = [
     "test/usb3_prim_test_body.sv",
     "test/usb3_g2_prim_test_body.sv",
     "test/usb3_g2_lfps_test_body.sv",
+    "test/usb3_g2_dpp_adapt_test_body.sv",
     "test/usb3_g2_block_test_body.sv",
     "test/usb3_g2_top_test_body.sv",
     "test/usb3_g2_framer_test_body.sv",

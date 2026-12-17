@@ -251,9 +251,18 @@ module top (
     wire g2_training_c = g2_ltssm_state >= 5'd7 && g2_ltssm_state != 5'd11 && g2_ltssm_state <= 5'd18;
 `ifdef G2_TRAIN_LTSSM
     wire g2_training = g2_training_c;   // (the PHY stops descrambling data blocks when this drops: the host's Idle came out as scrambled garbage in U0)
+`elsif G2_FABRIC_SCR
+    // never "training": the PHY still scrambles / descrambles everything (r49), the port only arms its training-mode logic. With the
+    // port held high the PHY's training-mode logic inverted the received lane about 16 us into every U0 (r42/r44:
+    // the same in near-end loopback, so it is the PHY, not the host), which looks like an auto polarity flip
+    // after a run of data blocks where it expects TS1/TS2
+    wire g2_training = 1'b0;
 `else
     wire g2_training = 1'b1;            // held high: the PHY then scrambles / descrambles everything (TS1/TS2 and U0 data alike), confirmed 2026-12-17
 `endif
+    // r49 (port low): the PHY descrambles the TS blocks *and* the data blocks (the host's Idle arrives as plain 5A at
+    // the PIPE), so LTSSM_is_Training does not gate the scrambler at all and the fabric must not touch any symbol
+    localparam G2_PHY_SCRAMBLE = 1;
     // SerDes register channel (JTAG ER2 commands, see the trace section): arbiter port 0 of the GEN2 wrapper
     wire        xdrp_clk, xdrp_ready, xdrp_rdvld; wire [31:0] xdrp_rdata;
     reg         xdrp_wren = 1'b0, xdrp_rden = 1'b0;
@@ -346,7 +355,7 @@ module top (
     wire rx_hp_valid; wire [95:0] rx_hp_hdr;
     wire dpp_start, dpp_valid, dpp_end, dpp_err; wire [31:0] dpp_data; wire [3:0] dpp_be;
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
-    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [3:0] g2_dbg_parser;
+    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
@@ -357,7 +366,7 @@ module top (
 `ifdef G2_PHY_ONLY
     Usb3G2Top #(.CLK_HZ(156_250_000), .PHY_ONLY(1), .LFPS_BYPASS(`G2_LFPS_BYPASS)) u_g2 (.i_clk(pclk), .i_rst(prst),
 `else
-    Usb3G2Top #(.CLK_HZ(156_250_000), .LFPS_BYPASS(`G2_LFPS_BYPASS)) u_g2 (.i_clk(pclk), .i_rst(prst),
+    Usb3G2Top #(.CLK_HZ(156_250_000), .LFPS_BYPASS(`G2_LFPS_BYPASS), .PHY_SCRAMBLE(G2_PHY_SCRAMBLE)) u_g2 (.i_clk(pclk), .i_rst(prst),
 `endif
         .o_tx_data(g2_tx_data), .o_tx_synchead(g2_tx_synchead), .o_tx_startblock(g2_tx_startblock), .o_tx_datavalid(g2_tx_datavalid),
         .i_rx_data(g2_rx_data), .i_rx_synchead(g2_rx_synchead), .i_rx_startblock(g2_rx_startblock), .i_rx_datavalid(rx_valid),
@@ -475,7 +484,11 @@ module top (
     always @(posedge pclk) begin
         if (u0_entry) cnt_u0 <= cnt_u0 + 16'd1;
 `ifdef GEN2_PHY
-        cnt_hp <= g2_bursts; cnt_reset <= {g2_scd1, g2_scd2}; cnt_dpp_err <= {g2_bit1, g2_bit0};
+        // GEN2 status: hp = parser header packets seen, rst = of them with good CRC-16/CRC-5, dppErr = {link go_recovery[7:0], link commands[7:0]}
+        if (g2_dbg_parser[2]) cnt_hp <= cnt_hp + 16'd1;
+        if (g2_dbg_parser[1]) cnt_reset <= cnt_reset + 16'd1;
+        if (g2_dbg_parser[0]) cnt_dpp_err[15:8] <= cnt_dpp_err[15:8] + 8'd1;
+        if (g2_dbg_parser[3]) cnt_dpp_err[7:0] <= cnt_dpp_err[7:0] + 8'd1;
 `else
         if (rx_hp_valid) cnt_hp <= cnt_hp + 16'd1;
         if (hot_reset || warm_reset) cnt_reset <= cnt_reset + 16'd1;
@@ -607,7 +620,7 @@ module top (
     //   3: Usb3Device o_dbg_event (an EP1 IN ACK ignored / with Retry, a response lost), 256 after
     //      it; the header log then runs as a ring of EP1 IN headers only and stops 64 entries after it
     wire        w2; wire [30:0] w2_data;
-    reg  [1:0]  tmode = 2'd2;              // default after configuration: mode 2 (GEN2: the first U0 entry from Polling is captured without arming)
+    reg  [1:0]  tmode = 2'd1;              // default after configuration: mode 2 (GEN2: the first U0 entry from Polling is captured without arming)
     reg         rearm_t = 1'b0;            // osc toggle -> pclk
     reg         tsel = 1'b0;               // bit 26 (GEN2): read the transmit-stream buffer instead of the receive one (both are always logged)
     //                                       bit 25: select only (no re-arm)
@@ -615,7 +628,7 @@ module top (
     reg  [2:0]  rearm_s = 3'd0;
     always @(posedge pclk) rearm_s <= {rearm_s[1:0], rearm_t};
     wire        rearm = rearm_s[2] != rearm_s[1];
-    reg  [1:0]  tmode_p = 2'd2;
+    reg  [1:0]  tmode_p = 2'd1;
     reg         dph_seen = 1'b0;
     reg  [4:0]  st_q = 5'd0;
     always @(posedge pclk) begin
@@ -626,7 +639,10 @@ module top (
 `ifdef GEN2_PHY
     // GEN2 builds: mode 3 triggers on the first control block received in Polling.Active (after the receive polarity
     // has settled: the partner's TS1 as this PHY presents them, for a symbol error check of the lane)
-    wire t_ev3 = ltssm_state == 5'd8 && rx_valid && g2_rx_startblock && g2_rx_synchead == 4'b1100;
+    // GEN2 mode 3: the first data block received in Polling.Config / Polling.Idle (the partner's idle: 511 words before, 511 after)
+    reg [4:0] st_prev_t = 5'd0;
+    always @(posedge pclk) st_prev_t <= ltssm_state;
+    wire t_ev3 = ltssm_state == 5'd10 && st_prev_t != 5'd10;   // Polling.Idle entry (511 before / 511 after)
 `else
     wire t_ev3 = dbg_event;
 `endif
@@ -636,15 +652,24 @@ module top (
     always @(posedge pclk)
         if (ltssm_state <= 5'd10 || (ltssm_state >= 5'd19 && ltssm_state <= 5'd21)) from_rec_p <= 1'b0;
         else if (ltssm_state >= 5'd14 && ltssm_state <= 5'd16) from_rec_p <= 1'b1;
-    wire t_ev2 = u0_entry && !from_rec_p;
+    wire t_ev2 = ltssm_state == 5'd9 && st_prev_t != 5'd9;      // Polling.Config entry (1021 words after; was: the first U0 entry from Polling)
 `else
     wire t_ev2 = dpp_err;
 `endif
-    wire t_ev = tmode_p == 2'd0 ? (rx_hp_valid && dph_seen) :
+`ifdef GEN2_PHY
+    // GEN2 mode 1: the first block with an invalid sync header in U0 (the receive stream turned to garbage
+    // about 15 us into U0 in r41; 511 words before, 511 after)
+    wire t_ev1 = tx_hp_valid && tx_hp_ready && tx_dpp && tx_dpp_len > 11'd8;   // mode 1: a DP of ours with a multi-word payload (was: the first bad sync header in U0)
+`else
+    wire t_ev1 = t_ev3;
+`endif
+    // mode 0: a DP header (SETUP) to a non-zero address, i.e. the first control transfer after SET_ADDRESS (256 before / 767 after)
+    wire t_ev = tmode_p == 2'd0 ? (rx_hp_valid && rx_hp_hdr[4:0] == 5'h08 && rx_hp_hdr[31:25] != 7'd0) :
                 tmode_p == 2'd2 ? t_ev2 :
+                tmode_p == 2'd1 ? t_ev1 :
                                   t_ev3;
 `ifdef GEN2_PHY
-    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd895 : tmode_p == 2'd2 ? 10'd1021 : 10'd255;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
+    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd511 : tmode_p == 2'd2 ? 10'd1021 : 10'd511;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
 `else
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
 `endif

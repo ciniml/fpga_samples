@@ -26,7 +26,7 @@
  * SKP frozen, SYNC re-seeds). Outputs are registered.
  */
 module Usb3G2TxBlock #(
-    param PHY_SCRAMBLE: bit = 0, // 1: the PHY scrambles (Gowin USB 3.1 PHY): every symbol leaves unscrambled
+    param PHY_SCRAMBLE: u32 = 0, // 1: the PHY scrambles everything (LTSSM_is_Training = 1): every symbol leaves unscrambled; 2: the PHY scrambles the control blocks only (LTSSM_is_Training = 0), the fabric the data blocks
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -108,12 +108,16 @@ module Usb3G2TxBlock #(
 
     var s_data: logic<64>;
     var lfsr  : logic<23>;
+    // the PHY's share of the scrambling, applied outside the block above (Gowin synthesis dropped the override
+    // when it was the last statement of the always_comb, r48: TS2 left scrambled by the fabric)
+    var w_bypass_eff: logic<8>;
+    assign w_bypass_eff = if PHY_SCRAMBLE == 1 ? 8'hFF : (if PHY_SCRAMBLE == 2 && w_sync == BH_CTRL ? 8'hFF : w_bypass);
     inst scr: Usb3G2Scrambler (
         i_clk               ,
         i_rst               ,
         i_valid  : w_valid  ,
         i_advance: w_advance,
-        i_bypass : w_bypass ,
+        i_bypass : w_bypass_eff,
         i_init   : w_init   ,
         i_data   : w_data   ,
         o_data   : s_data   ,
@@ -132,6 +136,10 @@ module Usb3G2TxBlock #(
         var d15       : logic<8>;
         var b14       : logic   ;
         var b15       : logic   ;
+        d14        = 0;
+        d15        = 0;
+        b14        = 0;
+        b15        = 0;
         w_data     = {G2_IDLE repeat 8};
         w_bypass   = 0;
         w_advance  = 1;
@@ -188,9 +196,6 @@ module Usb3G2TxBlock #(
             default: {
                 w_valid = 0;
             }
-        }
-        if PHY_SCRAMBLE {
-            w_bypass = 8'hFF;
         }
     }
 

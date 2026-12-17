@@ -20,7 +20,7 @@
  * clocks after the PIPE word).
  */
 module Usb3G2RxBlock #(
-    param PHY_SCRAMBLE: bit = 0, // 1: the PHY descrambles (Gowin USB 3.1 PHY): symbols are taken as they come
+    param PHY_SCRAMBLE: u32 = 0, // 1: the PHY descrambles everything (Gowin USB 3.1 PHY with LTSSM_is_Training = 1): symbols are taken as they come; 2: the PHY descrambles the control blocks (TS) only (LTSSM_is_Training = 0), the fabric the data blocks, tracking the LFSR through everything
 ) (
     i_clk   : input clock,
     i_rst   : input reset,
@@ -134,16 +134,15 @@ module Usb3G2RxBlock #(
                 advance = 0;
             }
         }
-        if PHY_SCRAMBLE {
-            bypass = 8'hFF;
-        }
     }
+    var bypass_eff: logic<8>;
+    assign bypass_eff = if PHY_SCRAMBLE == 1 ? 8'hFF : (if PHY_SCRAMBLE == 2 && ckind != Kind::Data ? 8'hFF : bypass);
     inst scr: Usb3G2Scrambler (
         i_clk                       ,
         i_rst                       ,
         i_valid  : r_valid          ,
         i_advance: advance          ,
-        i_bypass : bypass           ,
+        i_bypass : bypass_eff       ,
         i_init   : init || !i_enable,
         i_data   : r_data           ,
         o_data   : d_data           ,

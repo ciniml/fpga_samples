@@ -11,13 +11,13 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
     logic        lc_valid = 0, lc_ready, hp_valid = 0, hp_ready, hp_dpp = 0, enable = 0, pop = 0, o_valid, busy;
     logic [10:0] lc_word = 0, hp_lcw = 0, hp_len = 0;
     logic [95:0] hp_hdr = 0;
-    logic        dpp_rd; logic [11:0] dpp_addr; logic [63:0] dpp_data, o_data;
+    logic        dpp_rd; logic [12:0] dpp_addr; logic [63:0] dpp_data, o_data;
     logic [63:0] ram[256];
-    always_ff @(posedge clk) if (dpp_rd) dpp_data <= ram[dpp_addr[7:0]];
+    always_ff @(posedge clk) if (dpp_rd) dpp_data <= ram[dpp_addr[8:1]];
 
     Usb3G2TxFramer dut(.i_clk(clk), .i_rst(rst), .i_enable(enable), .i_pop(pop),
         .i_lc_valid(lc_valid), .i_lc_word(lc_word), .o_lc_ready(lc_ready),
-        .i_hp_valid(hp_valid), .i_hp_hdr(hp_hdr), .i_hp_lcw(hp_lcw), .i_hp_dpp(hp_dpp), .i_hp_dpp_len(hp_len), .i_hp_dpp_base(12'd0), .o_hp_ready(hp_ready),
+        .i_hp_valid(hp_valid), .i_hp_hdr(hp_hdr), .i_hp_lcw(hp_lcw), .i_hp_dpp(hp_dpp), .i_hp_dpp_len(hp_len), .i_hp_dpp_base(13'd0), .o_hp_ready(hp_ready),
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_data),
         .o_data(o_data), .o_valid(o_valid), .o_busy(busy));
 
@@ -66,6 +66,7 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
     endtask
     task automatic send_hp(logic [95:0] h, logic [10:0] lcw, logic dp, int len);
         logic [7:0] b[$]; logic [15:0] c, v; logic [7:0] d[$]; logic [31:0] c32;
+        d.delete(); // (Verilator keeps the queue across calls of the automatic task)
         hp_hdr = h; hp_lcw = lcw; hp_dpp = dp; hp_len = len;
         if (dp) for (int i = 0; i < len; i++) begin
             logic [7:0] x = $urandom; if (x == 8'h5A) x = 8'h5B;
@@ -113,6 +114,7 @@ module usb3_g2_framer_test_body #(parameter bit RUN = 0);
         send_hp(dph(7, 3), 11'h003, 1, 7); compare("DP len 7");
         send_hp(dph(8, 4), 11'h004, 1, 8); compare("DP len 8");
         send_hp(dph(9, 5), 11'h005, 1, 9); compare("DP len 9");
+        for (int l = 10; l <= 40; l++) begin send_hp(dph(l, 5), 11'h005, 1, l); compare($sformatf("DP len %0d", l)); end // (17..32 ran dry with a 48-symbol buffer)
         send_hp(dph(1024, 6), 11'h006, 1, 1024); compare("DP len 1024");
         stall_mode = 1;
         send_hp(dph(1024, 7), 11'h007, 1, 1024); compare("DP len 1024 stalls");

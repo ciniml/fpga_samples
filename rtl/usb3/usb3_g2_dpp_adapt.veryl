@@ -47,6 +47,7 @@ module Usb3G2DppAdapt (
     var   rd_r : logic<75>    ; // the queue word at rd_a, one clock later (a synchronous read)
     var   rd_ok: logic        ; // rd_r holds a record that was complete when it was read
     assign push = i_start || i_valid || i_end || i_err;
+    assign pop  = h_v && phase == 3; // (combinational: a registered pop would let q_cnt lag q_rp by a clock and underflow)
     assign rd_a = if h_v ? q_rp1 : q_rp;
     always_ff {
         rd_r  = q_rec[rd_a];
@@ -75,12 +76,12 @@ module Usb3G2DppAdapt (
             o_end      = 0;
             o_err      = 0;
             o_overflow = 0;
-            pop        = 0;
             if push {
                 if q_cnt == N as 9 {
                     o_overflow = 1;
                 } else {
-                    q_rec[q_wp] = {i_start, i_end, i_err, i_be, i_data};
+                    // byte enables count only with i_valid: the parser's end / err events carry a stale i_be
+                    q_rec[q_wp] = {i_start, i_end, i_err, (if i_valid ? i_be : 8'd0), i_data};
                     q_wp        = q_wp + 1;
                 }
             }
@@ -118,7 +119,6 @@ module Usb3G2DppAdapt (
                         o_end = head[73];
                         o_err = head[72];
                         phase = 0;
-                        pop   = 1;
                         q_rp  = q_rp1;
                         q_rp1 = q_rp1 + 1;
                         if rd_ok {

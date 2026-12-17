@@ -79,3 +79,10 @@ module usb3_device;
     usb3_device_test_body #(.RUN(1)) body();
 endmodule
 }}}
+
+#[test(usb3_g2_dpp_adapt)]
+embed (inline) sv{{{
+module usb3_g2_dpp_adapt;
+    usb3_g2_dpp_adapt_test_body #(.RUN(1)) body();
+endmodule
+}}}

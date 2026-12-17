@@ -11,12 +11,12 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
     logic        lc_valid = 0, lc_ready, hp_valid = 0, hp_ready, hp_dpp = 0, f_valid, f_busy, pop = 1;
     logic [10:0] lc_word = 0, hp_lcw = 0, hp_len = 0;
     logic [95:0] hp_hdr = 0;
-    logic        dpp_rd; logic [11:0] dpp_addr; logic [63:0] dpp_data, f_data;
+    logic        dpp_rd; logic [12:0] dpp_addr; logic [63:0] dpp_data, f_data;
     logic [63:0] ram[256];
-    always_ff @(posedge clk) if (dpp_rd) dpp_data <= ram[dpp_addr[7:0]];
+    always_ff @(posedge clk) if (dpp_rd) dpp_data <= ram[dpp_addr[8:1]];
     Usb3G2TxFramer txf(.i_clk(clk), .i_rst(rst), .i_enable(1'b1), .i_pop(pop),
         .i_lc_valid(lc_valid), .i_lc_word(lc_word), .o_lc_ready(lc_ready),
-        .i_hp_valid(hp_valid), .i_hp_hdr(hp_hdr), .i_hp_lcw(hp_lcw), .i_hp_dpp(hp_dpp), .i_hp_dpp_len(hp_len), .i_hp_dpp_base(12'd0), .o_hp_ready(hp_ready),
+        .i_hp_valid(hp_valid), .i_hp_hdr(hp_hdr), .i_hp_lcw(hp_lcw), .i_hp_dpp(hp_dpp), .i_hp_dpp_len(hp_len), .i_hp_dpp_base(13'd0), .o_hp_ready(hp_ready),
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_data),
         .o_data(f_data), .o_valid(f_valid), .o_busy(f_busy));
 

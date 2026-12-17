@@ -26,6 +26,7 @@
  * handshake code). Timers count microseconds from CLK_HZ.
  */
 module Usb3G2Ltssm #(
+    param RXDET_FOREVER: bit = 1, // keep retrying Rx.Detect instead of SS.Disabled after 8 failures (no USB 2.0 side to reset us, and the host's port power cycle is the only retry we get)
     param CLK_HZ           : u32      = 156_250_000,
     param DISABLED_RETRY_MS: u32      = 1000       , // 0: stay in eSS.Disabled until VBUS cycles
     param TSEQ_COUNT       : u32      = 524288     , // ordered sets sent in Polling.RxEQ (shorten for simulation)
@@ -616,7 +617,7 @@ module Usb3G2Ltssm #(
                             if det_found {
                                 det_fail = 0;
                                 ns       = State::PollingLfps;
-                            } else if det_fail == 7 {
+                            } else if det_fail == 7 && !RXDET_FOREVER {
                                 det_fail = 0;
                                 ns       = State::Disabled;
                             } else {

@@ -16,6 +16,9 @@ set_option -verilog_std sysv2017
 set_option -print_all_synthesis_warning 1
 set_option -top_module top
 # PLACE_OPT / ROUTE_OPT: PnR effort (default 3 / 2, the combination that closed 125 MHz for rtl/usb3 on the SLogic16U3)
+# GW5A: asynchronous-read arrays become BSRAM/SSRAM and a read of the address being written returns stale
+# data unless the read/write check is on (the Gen2 parser's word queue, the link's queues)
+set_option -rw_check_on_ram 1
 set_option -place_option [expr {[info exists ::env(PLACE_OPT)] && $::env(PLACE_OPT) ne "" ? $::env(PLACE_OPT) : 3}]
 set_option -route_option [expr {[info exists ::env(ROUTE_OPT)] && $::env(ROUTE_OPT) ne "" ? $::env(ROUTE_OPT) : 2}]
 # PNR_EXTRA: more PnR options as "name=value ..." (e.g. "serdesRetiming=1")
@@ -38,6 +41,7 @@ if {$FREF ne ""} { append defs "`define FREF_SEL 3'd$FREF\n" }
 if {[info exists ::env(FORCE_TX)] && $::env(FORCE_TX) eq "1"} { append defs "`define FORCE_TX\n" }
 if {$LANE eq "2ln"} { append defs "`define TWO_LANES\n" }
 if {$GEN2} { append defs "`define GEN2_PHY\n`define G2_LFPS_BYPASS [expr {[info exists ::env(G2_LFPS_BYPASS)] && $::env(G2_LFPS_BYPASS) eq "1"}]\n" }
+if {$GEN2 && [info exists ::env(G2_FABRIC_SCR)] && $::env(G2_FABRIC_SCR) eq "1"} { append defs "`define G2_FABRIC_SCR\n" }
 if {[info exists ::env(G2_TRAIN_ALWAYS)] && $::env(G2_TRAIN_ALWAYS) eq "1"} { append defs "`define G2_TRAIN_ALWAYS\n" }
 if {[info exists ::env(G2_PHY_ONLY)] && $::env(G2_PHY_ONLY) eq "1"} { append defs "`define G2_PHY_ONLY\n" }
 if {[info exists ::env(FORCE_DET)] && $::env(FORCE_DET) eq "1"} { append defs "`define FORCE_DET\n" }

@@ -64,7 +64,7 @@ module Usb3Device #(
     i_dpp_rd     : input  logic    ,
     i_dpp_addr   : input  logic<13>,
     o_dpp_data   : output logic<32>,
-    o_dpp_data64 : output logic<64>, // Gen2 framer: the 64-bit word at i_dpp_addr[12:1] (i_dpp_addr[0] ignored)
+    o_dpp_data64 : output logic<64>, // Gen2 framer: the 64-bit word starting at 32-bit word i_dpp_addr (unaligned for odd addresses)
 
     // ---- status ----
     o_configured: output logic    ,
@@ -114,8 +114,8 @@ module Usb3Device #(
         VENDOR_ID : VENDOR_ID ,
         PRODUCT_ID: PRODUCT_ID,
     ) (
-        i_addr: {i_dpp_addr[7:1], 1'b0},
-        o_data: rom_q_lo               ,
+        i_addr: {i_dpp_addr[7:1] + i_dpp_addr[0], 1'b0}, // odd address: the even word after it (upper half of the 64-bit word)
+        o_data: rom_q_lo                                ,
     );
     inst u_rom_hi: Usb3DescriptorRom #(
         VENDOR_ID : VENDOR_ID ,
@@ -129,7 +129,7 @@ module Usb3Device #(
     var small_r: logic<32>;
     var ram_lo : logic<32>;
     var ram_hi : logic<32>;
-    assign ram_lo = in_ram_lo[i_dpp_addr[11:1]];
+    assign ram_lo = in_ram_lo[i_dpp_addr[11:1]]; // (EP1 IN buffers are read 64-bit aligned; an adder in the index stops the BSRAM inference)
     assign ram_hi = in_ram_hi[i_dpp_addr[11:1]];
     always_ff {
         if i_dpp_rd {
@@ -138,7 +138,7 @@ module Usb3Device #(
                 o_dpp_data64 = {32'h0, small_r};
             } else if i_dpp_addr[12] {
                 o_dpp_data   = rom_q;
-                o_dpp_data64 = {rom_q_hi, rom_q_lo};
+                o_dpp_data64 = if i_dpp_addr[0] ? {rom_q_lo, rom_q_hi} : {rom_q_hi, rom_q_lo};
             } else {
                 o_dpp_data   = if i_dpp_addr[0] ? ram_hi : ram_lo;
                 o_dpp_data64 = {ram_hi, ram_lo};
