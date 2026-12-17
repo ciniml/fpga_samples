@@ -254,7 +254,13 @@ module top (
 `else
     wire g2_training = 1'b1;            // held high: the PHY then scrambles / descrambles everything (TS1/TS2 and U0 data alike), confirmed 2026-12-17
 `endif
+    // SerDes register channel (JTAG ER2 commands, see the trace section): arbiter port 0 of the GEN2 wrapper
+    wire        xdrp_clk, xdrp_ready, xdrp_rdvld; wire [31:0] xdrp_rdata;
+    reg         xdrp_wren = 1'b0, xdrp_rden = 1'b0;
+    reg  [23:0] xdrp_addr = 24'd0; reg [31:0] xdrp_wdata = 32'd0;
     SerDes_Top u_serdes (
+        .xdrp_clk(xdrp_clk), .xdrp_wren(xdrp_wren), .xdrp_rden(xdrp_rden), .xdrp_addr(xdrp_addr), .xdrp_wdata(xdrp_wdata),
+        .xdrp_ready(xdrp_ready), .xdrp_rdvld(xdrp_rdvld), .xdrp_rdata(xdrp_rdata),
         .dbg_ei(dbg_ei), .dbg_rxdet(dbg_rxdet), .dbg_life_clk(dbg_life_clk), .dbg_drp_clk(dbg_drp_clk), .dbg_upar(dbg_upar), .dbg_cmu_ok(dbg_cmu_ok), .dbg_rx_lock(dbg_rx_lock), .dbg_rstn(dbg_rstn), .dbg_astat(dbg_astat), .dbg_lane_stat(dbg_lane_stat),
         .USB3_1_PHY_Top_pclk(pclk),
         .USB3_1_PHY_Top_PipeRxData(g2_rx_data),
@@ -284,6 +290,10 @@ module top (
         .USB3_1_PHY_Top_LTSSM_is_Training(g2_training));
 `else
     wire [3:0] g2_diag = 4'd0;
+    // Gen1 wrapper (ip_ln3): no register channel; the JTAG commands complete at once with zero data
+    wire        xdrp_clk = osc, xdrp_ready = 1'b1, xdrp_rdvld = 1'b1; wire [31:0] xdrp_rdata = 32'd0;
+    reg         xdrp_wren = 1'b0, xdrp_rden = 1'b0;
+    reg  [23:0] xdrp_addr = 24'd0; reg [31:0] xdrp_wdata = 32'd0;
     SerDes_Top u_serdes (
 `ifdef FREF_SEL
         // FREF_SEL: fabric reference clock (PLLA 125 MHz from sys_clk) into the quad's REFCLK1 fabric inputs
@@ -689,9 +699,42 @@ module top (
     reg  [10:0] tidx = 11'd0;          // [10] = 1: header log entry tidx[6:0], else trace entry
     reg  [120:0] tq = 121'd0;
     reg  [10:0] tq_idx = 11'd0;
+    // ---------------------------------------------------------------- SerDes register channel (GEN2 builds)
+    // ER2 writes with bit 30 = 0 and bit 27 = 1 are register commands: [26:25] 0 = address [23:0],
+    // 1 = write data [15:0], 2 = write data [31:16] and issue the write, 3 = issue a read.
+    // Index 0x7F8..0x7FF of the entry field shows {done count [7:0], timeout, read data [31:0]} instead of a header.
+    reg         xreq_t = 1'b0, xreq_wr = 1'b0;         // osc toggle -> xdrp_clk
+    reg  [2:0]  xreq_s = 3'd0; reg xack = 1'b0;
+    reg  [15:0] xtmo = 16'd0; reg xbusy = 1'b0;
+    reg         xdone_t = 1'b0; reg [31:0] xrdata = 32'd0; reg xtimeout = 1'b0;
+    reg  [2:0]  xdone_s = 3'd0; reg [7:0] xdone_cnt = 8'd0; reg [31:0] xrdata_o = 32'd0; reg xtimeout_o = 1'b0;
+    wire        xcmd = w2 && !w2_data[30] && w2_data[27];
     always @(posedge osc) begin
-        if (w2 && !w2_data[30]) tidx <= w2_data[10:0];
-        tq <= tidx[10] ? hlog[tidx[6:0]] : {45'd0, tbuf[tidx[9:0]]};   // static once full
+        if (xcmd) case (w2_data[26:25])
+            2'd0: xdrp_addr <= w2_data[23:0];
+            2'd1: xdrp_wdata[15:0] <= w2_data[15:0];
+            2'd2: begin xdrp_wdata[31:16] <= w2_data[15:0]; xreq_wr <= 1'b1; xreq_t <= ~xreq_t; end
+            2'd3: begin xreq_wr <= 1'b0; xreq_t <= ~xreq_t; end
+        endcase
+        xdone_s <= {xdone_s[1:0], xdone_t};
+        if (xdone_s[2] != xdone_s[1]) begin xdone_cnt <= xdone_cnt + 8'd1; xrdata_o <= xrdata; xtimeout_o <= xtimeout; end
+    end
+    always @(posedge xdrp_clk) begin
+        xreq_s <= {xreq_s[1:0], xreq_t};
+        if (xbusy) begin
+            xtmo <= xtmo + 16'd1;
+            if ((xdrp_wren && xdrp_ready) || (xdrp_rden && xdrp_rdvld) || (&xtmo)) begin
+                xdrp_wren <= 1'b0; xdrp_rden <= 1'b0; xbusy <= 1'b0; xdone_t <= ~xdone_t;
+                xrdata <= xdrp_rdata; xtimeout <= &xtmo;
+            end
+        end else if (xreq_s[2] != xack) begin
+            xack <= xreq_s[2]; xbusy <= 1'b1; xtmo <= 16'd0;
+            xdrp_wren <= xreq_wr; xdrp_rden <= !xreq_wr;
+        end
+    end
+    always @(posedge osc) begin
+        if (w2 && !w2_data[30] && !w2_data[27]) tidx <= w2_data[10:0];
+        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) : {45'd0, tbuf[tidx[9:0]]};   // static once full
         tq_idx <= tidx;
     end
     // ER2 (192 bits): [15:0] magic 0x5B33, [16] triggered, [17] full, [27:18] trace write pointer,

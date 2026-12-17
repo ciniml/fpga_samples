@@ -8,13 +8,22 @@
 //Device Version: B
 //Created Time: Wed Dec 16 23:50:33 2026
 
-module SerDes_Top (dbg_ei, dbg_rxdet, dbg_life_clk, dbg_drp_clk, dbg_upar, dbg_cmu_ok, dbg_rx_lock, dbg_rstn, dbg_astat, dbg_lane_stat, USB3_1_PHY_Top_pclk, USB3_1_PHY_Top_PipeRxData, USB3_1_PHY_Top_PipeRxSyncHead, USB3_1_PHY_Top_PipeRxStartBlock, USB3_1_PHY_Top_PipeRxDataValid, USB3_1_PHY_Top_RxElecIdle, USB3_1_PHY_Top_RxStatus, USB3_1_PHY_Top_PhyStatus, USB3_1_PHY_Top_PowerPresent, USB3_1_PHY_Top_PipeRxDataK, USB3_1_PHY_Top_TxFifoWrNum, USB3_1_PHY_Top_ref_clk, USB3_1_PHY_Top_phy_resetn, USB3_1_PHY_Top_PipeTxDataValid, USB3_1_PHY_Top_PipeTxData, USB3_1_PHY_Top_PipeTxSyncHead, USB3_1_PHY_Top_PipeTxStartBlock, USB3_1_PHY_Top_TxDetectRx_loopback, USB3_1_PHY_Top_TxElecIdle, USB3_1_PHY_Top_RxPolarity, USB3_1_PHY_Top_RxTermination, USB3_1_PHY_Top_PowerDown, USB3_1_PHY_Top_ElasticityBufferMode, USB3_1_PHY_Top_PipeTxDataK, USB3_1_PHY_Top_Rate, USB3_1_PHY_Top_LTSSM_is_Training);
+module SerDes_Top (xdrp_clk, xdrp_wren, xdrp_rden, xdrp_addr, xdrp_wdata, xdrp_ready, xdrp_rdvld, xdrp_rdata, dbg_ei, dbg_rxdet, dbg_life_clk, dbg_drp_clk, dbg_upar, dbg_cmu_ok, dbg_rx_lock, dbg_rstn, dbg_astat, dbg_lane_stat, USB3_1_PHY_Top_pclk, USB3_1_PHY_Top_PipeRxData, USB3_1_PHY_Top_PipeRxSyncHead, USB3_1_PHY_Top_PipeRxStartBlock, USB3_1_PHY_Top_PipeRxDataValid, USB3_1_PHY_Top_RxElecIdle, USB3_1_PHY_Top_RxStatus, USB3_1_PHY_Top_PhyStatus, USB3_1_PHY_Top_PowerPresent, USB3_1_PHY_Top_PipeRxDataK, USB3_1_PHY_Top_TxFifoWrNum, USB3_1_PHY_Top_ref_clk, USB3_1_PHY_Top_phy_resetn, USB3_1_PHY_Top_PipeTxDataValid, USB3_1_PHY_Top_PipeTxData, USB3_1_PHY_Top_PipeTxSyncHead, USB3_1_PHY_Top_PipeTxStartBlock, USB3_1_PHY_Top_TxDetectRx_loopback, USB3_1_PHY_Top_TxElecIdle, USB3_1_PHY_Top_RxPolarity, USB3_1_PHY_Top_RxTermination, USB3_1_PHY_Top_PowerDown, USB3_1_PHY_Top_ElasticityBufferMode, USB3_1_PHY_Top_PipeTxDataK, USB3_1_PHY_Top_Rate, USB3_1_PHY_Top_LTSSM_is_Training);
 
 // debug taps added by hand (as in ip_ln3/serdes.v): quad status for top.v's status word
 output [2:0] dbg_ei;
 output dbg_rxdet;
 output dbg_life_clk;
 output dbg_drp_clk;
+// fabric register channel (arbiter port 0): write = wren held until ready, read = rden held until rdvld
+output xdrp_clk;
+input xdrp_wren;
+input xdrp_rden;
+input [23:0] xdrp_addr;
+input [31:0] xdrp_wdata;
+output xdrp_ready;
+output xdrp_rdvld;
+output [31:0] xdrp_rdata;
 output [8:0] dbg_upar;
 output dbg_cmu_ok;
 output dbg_rx_lock;
@@ -655,6 +664,17 @@ assign dbg_life_clk = q0_fabric_cm_life_clk_o;
 assign dbg_drp_clk = upar_arbiter_wrap_SerDes_Top_inst_drp_clk_o[3];
 assign dbg_upar = {upar_rdvld_s, upar_ready_s, upar_wren_s, upar_rden_s, upar_arbiter_wrap_SerDes_Top_inst_drp_resp_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rdvld_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o[3], upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i[3], upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i[3]};
 assign dbg_cmu_ok = q0_fabric_lane3_cmu_ok_o;
+assign xdrp_clk = upar_arbiter_wrap_SerDes_Top_inst_drp_clk_o[0];
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i[0] = xdrp_wren;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i[0] = xdrp_rden;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_addr_i[23:0] = xdrp_addr;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_wrdata_i[31:0] = xdrp_wdata;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_strb_i[7:0] = 8'hFF;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i[2:1] = 2'b00;
+assign upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i[2:1] = 2'b00;
+assign xdrp_ready = upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o[0];
+assign xdrp_rdvld = upar_arbiter_wrap_SerDes_Top_inst_drp_rdvld_o[0];
+assign xdrp_rdata = upar_arbiter_wrap_SerDes_Top_inst_drp_rddata_o[31:0];
 assign dbg_rx_lock = q0_fabric_ln3_pma_rx_lock_o;
 assign dbg_rstn = q0_fabric_ln3_rstn_i;
 assign dbg_astat = q0_fabric_ln3_astat_o;
