@@ -32,6 +32,7 @@ module Usb3G2Ltssm #(
     param LOW_PD           : logic<2> = 2'b10      , // PIPE power state used as the "low" state
     param RXDET_PD         : logic<2> = 2'b10      , // power state while in Rx.Detect
     param RXDET_ASSUME_US  : u32      = 0          , // >0: a far-end receiver is assumed after this many us without a PHY answer
+    param LFPS_BYPASS      : bit      = 0          , // diagnostic (SerDes loopback): skip the LFPS handshakes, Polling.LFPS goes straight to Polling.RxEQ
 ) (
     i_clk: input clock,
     i_rst: input reset, // PHY reset released and PCLK stable
@@ -621,7 +622,9 @@ module Usb3G2Ltssm #(
                     State::PollingLfps: {
                         // SCD1 handshake: two SCD1 sent after one SCD1/SCD2 received
                         pd = LOW_PD;
-                        if !pd_wait {
+                        if LFPS_BYPASS && !pd_wait {
+                            ns = State::PollingRxEq;
+                        } else if !pd_wait {
                             if scd_rx && scd_sent >= 2 && !lfps_on {
                                 ns = State::PollingLfpsPlus;
                             } else if tmo[6] {

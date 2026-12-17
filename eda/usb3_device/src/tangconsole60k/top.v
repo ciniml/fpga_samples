@@ -345,9 +345,9 @@ module top (
 `ifdef GEN2_PHY
     // pclk is 156.25 MHz at Rate 1 (the LTSSM's microsecond base)
 `ifdef G2_PHY_ONLY
-    Usb3G2Top #(.CLK_HZ(156_250_000), .PHY_ONLY(1)) u_g2 (.i_clk(pclk), .i_rst(prst),
+    Usb3G2Top #(.CLK_HZ(156_250_000), .PHY_ONLY(1), .LFPS_BYPASS(`G2_LFPS_BYPASS)) u_g2 (.i_clk(pclk), .i_rst(prst),
 `else
-    Usb3G2Top #(.CLK_HZ(156_250_000)) u_g2 (.i_clk(pclk), .i_rst(prst),
+    Usb3G2Top #(.CLK_HZ(156_250_000), .LFPS_BYPASS(`G2_LFPS_BYPASS)) u_g2 (.i_clk(pclk), .i_rst(prst),
 `endif
         .o_tx_data(g2_tx_data), .o_tx_synchead(g2_tx_synchead), .o_tx_startblock(g2_tx_startblock), .o_tx_datavalid(g2_tx_datavalid),
         .i_rx_data(g2_rx_data), .i_rx_synchead(g2_rx_synchead), .i_rx_startblock(g2_rx_startblock), .i_rx_datavalid(rx_valid),

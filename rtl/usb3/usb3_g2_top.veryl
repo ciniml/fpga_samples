@@ -18,6 +18,7 @@ module Usb3G2Top #(
     param LOW_PD           : logic<2> = 2'b10      ,
     param RXDET_PD         : logic<2> = 2'b10      ,
     param RXDET_ASSUME_US  : u32      = 0          ,
+    param LFPS_BYPASS      : bit      = 0          ,
     param PHY_SCRAMBLE     : bit      = 1          , // the PHY scrambles / descrambles (Gowin USB 3.1 PHY IP)
     param PIPE_SYM0_MSB    : bit      = 1          , // symbol 0 of a word is PipeData[63:56] (Gowin USB 3.1 PHY IP)
 ) (
@@ -137,6 +138,7 @@ module Usb3G2Top #(
         LOW_PD           : LOW_PD           ,
         RXDET_PD         : RXDET_PD         ,
         RXDET_ASSUME_US  : RXDET_ASSUME_US  ,
+        LFPS_BYPASS      : LFPS_BYPASS      ,
     ) (
         i_clk                          ,
         i_rst                          ,
