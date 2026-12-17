@@ -250,7 +250,8 @@ module Usb3Link #(
 
     // Gen2: the Link Speed / Num HP Buffers / Response Code fields are reserved (zero) when not at Gen 1x1
     function lmp_port_capability () -> logic<96> {
-        return if GEN2 ? {32'h0, 32'h0, 32'h0000_0080} : {32'h0, 32'h0002_0004, 32'h0000_0280};
+        // Gen2 (SuperSpeedPlus): Link Speed and Num HP Buffers are reserved (0, as the host sends them), Direction = Upstream (bit 17)
+        return if GEN2 ? {32'h0, 32'h0002_0000, 32'h0000_0080} : {32'h0, 32'h0002_0004, 32'h0000_0280};
     }
     function lmp_port_config_response () -> logic<96> {
         return if GEN2 ? {32'h0, 32'h0, 32'h0000_00C0} : {32'h0, 32'h0, 32'h0000_02C0};

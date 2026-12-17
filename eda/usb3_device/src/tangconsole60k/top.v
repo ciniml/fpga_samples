@@ -607,13 +607,15 @@ module top (
     //   3: Usb3Device o_dbg_event (an EP1 IN ACK ignored / with Retry, a response lost), 256 after
     //      it; the header log then runs as a ring of EP1 IN headers only and stops 64 entries after it
     wire        w2; wire [30:0] w2_data;
-    reg  [1:0]  tmode = 2'd1;
+    reg  [1:0]  tmode = 2'd2;              // default after configuration: mode 2 (GEN2: the first U0 entry from Polling is captured without arming)
     reg         rearm_t = 1'b0;            // osc toggle -> pclk
-    always @(posedge osc) if (w2 && w2_data[30]) begin tmode <= w2_data[29:28]; rearm_t <= ~rearm_t; end
+    reg         tsel = 1'b0;               // bit 26 (GEN2): read the transmit-stream buffer instead of the receive one (both are always logged)
+    //                                       bit 25: select only (no re-arm)
+    always @(posedge osc) if (w2 && w2_data[30]) begin tsel <= w2_data[26]; if (!w2_data[25]) begin tmode <= w2_data[29:28]; rearm_t <= ~rearm_t; end end
     reg  [2:0]  rearm_s = 3'd0;
     always @(posedge pclk) rearm_s <= {rearm_s[1:0], rearm_t};
     wire        rearm = rearm_s[2] != rearm_s[1];
-    reg  [1:0]  tmode_p = 2'd1;
+    reg  [1:0]  tmode_p = 2'd2;
     reg         dph_seen = 1'b0;
     reg  [4:0]  st_q = 5'd0;
     always @(posedge pclk) begin
@@ -629,7 +631,12 @@ module top (
     wire t_ev3 = dbg_event;
 `endif
 `ifdef GEN2_PHY
-    wire t_ev2 = ltssm_state == 5'd6 && st_q != 5'd6;   // GEN2 mode 2: the LFPS log starts at the next Polling.LFPS entry (one older burst kept)
+    // GEN2 mode 2: U0 entry from Polling (not from Recovery): the first 1022 words of U0 (the LFPS log of earlier builds is gone)
+    reg from_rec_p = 1'b0;   // Recovery seen since the last Rx.Detect / Polling state
+    always @(posedge pclk)
+        if (ltssm_state <= 5'd10 || (ltssm_state >= 5'd19 && ltssm_state <= 5'd21)) from_rec_p <= 1'b0;
+        else if (ltssm_state >= 5'd14 && ltssm_state <= 5'd16) from_rec_p <= 1'b1;
+    wire t_ev2 = u0_entry && !from_rec_p;
 `else
     wire t_ev2 = dpp_err;
 `endif
@@ -637,11 +644,12 @@ module top (
                 tmode_p == 2'd2 ? t_ev2 :
                                   t_ev3;
 `ifdef GEN2_PHY
-    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd895 : tmode_p == 2'd2 ? 10'd1022 : 10'd255;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: 1023 LFPS bursts from arming
+    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd895 : tmode_p == 2'd2 ? 10'd1021 : 10'd255;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
 `else
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
 `endif
     reg  [75:0] tbuf [0:1023];
+    reg  [69:0] tbuf_tx [0:1023];   // GEN2: {TxDataValid, TxStartBlock, TxSyncHead, TxData[63:0]} logged alongside
     reg  [9:0]  twp = 10'd0, tpost = 10'd0;
     reg         ttrig = 1'b0, tfull = 1'b0;
     always @(posedge pclk) begin
@@ -650,12 +658,10 @@ module top (
 `ifdef GEN2_PHY
             // GEN2: {RxStatus, RxDataValid, RxStartBlock, RxSyncHead, RxElecIdle, TxDataValid, TxStartBlock, RxData[63:0]};
             // trigger mode 2 instead logs LFPS bursts as they end: {ltssm_state, low_t, period_t (100 ns ticks), pclk timestamp}
-            if (tmode_p != 2'd2) tbuf[twp] <= {rx_status, rx_valid, g2_rx_startblock, g2_rx_synchead, rx_elecidle, g2_tx_datavalid, g2_tx_startblock, g2_rx_data};
-            else if (g2_lfps_mon[24]) tbuf[twp] <= {21'd0, ltssm_state, g2_lfps_mon[8:0], g2_lfps_mon[17:9], hts, 8'd0};
-            if (tmode_p != 2'd2 || g2_lfps_mon[24]) begin
-                twp <= twp + 10'd1;
-                if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
-            end
+            tbuf[twp]    <= {rx_status, rx_valid, g2_rx_startblock, g2_rx_synchead, rx_elecidle, g2_tx_datavalid, g2_tx_startblock, g2_rx_data};
+            tbuf_tx[twp] <= {g2_tx_datavalid, g2_tx_startblock, g2_tx_synchead, g2_tx_data};
+            twp <= twp + 10'd1;
+            if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
             if (!ttrig && t_ev) ttrig <= 1'b1;   // (the trigger is a one-clock event, not tied to a logged entry)
 `else
             tbuf[twp] <= {rx_status, rx_valid, rx_k, rx_data, tx_k, tx_data};
@@ -732,9 +738,12 @@ module top (
             xdrp_wren <= xreq_wr; xdrp_rden <= !xreq_wr;
         end
     end
+    wire [69:0] txe = tbuf_tx[tidx[9:0]];
     always @(posedge osc) begin
         if (w2 && !w2_data[30] && !w2_data[27]) tidx <= w2_data[10:0];
-        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) : {45'd0, tbuf[tidx[9:0]]};   // static once full
+        // transmit-stream view in the receive field positions: {3'b0, TxDataValid, TxStartBlock, TxSyncHead, 1'b0, TxDataValid, TxStartBlock, TxData}
+        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) :
+              tsel     ? {45'd0, 3'd0, txe[69], txe[68], txe[67:64], 1'b0, txe[69], txe[68], txe[63:0]} : {45'd0, tbuf[tidx[9:0]]};   // static once full
         tq_idx <= tidx;
     end
     // ER2 (192 bits): [15:0] magic 0x5B33, [16] triggered, [17] full, [27:18] trace write pointer,

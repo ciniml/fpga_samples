@@ -301,6 +301,8 @@ def main():
     ap.add_argument('-i', '--input', help='decode a saved trace instead of reading the board')
     ap.add_argument('--raw', action='store_true')
     ap.add_argument('--hdr', action='store_true', help='header packet log instead of the word trace')
+    ap.add_argument('--sel', choices=['rx', 'tx'], help='GEN2: choose which logged stream the dump reads (both are logged; no re-arm)')
+    ap.add_argument('--tx', action='store_true', help='with --arm (GEN2): log the transmit stream instead of the receive stream')
     ap.add_argument('--arm', type=int, choices=[0, 1, 2, 3], help='re-arm the trace (and the header log) with trigger mode '
                     '0 = after the first SETUP, 1 = U0 -> Recovery, 2 = bad DPP, 3 = Usb3Device debug event (header log as a ring, stops 64 after), then exit')
     ap.add_argument('--cable', choices=['dap', 'ftdi'], default='dap', help='JTAG cable: dap (rust-dap, SLogic16U3) or ftdi (Sipeed USB debugger, Tang Console)')
@@ -316,12 +318,19 @@ def main():
     Args.serial = a.serial
     Args.any_device = a.cable == 'ftdi'   # the Console is a GW5AT-60
     OSC_HZ = a.osc_hz
+    jsel = None
+    if a.sel is not None:
+        jsel = sp.open_jtag(Args())
+        off = find_off(jsel)
+        v = (1 << (L2 - 1)) | (((1 << 30) | (1 << 25) | ((1 << 26) if a.sel == 'tx' else 0)) << (L2 - 32))
+        jsel.dr(L2 + off, v << off)
+        print(f'trace readout: {a.sel} stream')
     if a.arm is not None:
         j = sp.open_jtag(Args())
         off = find_off(j)
-        v = (1 << (L2 - 1)) | (((1 << 30) | (a.arm << 28)) << (L2 - 32))
+        v = (1 << (L2 - 1)) | (((1 << 30) | (a.arm << 28) | ((1 << 26) if a.tx else 0)) << (L2 - 32))
         j.dr(L2 + off, v << off)
-        print(f'trace re-armed, mode {a.arm}')
+        print(f'trace re-armed, mode {a.arm}' + (' (transmit stream)' if a.tx else ''))
         return
     if a.hdr:
         log = read_hlog(sp.open_jtag(Args()))
@@ -332,7 +341,7 @@ def main():
     if a.input:
         words = json.load(open(a.input))
     else:
-        words = read_trace(sp.open_jtag(Args()))
+        words = read_trace(jsel if jsel is not None else sp.open_jtag(Args()))
         if a.out:
             json.dump(words, open(a.out, 'w'))
     if GEN2 and a.lfps:

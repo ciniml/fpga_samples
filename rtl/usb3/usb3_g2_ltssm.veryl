@@ -278,7 +278,19 @@ module Usb3G2Ltssm #(
         }
     }
 
-    assign o_in_u0 = state == State::U0;
+    // Registered so that it rises in the same clock as o_u0_entry (the entry actions run one clock after
+    // the state register changed): the link resets its header sequence numbers while it still sees
+    // "not in U0" at the entry pulse, as with the Gen1 LTSSM. Without this a U0 re-entry from Polling kept
+    // the old numbers (LGOOD_0 advertised instead of LGOOD_15, the host's header 0 then mismatched -> Recovery).
+    var in_u0_r: logic;
+    always_ff {
+        if_reset {
+            in_u0_r = 0;
+        } else {
+            in_u0_r = state == State::U0;
+        }
+    }
+    assign o_in_u0 = in_u0_r;
     var tx_idle_c: logic;
     assign tx_idle_c = state == State::PollingIdle || state == State::RecoveryIdle || state == State::HotResetExit;
     always_ff {
@@ -557,7 +569,7 @@ module Usb3G2Ltssm #(
             // ---- transitions (none in the first clock of a state: the entry clears below land then)
             if st_chg {} else if i_power_present == 0 && state != State::PhyWait {
                 ns = State::Disabled;
-            } else if warm_reset && state != State::Disabled && state != State::PhyWait {
+            } else if warm_reset && state != State::PhyWait { // also from eSS.Disabled: a Warm Reset from the host (its port power cycle) restarts the link (7.5.2.2)
                 ns           = State::RxDetectReset;
                 o_warm_reset = 1;
             } else {
