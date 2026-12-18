@@ -113,7 +113,13 @@ module Usb3G2Ltssm #(
     const US_CLKS: u32 = CLK_HZ / 1_000_000;
 
     var state: State;
-    assign o_state = state;
+    // Fanout relief: a preserved copy of the state register feeds the outputs and the registered decodes
+    // (o_state, o_tx_idle, o_rx_enable, o_tx_mode, LFPS mode) so that the next-state logic drives fewer loads.
+    #[sv("syn_preserve=1")]
+    var state_o: State;
+    assign o_state = state_o;
+    #[sv("syn_preserve=1")]
+    var state_b: State; // second copy: timers / ordered-set bookkeeping / entry actions (the transitions keep state)
     assign o_rate  = 1;
 
     // ---------------------------------------------------------------- time base
@@ -288,12 +294,12 @@ module Usb3G2Ltssm #(
         if_reset {
             in_u0_r = 0;
         } else {
-            in_u0_r = state == State::U0;
+            in_u0_r = state_o == State::U0;
         }
     }
     assign o_in_u0 = in_u0_r;
     var tx_idle_c: logic;
-    assign tx_idle_c = state == State::PollingIdle || state == State::RecoveryIdle || state == State::HotResetExit;
+    assign tx_idle_c = state_o == State::PollingIdle || state_o == State::RecoveryIdle || state_o == State::HotResetExit;
     always_ff {
         if_reset {
             o_tx_idle = 0;
@@ -302,9 +308,9 @@ module Usb3G2Ltssm #(
         }
     }
     var rx_en_c: logic;
-    assign rx_en_c = state == State::PollingRxEq || state == State::PollingActive || state == State::PollingConfig
-        || state == State::PollingIdle || state == State::U0 || state == State::RecoveryActive || state
-        == State::RecoveryConfig || state == State::RecoveryIdle || state == State::HotResetActive || state
+    assign rx_en_c = state_o == State::PollingRxEq || state_o == State::PollingActive || state_o == State::PollingConfig
+        || state_o == State::PollingIdle || state_o == State::U0 || state_o == State::RecoveryActive || state_o
+        == State::RecoveryConfig || state_o == State::RecoveryIdle || state_o == State::HotResetActive || state_o
         == State::HotResetExit;
     always_ff {
         if_reset {
@@ -320,7 +326,7 @@ module Usb3G2Ltssm #(
         // no gap at a state change: the block stream must continue without a break
         // (TS1 -> TS2 -> SDS), the block layer switches at the next block boundary
         if pd == 2'b00 && !pd_wait {
-            case state {
+            case state_o {
                 State::PollingRxEq                                                     : tx_mode_c = 1;
                 State::PollingActive, State::RecoveryActive                            : tx_mode_c = 2;
                 State::PollingConfig, State::RecoveryConfig, State::HotResetActive     : tx_mode_c = 3;
@@ -341,7 +347,7 @@ module Usb3G2Ltssm #(
         lfps_mode_c = 0;
         lbpm_tx_c   = LBPM_PHY_CAP_GEN2X1;
         if !pd_wait && !st_chg {
-            case state {
+            case state_o {
                 State::PollingLfps      : lfps_mode_c = 2;
                 State::PollingLfpsPlus  : lfps_mode_c = 3;
                 State::PollingPortMatch : lfps_mode_c = 4;
@@ -390,6 +396,8 @@ module Usb3G2Ltssm #(
     always_ff {
         if_reset {
             state           = State::PhyWait;
+            state_o         = State::PhyWait;
+            state_b         = State::PhyWait;
             t_us            = 0;
             pd              = LOW_PD;
             pd_wait         = 0;
@@ -440,11 +448,11 @@ module Usb3G2Ltssm #(
             if st_chg {
                 t_us = 0;
             }
-            if state != State::PollingRxEq {
+            if state_b != State::PollingRxEq {
                 tseq_cnt  = 0;
                 tseq_done = 0;
             }
-            if state == State::Disabled || state == State::Inactive || state == State::U3 {
+            if state_b == State::Disabled || state_b == State::Inactive || state_b == State::U3 {
                 det_fail = 0;
             }
 
@@ -469,14 +477,14 @@ module Usb3G2Ltssm #(
             if tx_scd_done && scd_sent != 15 {
                 scd_sent = scd_sent + 1;
             }
-            if (state == State::PollingLfps || state == State::PollingLfpsPlus) && !scd_rx {
+            if (state_b == State::PollingLfps || state_b == State::PollingLfpsPlus) && !scd_rx {
                 scd_sent = 0; // "two SCD transmitted after one received": count from the first received
             }
             if rx_lbpm_v {
                 var want: logic<8>;
-                want = if state == State::PollingPortConfig ? LBPM_PHY_READY : LBPM_PHY_CAP_GEN2X1;
+                want = if state_b == State::PollingPortConfig ? LBPM_PHY_READY : LBPM_PHY_CAP_GEN2X1;
                 // PortMatch also accepts the partner's PHY Ready (it may have left PortMatch already)
-                if rx_lbpm == want || (state == State::PollingPortMatch && rx_lbpm == LBPM_PHY_READY) {
+                if rx_lbpm == want || (state_b == State::PollingPortMatch && rx_lbpm == LBPM_PHY_READY) {
                     if lbpm_cnt != 2 {
                         lbpm_cnt = lbpm_cnt + 1;
                     }
@@ -505,7 +513,7 @@ module Usb3G2Ltssm #(
                 }
                 ts_last = {i_ts_type, i_ts_cfg};
                 if (ts_cnt >= 7 && ts_last == {i_ts_type, i_ts_cfg}) && !ts8
-                    && (i_ts_type == 2 || !(state == State::PollingConfig || state == State::RecoveryConfig)) {
+                    && (i_ts_type == 2 || !(state_b == State::PollingConfig || state_b == State::RecoveryConfig)) {
                     ts8      = 1;
                     ts8_type = i_ts_type;
                     ts8_cfg  = i_ts_cfg;
@@ -528,7 +536,7 @@ module Usb3G2Ltssm #(
 
             // ---- training set transmit bookkeeping
             if i_ts_done {
-                if state == State::PollingRxEq {
+                if state_b == State::PollingRxEq {
                     if tseq_cnt != 20'hFFFFF {
                         tseq_cnt = tseq_cnt + 1;
                     }
@@ -548,19 +556,19 @@ module Usb3G2Ltssm #(
             }
 
             // U0 entry qualifier
-            if state != State::U0 {
-                o_from_recovery = state == State::RecoveryIdle;
+            if state_b != State::U0 {
+                o_from_recovery = state_b == State::RecoveryIdle;
             }
 
             // ---- PowerDown change on entry -> wait for PhyStatus
             if st_chg {
-                if (state == State::PollingRxEq || state == State::RecoveryActive) && pd != 2'b00 {
+                if (state_b == State::PollingRxEq || state_b == State::RecoveryActive) && pd != 2'b00 {
                     pd      = 2'b00;
                     pd_wait = 1;
-                } else if (state == State::RxDetectActive || state == State::RxDetectReset) && pd != RXDET_PD {
+                } else if (state_b == State::RxDetectActive || state_b == State::RxDetectReset) && pd != RXDET_PD {
                     pd      = RXDET_PD;
                     pd_wait = 1;
-                } else if (state == State::U3 || state == State::Inactive || state == State::Disabled || state
+                } else if (state_b == State::U3 || state_b == State::Inactive || state_b == State::Disabled || state_b
                         == State::PollingLfps) && pd != LOW_PD {
                     pd      = LOW_PD;
                     pd_wait = 1;
@@ -767,7 +775,7 @@ module Usb3G2Ltssm #(
             }
 
             // ---- entry actions, one clock after the state register changed (timing: the clears
-            // depend on the registered st_chg / state only, not on the next-state logic)
+            // depend on the registered st_chg / state_b only, not on the next-state logic)
             if st_chg {
                 ts_cnt     = 0;
                 ts8        = 0;
@@ -783,9 +791,9 @@ module Usb3G2Ltssm #(
                 lbpm_cnt   = 0;
                 lbpm_sent  = 0;
                 lbpm_ready = 0;
-                o_rx_flush = state == State::PollingActive || state == State::RecoveryActive || state
+                o_rx_flush = state_b == State::PollingActive || state_b == State::RecoveryActive || state_b
                     == State::HotResetActive || !rx_en_c;
-                case state {
+                case state_b {
                     State::PollingActive, State::RecoveryActive, State::PollingConfig, State::RecoveryConfig: {
                         ts_cfg_tx = 0;
                     }
@@ -799,8 +807,10 @@ module Usb3G2Ltssm #(
                     default: {}
                 }
             }
-            st_chg = ns != state;
-            state  = ns;
+            st_chg  = ns != state;
+            state   = ns;
+            state_o = ns;
+            state_b = ns;
         }
     }
 }

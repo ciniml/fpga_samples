@@ -104,7 +104,7 @@ def main():
     if a.gen2:
         l = s['link']
         print('gen2 link commands after the latest U0 entry:', ' '.join(f'{w:03x}' for w in s['lclog']))
-        print(f"gen2 link (live): adv_rx={l >> 5 & 1} cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7}")
+        print(f"gen2 link (live): adv_rx={l >> 5 & 1} cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7} | recoveries={s['dpp_err'] >> 8} LBAD received={s['dpp_err'] & 0xFF}")
         print(f"gen2 lfps rx: polling bursts={s['hp']} bits0={s['dpp_err'] & 0xFF} bits1={s['dpp_err'] >> 8} scd1={s['resets'] >> 8} scd2={s['resets'] & 0xFF} "
               f"last burst {s['dec_err'] / 10:.1f} us period {s['com'] / 10:.1f} us")
     if a.upar:

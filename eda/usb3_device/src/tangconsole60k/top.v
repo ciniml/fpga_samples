@@ -488,7 +488,7 @@ module top (
         if (g2_dbg_parser[2]) cnt_hp <= cnt_hp + 16'd1;
         if (g2_dbg_parser[1]) cnt_reset <= cnt_reset + 16'd1;
         if (g2_dbg_parser[0]) cnt_dpp_err[15:8] <= cnt_dpp_err[15:8] + 8'd1;
-        if (g2_dbg_parser[3]) cnt_dpp_err[7:0] <= cnt_dpp_err[7:0] + 8'd1;
+        if (g2_dbg_parser[3] && g2_dbg_lc == 11'h180) cnt_dpp_err[7:0] <= cnt_dpp_err[7:0] + 8'd1;   // LBAD received (our headers corrupted at the host)
 `else
         if (rx_hp_valid) cnt_hp <= cnt_hp + 16'd1;
         if (hot_reset || warm_reset) cnt_reset <= cnt_reset + 16'd1;

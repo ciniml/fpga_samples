@@ -214,6 +214,7 @@ module Usb3Link #(
     var ignore_hp     : logic    ; // after LBAD until LRTY
     var lbad_cnt      : logic<2> ;
     var retry         : logic    ; // LRTY queued, resend unacknowledged entries
+    var retry_cred    : logic    ; // the retransmission follows a Recovery: the partner's re-advertised credits apply (an LRTY retransmission needs none)
     var lau_sent      : logic    ;
     var go_u3         : logic    ;
     var pending_us    : logic<4> ; // PENDING_HP_TIMER (10 us)
@@ -259,7 +260,7 @@ module Usb3Link #(
 
     // link commands (including a just-queued LRTY) always go first
     assign hp_present    = in_u0 && lcq_cnt == 0 && !push_a && !push_b && !push_c && txb_unsent != 0
-        && (retry || can_send);
+        && ((retry && !retry_cred) || can_send);
 
     // The entry is offered to the framer through a register stage (the 96-bit buffer read and the
     // framer's ready leave the bookkeeping paths; timing at 156 MHz). The stage counts as "sent" when
@@ -327,6 +328,7 @@ module Usb3Link #(
             ignore_hp      = 0;
             lbad_cnt       = 0;
             retry          = 0;
+            retry_cred     = 0;
             lau_sent       = 0;
             go_u3          = 0;
             pending_us     = 0;
@@ -402,6 +404,7 @@ module Usb3Link #(
                 ignore_hp    = 0;
                 lbad_cnt     = 0;
                 retry        = 0;
+                retry_cred   = 0;
                 lau_sent     = 0;
                 go_u3        = 0;
                 pending_on   = 0;
@@ -439,7 +442,8 @@ module Usb3Link #(
                     drop_n   = drop[2:0];
                     sent_clr = 1;
                     if txb_cnt != drop[2:0] {
-                        retry = 1;
+                        retry      = 1;
+                        retry_cred = 1;
                     }
                     pending_on = txb_cnt != drop[2:0];
                     pending_us = 0;
@@ -532,7 +536,7 @@ module Usb3Link #(
 
                 // ---- framer handed an entry
                 if hp_accept {
-                    if !retry {
+                    if !retry || retry_cred {
                         if next_t2 {
                             remote_credit2 = remote_credit2 - 1;
                         } else {
@@ -545,7 +549,8 @@ module Usb3Link #(
                     }
                     credit_on = 1;
                     if retry && txb_sent + 1 == txb_cnt {
-                        retry = 0;
+                        retry      = 0;
+                        retry_cred = 0;
                     }
                 }
 
@@ -610,8 +615,9 @@ module Usb3Link #(
                         }
                     } else if i_lc_word == LC_LBAD {
                         if !retry {
-                            retry    = 1;
-                            sent_clr = 1;
+                            retry      = 1;
+                            retry_cred = 0;
+                            sent_clr   = 1;
                             pc       = 1;
                             lc    = LC_LRTY;
                         }
