@@ -9,3 +9,5 @@ create_clock -name drp_clk -period 10 -waveform {0 5} [get_nets {dbg_drp_clk_Z}]
 create_clock -name tck -period 100 -waveform {0 50} [get_ports {tck_pad_i}]
 set_clock_groups -asynchronous -group [get_clocks {pclk}] -group [get_clocks {rx_clk}] -group [get_clocks {drp_clk}] -group [get_clocks {sys_clk}] -group [get_clocks {tck}]
 // (ref_clk 125 MHz -> pclk 156.25 MHz crosses only through synchronisers (the PHY reset); the PLL clock is not visible to the SDC here)
+// phy_rst_cnt (ref_clk 125 MHz) releases the PHY reset and feeds the pclk reset synchroniser (prn_s): asynchronous by design
+set_false_path -from [get_pins {phy_rst_cnt_16_s1/Q}]

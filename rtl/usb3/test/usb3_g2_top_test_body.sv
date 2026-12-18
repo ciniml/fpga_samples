@@ -44,7 +44,7 @@ module usb3_g2_top_test_body #(parameter RUN = 0);
         .o_rx_hp_valid(), .o_rx_hp_hdr(), .o_dpp_start(), .o_dpp_valid(), .o_dpp_data(), .o_dpp_be(), .o_dpp_end(), .o_dpp_err(),
         .i_tx_hp_valid(1'b0), .i_tx_hp_hdr(96'd0), .i_tx_dpp(1'b0), .i_tx_dpp_len(11'd0), .i_tx_dpp_base(13'd0),
         .o_tx_hp_ready(), .o_tx_hp_idle(), .o_dpp_rd(), .o_dpp_addr(), .i_dpp_data(64'd0),
-        .o_u0_entry(), .o_hot_reset(), .o_warm_reset(), .o_configured(), .o_dbg_parser());
+        .o_u0_entry(), .o_hot_reset(), .o_warm_reset(), .o_configured(), .o_dbg_link(), .o_dbg_lc(), .o_dbg_parser());
 
     int errors = 0;
     task automatic check(string what, int got, int lo, int hi);

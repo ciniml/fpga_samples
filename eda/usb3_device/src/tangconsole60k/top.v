@@ -355,7 +355,7 @@ module top (
     wire rx_hp_valid; wire [95:0] rx_hp_hdr;
     wire dpp_start, dpp_valid, dpp_end, dpp_err; wire [31:0] dpp_data; wire [3:0] dpp_be;
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
-    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser;
+    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser; wire [7:0] g2_dbg_link; wire [10:0] g2_dbg_lc;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
@@ -380,7 +380,7 @@ module top (
         .i_tx_hp_valid(tx_hp_valid), .i_tx_hp_hdr(tx_hp_hdr), .i_tx_dpp(tx_dpp), .i_tx_dpp_len(tx_dpp_len), .i_tx_dpp_base(tx_dpp_base),
         .o_tx_hp_ready(tx_hp_ready), .o_tx_hp_idle(tx_hp_idle),
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_rdata64),
-        .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_configured(link_configured), .o_dbg_parser(g2_dbg_parser));
+        .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_configured(link_configured), .o_dbg_link(g2_dbg_link), .o_dbg_lc(g2_dbg_lc), .o_dbg_parser(g2_dbg_parser));
     assign u3_tx_data = 32'd0; assign u3_tx_k = 4'd0; assign u3_tx_elecidle = g2_tx_elecidle; assign u3_tx_detectrx = g2_tx_detectrx;
     assign u3_power_down = g2_power_down; assign u3_rx_polarity = g2_rx_polarity; assign u3_rx_termination = g2_rx_termination;
     assign ltssm_state = g2_ltssm_state; assign in_u0 = g2_in_u0;
@@ -520,6 +520,13 @@ module top (
     // value that stays put for ~8 us around its capture
     reg [9:0]  snap_div = 10'd0;
     // (bit positions below are those of the status register: live[0] lands on bit 44)
+`ifdef GEN2_PHY
+    // the first 8 link commands received after the latest U0 entry (bits [9:0] of each; LGOOD_n 0x00n, LCRD1_x 0x08x, LCRD2_x 0x084+x)
+    reg [79:0] lc_log = 80'd0; reg [3:0] lc_n = 4'd0;
+    always @(posedge pclk)
+        if (u0_entry) begin lc_log <= 80'd0; lc_n <= 4'd0; end
+        else if (g2_dbg_parser[3] && lc_n != 4'd8) begin lc_log[lc_n * 10 +: 10] <= g2_dbg_lc[9:0]; lc_n <= lc_n + 4'd1; end
+`endif
     reg [307:0] snap = 308'd0;
     wire [307:0] live = {
 `ifdef LFPS_DIAG
@@ -529,7 +536,11 @@ module top (
 `else
         cnt_bytes,                                              // [351:320]
 `endif
+`ifdef GEN2_PHY
+        lc_log,                                                 // [319:240] (GEN2: the first 8 link commands after the latest U0 entry)
+`else
         st_trace,                                               // [319:240]
+`endif
         st_seen,                                                // [239:208]
 `ifdef TWO_LANES
         c_rdvld, c_ready, cnt_physt, c_rden, c_wren, cnt3_physt, cnt3_com, cnt3_dec, // [207:112] (lane 3: physt / com / dec in reset / hp / u0)
@@ -544,6 +555,8 @@ module top (
         dbg_upar[5], dbg_upar[2], dbg3_lane_stat[3:0], dbg3_rx_lock, rx3_eidle, c_swren, // [111:96]
 `elsif FORCE_DET
         dbg_upar[5], dbg_upar[2], 2'b0, fd_st, dbg_rxdet, fd_detrx, c_swren, // [111:96]
+`elsif GEN2_PHY
+        dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], g2_dbg_link, // [111:96] (GEN2: [103:96] live Usb3Link state {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt})
 `else
         dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], c_swren, // [111:96] (upar diag: ready levels, GEN2 PHY sticky flags [109:106], D-/D+ levels [105:104], master writes)
 `endif
@@ -624,7 +637,8 @@ module top (
     reg         rearm_t = 1'b0;            // osc toggle -> pclk
     reg         tsel = 1'b0;               // bit 26 (GEN2): read the transmit-stream buffer instead of the receive one (both are always logged)
     //                                       bit 25: select only (no re-arm)
-    always @(posedge osc) if (w2 && w2_data[30]) begin tsel <= w2_data[26]; if (!w2_data[25]) begin tmode <= w2_data[29:28]; rearm_t <= ~rearm_t; end end
+    reg  [3:0]  tnth = 4'd0;               // bits 23:20 on arming: mode 0 triggers on the (tnth+1)-th addressed SETUP
+    always @(posedge osc) if (w2 && w2_data[30]) begin tsel <= w2_data[26]; if (!w2_data[25]) begin tmode <= w2_data[29:28]; tnth <= w2_data[23:20]; rearm_t <= ~rearm_t; end end
     reg  [2:0]  rearm_s = 3'd0;
     always @(posedge pclk) rearm_s <= {rearm_s[1:0], rearm_t};
     wire        rearm = rearm_s[2] != rearm_s[1];
@@ -652,7 +666,7 @@ module top (
     always @(posedge pclk)
         if (ltssm_state <= 5'd10 || (ltssm_state >= 5'd19 && ltssm_state <= 5'd21)) from_rec_p <= 1'b0;
         else if (ltssm_state >= 5'd14 && ltssm_state <= 5'd16) from_rec_p <= 1'b1;
-    wire t_ev2 = ltssm_state == 5'd9 && st_prev_t != 5'd9;      // Polling.Config entry (1021 words after; was: the first U0 entry from Polling)
+    wire t_ev2 = ltssm_state == 5'd11 && st_prev_t == 5'd16;    // U0 entry from Recovery.Idle (256 before / 767 after: both advertisements; was: Polling.Config entry)
 `else
     wire t_ev2 = dpp_err;
 `endif
@@ -663,13 +677,17 @@ module top (
 `else
     wire t_ev1 = t_ev3;
 `endif
-    // mode 0: a DP header (SETUP) to a non-zero address, i.e. the first control transfer after SET_ADDRESS (256 before / 767 after)
-    wire t_ev = tmode_p == 2'd0 ? (rx_hp_valid && rx_hp_hdr[4:0] == 5'h08 && rx_hp_hdr[31:25] != 7'd0) :
+    // mode 0: the (tnth+1)-th DP header (SETUP) to a non-zero address since arming (usb3_trace.py --nth; the
+    // control transfer the host abandoned in r55 was the 4th; 256 before / 767 after)
+    wire   setup_addr = rx_hp_valid && rx_hp_hdr[4:0] == 5'h08 && rx_hp_hdr[31:25] != 7'd0;
+    reg  [3:0] setup_cnt = 4'd0;
+    always @(posedge pclk) if (rearm) setup_cnt <= 4'd0; else if (setup_addr && setup_cnt != 4'd15) setup_cnt <= setup_cnt + 4'd1;
+    wire t_ev = tmode_p == 2'd0 ? (setup_addr && setup_cnt == tnth) :
                 tmode_p == 2'd2 ? t_ev2 :
                 tmode_p == 2'd1 ? t_ev1 :
                                   t_ev3;
 `ifdef GEN2_PHY
-    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd511 : tmode_p == 2'd2 ? 10'd1021 : 10'd511;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
+    wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd511 : tmode_p == 2'd2 ? 10'd767 : 10'd511;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
 `else
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
 `endif

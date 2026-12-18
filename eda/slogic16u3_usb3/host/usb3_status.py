@@ -55,6 +55,8 @@ def read(j):
         # Tang Console build: SerDes lane debug in the spare bits
         'cmu_ok': f(79, 1), 'rx_lock': f(78, 1), 'lane_rstn': f(71, 1), 'lane_stat': f(69, 2) | (f(61, 3) << 2) | (f(55, 1) << 5),
         'usb2_dp': f(104, 1), 'usb2_dm': f(105, 1),   # Console default build: D+ / D- pin levels (M15 / M16)
+        'lclog': [f(240 + 10 * i, 10) for i in range(8)],   # Console GEN2=1 build: the first 8 link commands after the latest U0 entry (replaces the state trace)
+        'link': f(96, 8),   # Console GEN2=1 build: live Usb3Link {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt[2:0]}
         'g2': f(106, 4),   # Console GEN2=1 build (Usb3G2Top): {SCD received, SCD2 received, LBPM matched, PHY Ready LBPM seen} in the current LTSSM state
     }
 
@@ -100,6 +102,9 @@ def main():
         g = s['g2']
         print(f"gen2 lfps (this state): scd_rx={g >> 3 & 1} scd2_rx={g >> 2 & 1} lbpm_match={g >> 1 & 1} phy_ready_seen={g & 1}")
     if a.gen2:
+        l = s['link']
+        print('gen2 link commands after the latest U0 entry:', ' '.join(f'{w:03x}' for w in s['lclog']))
+        print(f"gen2 link (live): adv_rx={l >> 5 & 1} cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7}")
         print(f"gen2 lfps rx: polling bursts={s['hp']} bits0={s['dpp_err'] & 0xFF} bits1={s['dpp_err'] >> 8} scd1={s['resets'] >> 8} scd2={s['resets'] & 0xFF} "
               f"last burst {s['dec_err'] / 10:.1f} us period {s['com'] / 10:.1f} us")
     if a.upar:

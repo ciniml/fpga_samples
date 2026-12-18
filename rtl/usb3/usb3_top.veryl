@@ -301,6 +301,7 @@ module Usb3Top #(
         o_tx_hp_idle                  ,
         o_configured                  ,
         o_force_pm     : _            ,
+        o_dbg          : _            ,
     );
 
     // ---------------------------------------------------------------- transmit

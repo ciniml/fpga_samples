@@ -48,6 +48,8 @@ module Usb3G2Top #(
     o_hot_reset  : output logic    ,
     o_warm_reset : output logic    ,
     o_configured : output logic    ,
+    o_dbg_link   : output logic<8> , // Usb3Link o_dbg (live)
+    o_dbg_lc     : output logic<11>, // parser link command word (valid with o_dbg_parser[3])
     o_dbg_parser : output logic<6> , // {adapter overflow, parser overflow, lc_valid, hp_valid, hp_valid && crc ok, link go_recovery} (one clock each)
 
     // PIPE (64-bit, 128b/132b)
@@ -265,6 +267,7 @@ module Usb3G2Top #(
     var f_busy       : logic    ;
     var f_dpp_addr   : logic<13>;
     assign o_dpp_addr   = f_dpp_addr;
+    assign o_dbg_lc     = p_lc_word;
     assign o_dbg_parser = {a_overflow, p_overflow, p_lc_valid, p_hp_valid, p_hp_valid && p_hp_crc_ok, go_recovery};
 
     if PHY_ONLY == 0 :g_link {
@@ -350,6 +353,7 @@ module Usb3G2Top #(
             o_tx_hp_idle                  ,
             o_configured                  ,
             o_force_pm     : _            ,
+            o_dbg          : o_dbg_link   ,
         );
 
         inst u_framer: Usb3G2TxFramer (

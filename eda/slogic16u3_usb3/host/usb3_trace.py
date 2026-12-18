@@ -302,6 +302,7 @@ def main():
     ap.add_argument('--raw', action='store_true')
     ap.add_argument('--hdr', action='store_true', help='header packet log instead of the word trace')
     ap.add_argument('--sel', choices=['rx', 'tx'], help='GEN2: choose which logged stream the dump reads (both are logged; no re-arm)')
+    ap.add_argument('--nth', type=int, default=1, help='with --arm 0 (GEN2): trigger on the Nth addressed SETUP since arming (1..16)')
     ap.add_argument('--tx', action='store_true', help='with --arm (GEN2): log the transmit stream instead of the receive stream')
     ap.add_argument('--arm', type=int, choices=[0, 1, 2, 3], help='re-arm the trace (and the header log) with trigger mode '
                     '0 = after the first SETUP, 1 = U0 -> Recovery, 2 = bad DPP, 3 = Usb3Device debug event (header log as a ring, stops 64 after), then exit')
@@ -328,9 +329,9 @@ def main():
     if a.arm is not None:
         j = sp.open_jtag(Args())
         off = find_off(j)
-        v = (1 << (L2 - 1)) | (((1 << 30) | (a.arm << 28) | ((1 << 26) if a.tx else 0)) << (L2 - 32))
+        v = (1 << (L2 - 1)) | (((1 << 30) | (a.arm << 28) | ((1 << 26) if a.tx else 0) | (((a.nth - 1) & 15) << 20)) << (L2 - 32))
         j.dr(L2 + off, v << off)
-        print(f'trace re-armed, mode {a.arm}' + (' (transmit stream)' if a.tx else ''))
+        print(f'trace re-armed, mode {a.arm}' + (' (transmit stream)' if a.tx else '') + (f', SETUP #{a.nth}' if a.arm == 0 else ''))
         return
     if a.hdr:
         log = read_hlog(sp.open_jtag(Args()))

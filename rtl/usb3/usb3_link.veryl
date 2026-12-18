@@ -70,6 +70,7 @@ module Usb3Link #(
 
     o_configured: output logic, // Port Configuration done
     o_force_pm  : output logic, // Set Link Function: Force_LinkPM_Accept
+    o_dbg       : output logic<8>, // live link state: {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt}
 ) {
     import usb3_pkg::*;
 
@@ -240,6 +241,7 @@ module Usb3Link #(
     assign o_go_disabled = go_disabled;
     assign o_configured  = configured;
     assign o_force_pm    = force_pm;
+    assign o_dbg         = {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt};
     assign o_tx_hp_idle  = txb_cnt == 0 && !i_tx_hp_valid && lmp_req == 0;
 
     // ---------------------------------------------------------------- transmit side
