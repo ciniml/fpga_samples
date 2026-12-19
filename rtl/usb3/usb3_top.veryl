@@ -26,6 +26,7 @@ module Usb3Top #(
     param RXDET_ASSUME_US   : u32      = 0          ,
     param POLL_LFPS_P2      : bit      = 1          ,
     param POLL_LFPS_BLIND_US: u32      = 0          ,
+    param DOWNSTREAM        : bit      = 0          , // host (downstream) port: see Usb3Ltssm / Usb3Link
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -209,6 +210,7 @@ module Usb3Top #(
         RXDET_ASSUME_US   : RXDET_ASSUME_US   ,
         POLL_LFPS_P2      : POLL_LFPS_P2      ,
         POLL_LFPS_BLIND_US: POLL_LFPS_BLIND_US,
+        DOWNSTREAM        : DOWNSTREAM        ,
     ) (
         i_clk                          ,
         i_rst                          ,
@@ -262,7 +264,8 @@ module Usb3Top #(
     var f_busy       : logic    ;
 
     inst u_link: Usb3Link #(
-        CLK_HZ: CLK_HZ,
+        CLK_HZ    : CLK_HZ    ,
+        DOWNSTREAM: DOWNSTREAM,
     ) (
         i_clk                         ,
         i_rst                         ,

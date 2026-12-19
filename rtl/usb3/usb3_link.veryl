@@ -22,6 +22,7 @@
 module Usb3Link #(
     param CLK_HZ    : u32 = 125_000_000,
     param PORTCFG_US: u32 = 1000       , // tPortConfiguration is 20 us; be lenient
+    param DOWNSTREAM: bit = 0          , // downstream (host) port: Port Configuration LMP sent / Response awaited, LDN keep-alive, Inactive on tPortConfiguration
     param GEN2      : bit = 0          , // SuperSpeedPlus: 4-bit header sequence numbers, LCRD1_x (Type 1) and LCRD2_x (Type 2: asynchronous DPs) credits, Gen2 LMPs
 ) (
     i_clk: input clock,
@@ -68,8 +69,8 @@ module Usb3Link #(
     o_tx_hp_ready: output logic    , // request accepted (queued)
     o_tx_hp_idle : output logic    , // nothing queued or unacknowledged
 
-    o_configured: output logic, // Port Configuration done
-    o_force_pm  : output logic, // Set Link Function: Force_LinkPM_Accept
+    o_configured: output logic   , // Port Configuration done
+    o_force_pm  : output logic   , // Set Link Function: Force_LinkPM_Accept
     o_dbg       : output logic<8>, // live link state: {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt}
 ) {
     import usb3_pkg::*;
@@ -146,10 +147,10 @@ module Usb3Link #(
             var hv  : logic   ;
             rd_n = if lcq_pop ? lcq_rd + 1 : lcq_rd;
             hv   = 1;
-            var w: logic<3>;
-            var n: logic<4>;
-            w = lcq_wr;
-            n = lcq_cnt;
+            var w   : logic<3>;
+            var n   : logic<4>;
+            w    = lcq_wr;
+            n    = lcq_cnt;
             if push_a {
                 lcq[w] = lc_a;
                 if w == rd_n {
@@ -229,7 +230,7 @@ module Usb3Link #(
     var portcfg_wait  : logic    ;
     var configured    : logic    ;
     var force_pm      : logic    ;
-    var lmp_req       : logic<2> ; // 1: Port Capability, 2: Port Configuration Response
+    var lmp_req       : logic<2> ; // pending LMPs: [0] Port Capability, [1] Port Configuration (downstream) / Port Configuration Response (upstream)
     var drop_req      : logic    ; // partner's LGOOD advertisement after Recovery pending (applied next clock)
     var drop_ngp      : logic<4> ;
     var go_recovery   : logic    ;
@@ -259,7 +260,7 @@ module Usb3Link #(
     assign txb_unsent = txb_cnt - txb_sent;
 
     // link commands (including a just-queued LRTY) always go first
-    assign hp_present    = in_u0 && lcq_cnt == 0 && !push_a && !push_b && !push_c && txb_unsent != 0
+    assign hp_present = in_u0 && lcq_cnt == 0 && !push_a && !push_b && !push_c && txb_unsent != 0
         && ((retry && !retry_cred) || can_send);
 
     // The entry is offered to the framer through a register stage (the 96-bit buffer read and the
@@ -297,11 +298,20 @@ module Usb3Link #(
 
     // Gen2: the Link Speed / Num HP Buffers / Response Code fields are reserved (zero) when not at Gen 1x1
     function lmp_port_capability () -> logic<96> {
-        // Gen2 (SuperSpeedPlus): Link Speed and Num HP Buffers are reserved (0, as the host sends them), Direction = Upstream (bit 17)
-        return if GEN2 ? {32'h0, 32'h0002_0000, 32'h0000_0080} : {32'h0, 32'h0002_0004, 32'h0000_0280};
+        // Gen2 (SuperSpeedPlus): Link Speed and Num HP Buffers are reserved (0, as the host sends them), Direction = Upstream (bit 17) / Downstream (bit 16)
+        return if GEN2 ?
+            {32'h0, (if DOWNSTREAM ? 32'h0001_0000 : 32'h0002_0000), 32'h0000_0080}
+        :
+            {32'h0, (if DOWNSTREAM ? 32'h0001_0004 : 32'h0002_0004), 32'h0000_0280}
+        ;
     }
+    // downstream: Port Configuration LMP (subtype 0101, Link Speed = 5 Gb/s); upstream: Port Configuration Response (subtype 0110, accepted)
     function lmp_port_config_response () -> logic<96> {
-        return if GEN2 ? {32'h0, 32'h0, 32'h0000_00C0} : {32'h0, 32'h0, 32'h0000_02C0};
+        return if DOWNSTREAM ?
+            (if GEN2 ? {32'h0, 32'h0, 32'h0000_00A0} : {32'h0, 32'h0, 32'h0000_02A0})
+        :
+            (if GEN2 ? {32'h0, 32'h0, 32'h0000_00C0} : {32'h0, 32'h0, 32'h0000_02C0})
+        ;
     }
 
     // ---------------------------------------------------------------- main control
@@ -366,28 +376,28 @@ module Usb3Link #(
         } else {
             // this clock's Tx buffer events; the counters are updated from the registered
             // state and these flags at the end (short paths at 156 MHz)
-            var q_push  : logic   ; // a header queued
-            var ack     : logic   ; // one entry acknowledged (LGOOD)
-            var drop_n  : logic<3>; // entries the partner already received (its LGOOD after Recovery)
-            var sent_clr: logic   ; // retransmit everything unacknowledged
-            var txb_clr : logic   ; // U0 entry not from Recovery: buffer emptied
-            var pa      : logic   ;
-            var pb  : logic    ;
-            var pc  : logic    ;
-            var la  : logic<11>;
-            var lb  : logic<11>;
-            var lc  : logic<11>;
+            var q_push  : logic    ; // a header queued
+            var ack     : logic    ; // one entry acknowledged (LGOOD)
+            var drop_n  : logic<3> ; // entries the partner already received (its LGOOD after Recovery)
+            var sent_clr: logic    ; // retransmit everything unacknowledged
+            var txb_clr : logic    ; // U0 entry not from Recovery: buffer emptied
+            var pa      : logic    ;
+            var pb      : logic    ;
+            var pc      : logic    ;
+            var la      : logic<11>;
+            var lb      : logic<11>;
+            var lc      : logic<11>;
             q_push   = 0;
             ack      = 0;
             drop_n   = 0;
             sent_clr = 0;
             txb_clr  = 0;
-            pa   = 0;
-            pb   = 0;
-            pc   = 0;
-            la   = 0;
-            lb   = 0;
-            lc   = 0;
+            pa       = 0;
+            pb       = 0;
+            pc       = 0;
+            la       = 0;
+            lb       = 0;
+            lc       = 0;
 
             o_rx_hp_valid = 0;
             go_recovery   = 0;
@@ -433,7 +443,7 @@ module Usb3Link #(
                 // ---- partner's LGOOD_n advertisement after Recovery, one clock later: drop the
                 // entries it already received (consecutive HSNs: (ngp - head HSN) mod 8/16, capped)
                 if drop_req {
-                    var drop: logic<4>;
+                    var drop    : logic<4>;
                     drop_req = 0;
                     drop     = (drop_ngp - txb_hsn[txb_head]) & HSN_MASK;
                     if drop >: {1'b0, txb_cnt} {
@@ -464,7 +474,7 @@ module Usb3Link #(
                     credit_on   = 1;
                     credit_us   = 0;
                     if !configured {
-                        lmp_req      = 1;
+                        lmp_req      = 2'b01;
                         portcfg_wait = 1;
                         portcfg_us   = 0;
                     }
@@ -506,7 +516,7 @@ module Usb3Link #(
                 }
                 if u0l_us >= 10 && lcq_cnt == 0 && !pa {
                     pa     = 1;
-                    la     = LC_LUP;
+                    la     = if DOWNSTREAM ? LC_LDN : LC_LUP;
                     u0l_us = 0;
                 }
                 if u0rec_us >= 1000 {
@@ -531,7 +541,11 @@ module Usb3Link #(
                 }
                 if portcfg_wait && portcfg_us >= PORTCFG_US as 11 {
                     portcfg_wait = 0;
-                    go_disabled  = 1;
+                    if DOWNSTREAM {
+                        go_inactive = 1;
+                    } else {
+                        go_disabled = 1;
+                    }
                 }
 
                 // ---- framer handed an entry
@@ -618,8 +632,8 @@ module Usb3Link #(
                             retry      = 1;
                             retry_cred = 0;
                             sent_clr   = 1;
-                            pc       = 1;
-                            lc    = LC_LRTY;
+                            pc         = 1;
+                            lc         = LC_LRTY;
                         }
                     } else if i_lc_word == LC_LRTY {
                         ignore_hp = 0;
@@ -674,12 +688,26 @@ module Usb3Link #(
                         if i_hp_hdr[4:0] == PKT_LMP {
                             case i_hp_hdr[8:5] {
                                 4'b0001: force_pm = i_hp_hdr[10]; // Set Link Function bit 1
-                                4'b0100: {} // Port Capability
+                                4'b0100: {
+                                    // Port Capability: a downstream port answers with the Port Configuration LMP
+                                    if DOWNSTREAM {
+                                        lmp_req[1] = 1;
+                                    }
+                                }
                                 4'b0101: {
-                                    // Port Configuration: answer, done
-                                    lmp_req      = 2;
-                                    configured   = 1;
-                                    portcfg_wait = 0;
+                                    // Port Configuration (upstream): answer, done
+                                    if !DOWNSTREAM {
+                                        lmp_req[1]   = 1;
+                                        configured   = 1;
+                                        portcfg_wait = 0;
+                                    }
+                                }
+                                4'b0110: {
+                                    // Port Configuration Response (downstream): done
+                                    if DOWNSTREAM {
+                                        configured   = 1;
+                                        portcfg_wait = 0;
+                                    }
                                 }
                                 default: {}
                             }
@@ -693,7 +721,7 @@ module Usb3Link #(
                 if queue_room && lmp_req != 0 {
                     var w          : logic<2>;
                     w           = txb_head + txb_cnt[1:0]; // free slot from the registered state (a pop this clock only moves head)
-                    txb_hdr[w]  = if lmp_req == 1 ? lmp_port_capability() : lmp_port_config_response();
+                    txb_hdr[w]  = if lmp_req[0] ? lmp_port_capability() : lmp_port_config_response();
                     txb_t2[w]   = 0;
                     txb_dpp[w]  = 0;
                     txb_len[w]  = 0;
@@ -701,7 +729,7 @@ module Usb3Link #(
                     txb_hsn[w]  = tx_hsn;
                     tx_hsn      = (tx_hsn + 1) & HSN_MASK;
                     q_push      = 1;
-                    lmp_req     = 0;
+                    lmp_req     = if lmp_req[0] ? {lmp_req[1], 1'b0} : 2'b00;
                 } else if o_tx_hp_ready {
                     var w          : logic<2>;
                     w           = txb_head + txb_cnt[1:0]; // free slot from the registered state (a pop this clock only moves head)
@@ -730,9 +758,9 @@ module Usb3Link #(
                 ofr_v = 0;
             }
 
-            var head_n: logic<2>;
-            var cnt_n : logic<3>;
-            var sent_n: logic<3>;
+            var head_n  : logic<2>;
+            var cnt_n   : logic<3>;
+            var sent_n  : logic<3>;
             head_n   = if txb_clr ? 0 : txb_head + {1'b0, ack} + drop_n[1:0];
             cnt_n    = if txb_clr ? 0 : txb_cnt + {2'b0, q_push} - {2'b0, ack} - drop_n;
             sent_n   = if sent_clr || txb_clr ? 0 : txb_sent + {2'b0, hp_accept} - {2'b0, ack};

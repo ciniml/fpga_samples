@@ -80,6 +80,13 @@ module usb3_device;
 endmodule
 }}}
 
+#[test(usb3_host)]
+embed (inline) sv{{{
+module usb3_host;
+    usb3_host_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
 #[test(usb3_g2_dpp_adapt)]
 embed (inline) sv{{{
 module usb3_g2_dpp_adapt;

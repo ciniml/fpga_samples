@@ -410,6 +410,9 @@ module top (
 `ifdef LTSSM_LOW_PD
         .LOW_PD(`LTSSM_LOW_PD), .RXDET_PD(`LTSSM_RXDET_PD), .RXDET_ASSUME_US(`RXDET_ASSUME_US), .POLL_LFPS_P2(`POLL_LFPS_P2), .POLL_LFPS_BLIND_US(`POLL_LFPS_BLIND_US),
 `endif
+`ifdef HOST_MODE
+        .DOWNSTREAM(1),
+`endif
         .CLK_HZ(125_000_000)) u_usb3 (.i_clk(pclk), .i_rst(prst),
         .i_rx_data(rx_data), .i_rx_k(rx_k), .i_rx_valid(rx_valid), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff),
         .i_phy_status(phy_status), .i_power_present(1'b1),
@@ -423,6 +426,57 @@ module top (
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
         .o_configured(link_configured));
 
+`ifdef HOST_MODE
+    // ---------------------------------------------------------------- host (HOST=1): Usb3Host driven over JTAG
+    // ER2 writes with bit 30 = 0, bit 27 = 0, bit 26 = 1 are host commands, [25:24]:
+    //   0: set the write address: [9:0] buffer word, [12] = 1: the SETUP register instead ([0] selects the half)
+    //   1: write data [15:0]   2: write data [31:16] and perform the write (buffer: address auto-increments)
+    //   3: issue a command {kind[23:22], ep[21:18], device address[17:11], length[10:0]}
+    // Readout (entry index): 0x7F0 = {done count[7:0], busy, result[3:0], rx_len[11:0], dbg_state[15:0], link configured, in_u0},
+    // 0x600 + i = buffer words {2i+1, 2i} (i < 0x1F0).
+    wire        hcmd = w2 && !w2_data[30] && !w2_data[27] && w2_data[26];
+    reg  [9:0]  hb_addr = 10'd0; reg hb_setup = 1'b0; reg [31:0] hb_wdata = 32'd0; reg [63:0] h_setup = 64'd0;
+    reg         hb_wr_t = 1'b0, hc_go_t = 1'b0; reg [23:0] hc_arg = 24'd0;
+    always @(posedge osc) if (hcmd) case (w2_data[25:24])
+        2'd0: begin hb_addr <= w2_data[9:0]; hb_setup <= w2_data[12]; end
+        2'd1: hb_wdata[15:0] <= w2_data[15:0];
+        2'd2: begin
+            hb_wdata[31:16] <= w2_data[15:0];
+            if (hb_setup) begin if (hb_addr[0]) h_setup[63:32] <= {w2_data[15:0], hb_wdata[15:0]}; else h_setup[31:0] <= {w2_data[15:0], hb_wdata[15:0]}; end
+            else hb_wr_t <= ~hb_wr_t;
+        end
+        2'd3: begin hc_arg <= w2_data[23:0]; hc_go_t <= ~hc_go_t; end
+    endcase
+    reg  [2:0]  hb_wr_s = 3'd0, hc_go_s = 3'd0;
+    reg         hb_we = 1'b0, hc_valid = 1'b0; reg [9:0] hb_waddr = 10'd0;
+    always @(posedge pclk) begin
+        hb_wr_s <= {hb_wr_s[1:0], hb_wr_t}; hc_go_s <= {hc_go_s[1:0], hc_go_t};
+        hb_we <= hb_wr_s[2] != hb_wr_s[1];
+        if (hb_wr_s[2] != hb_wr_s[1]) hb_waddr <= hb_addr;
+        hc_valid <= hc_go_s[2] != hc_go_s[1];
+    end
+    // the write address auto-increments in the osc domain after each write
+    always @(posedge osc) if (hcmd && w2_data[25:24] == 2'd2 && !hb_setup) hb_addr <= hb_addr + 10'd1;
+    wire        h_busy, h_done; wire [3:0] h_result; wire [11:0] h_rx_len; wire [15:0] h_dbg; wire [31:0] hb_rdata;
+    reg  [8:0]  hb_ridx = 9'd0; reg hb_ph = 1'b0; reg [31:0] hb_even = 32'd0, hb_odd = 32'd0;
+    always @(posedge pclk) begin
+        hb_ph <= ~hb_ph; hb_ridx <= tidx[8:0];
+        if (hb_ph) hb_even <= hb_rdata; else hb_odd <= hb_rdata;   // (read address {ridx, ph} the clock before)
+    end
+    reg  [7:0]  h_done_cnt = 8'd0;
+    always @(posedge pclk) if (h_done) h_done_cnt <= h_done_cnt + 8'd1;
+    Usb3Host #(.CLK_PER_US(125)) u_host (.i_clk(pclk), .i_rst(prst), .i_in_u0(in_u0),
+        .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
+        .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
+        .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
+        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata),
+        .i_cmd_valid(hc_valid), .i_cmd_kind(hc_arg[23:22]), .i_cmd_addr(hc_arg[17:11]), .i_cmd_ep(hc_arg[21:18]), .i_cmd_len({1'b0, hc_arg[10:0]}), .i_cmd_setup(h_setup),
+        .o_busy(h_busy), .o_done(h_done), .o_result(h_result), .o_rx_len(h_rx_len), .o_dbg_state(h_dbg),
+        .i_buf_we(hb_we), .i_buf_waddr(hb_waddr), .i_buf_wdata(hb_wdata), .i_buf_raddr({hb_ridx, hb_ph}), .o_buf_rdata(hb_rdata));
+    wire [120:0] h_status = {74'd0, in_u0, link_configured, h_dbg, h_rx_len, h_result, h_busy, h_done_cnt};
+    assign dev_configured = h_busy; assign dev_address = hc_arg[17:11]; assign dev_reset = 1'b0; assign dbg_event = h_done; assign dbg_strobe = 1'b0; assign dbg_state = {48'd0, h_dbg};
+    assign vendor_reg = 16'd0; assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0;
+`else
     Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
         .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
@@ -435,6 +489,7 @@ module top (
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
         .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+`endif
 `endif
     // EP1: byte loopback, or (vendor register = 0x0001, vendor request 0x02 wValue) a PRBS15 source on
     // EP1 IN for throughput / integrity tests: x^15 + x^14 + 1, 32 bits per pclk into the 32-bit entry
@@ -783,9 +838,13 @@ module top (
     end
     wire [69:0] txe = tbuf_tx[tidx[9:0]];
     always @(posedge osc) begin
-        if (w2 && !w2_data[30] && !w2_data[27]) tidx <= w2_data[10:0];
+        if (w2 && !w2_data[30] && !w2_data[27] && !w2_data[26]) tidx <= w2_data[10:0];
         // transmit-stream view in the receive field positions: {3'b0, TxDataValid, TxStartBlock, TxSyncHead, 1'b0, TxDataValid, TxStartBlock, TxData}
-        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) :
+        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} :
+`ifdef HOST_MODE
+                          tidx[9:3] == 7'h7E ? h_status : tidx[9] ? {57'd0, hb_odd, hb_even} :
+`endif
+                          hlog[tidx[6:0]]) :
               tsel     ? {45'd0, 3'd0, txe[69], txe[68], txe[67:64], 1'b0, txe[69], txe[68], txe[63:0]} : {45'd0, tbuf[tidx[9:0]]};   // static once full
         tq_idx <= tidx;
     end
