@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file tb_rvt_hist.veryl
+ * @brief rvt_hist tests (body: test/rvt_hist_body.sv).
+ *
+ * rvt_hist_aw6  : 64 bins (instruction mix / trap causes)
+ * rvt_hist_aw10 : 1024 bins (pc hotspots)
+ */
+module TbRvtHist {}
+
+#[test(rvt_hist_aw6)]
+embed (inline) sv{{{
+module rvt_hist_aw6;
+    rvt_hist_body #(.AW(6), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_hist_aw10)]
+embed (inline) sv{{{
+module rvt_hist_aw10;
+    rvt_hist_body #(.AW(10), .RUN(1)) body();
+endmodule
+}}}

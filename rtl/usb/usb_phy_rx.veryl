@@ -67,6 +67,7 @@ pub module UsbPhyRx #(
     param FS_SYNC_ZEROS    : u32 = 3 , // decoded zeros required before the SYNC's final one
     param HS_SYNC_ZEROS    : u32 = 6 ,
     param HS_STALL         : u32 = 192 / W, // clocks (400 ns) without line bits inside a HS packet -> abandon
+    param HS_EN            : bit = 1 , // 0: FS / LS only (one line bit per clock at most: the W-wide chain folds away)
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -90,7 +91,7 @@ pub module UsbPhyRx #(
     // -----------------------------------------------------------------
     // Front end
     // -----------------------------------------------------------------
-    let hs_mode: logic = (i_xcvr == XCVR_HS) && !i_termsel;
+    let hs_mode: logic = HS_EN && (i_xcvr == XCVR_HS) && !i_termsel;
     let ls_mode: logic = i_xcvr == XCVR_LS;
 
     const PHASE_BITS: u32 = $clog2(LS_CLOCKS_PER_BIT);

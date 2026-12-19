@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file tb_rvt_stats.veryl
+ * @brief rvt_decoder -> rvt_stats -> rvt_host tests (body:
+ *        test/rvt_stats_body.sv, vectors from tb_rvt_decoder).
+ *
+ * rvt_stats_kernel : Linux kernel capture (hotspot window hits)
+ * rvt_stats_user   : user + kernel capture with a trap
+ * rvt_stats_scall  : simulation with traps (trap causes, trap log)
+ */
+module TbRvtStats {}
+
+#[test(rvt_stats_kernel)]
+embed (inline) sv{{{
+module rvt_stats_kernel;
+    rvt_stats_body #(.VEC("kernel"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_stats_user)]
+embed (inline) sv{{{
+module rvt_stats_user;
+    rvt_stats_body #(.VEC("user"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_stats_scall)]
+embed (inline) sv{{{
+module rvt_stats_scall;
+    rvt_stats_body #(.VEC("scall"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_stats_pipe)]
+embed (inline) sv{{{
+module rvt_stats_pipe;
+    rvt_stats_body #(.VEC("pipe"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_stats_pipe_corrupt)]
+embed (inline) sv{{{
+module rvt_stats_pipe_corrupt;
+    rvt_stats_body #(.VEC("pipe_corrupt"), .RUN(1)) body();
+endmodule
+}}}

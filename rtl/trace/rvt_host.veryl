@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_host.veryl
+ * @brief Host commands for rvt_stats on the trace_capture host byte stream.
+ *
+ *   'V'                         : take a snapshot, reply 'v' [N lo][N hi] and
+ *                                 the N 32-bit words of the rvt_stats word map
+ *                                 (little endian)
+ *   'H' base[4] shift mask      : hotspot window (base little endian, shift
+ *                                 0..31, mask bit p = count privilege p),
+ *                                 reply 'h'. Reset: base 0xC000_0000, shift 12,
+ *                                 mask 0b0010 (S-mode kernel, 4 KiB bins
+ *                                 over 4 MiB)
+ * The letters are not trace_capture commands, which ignores them when idle
+ * (do not interleave with its multi-byte commands). o_tx_busy is high while
+ * a reply is in flight; the top level gives the host transmitter to this
+ * module then.
+ */
+pub module rvt_host #(
+    param NWORDS: u32 = 1488,
+) (
+    clk: input clock_posedge   ,
+    rst: input reset_async_high,
+
+    h_rx_valid: input  logic   ,
+    h_rx_data : input  logic<8>,
+    o_tx_valid: output logic   ,
+    o_tx_data : output logic<8>,
+    i_tx_ready: input  logic   ,
+    o_tx_busy : output logic   ,
+
+    // rvt_stats host side
+    o_snap     : output logic    ,
+    i_done     : input  logic    ,
+    o_hot_base : output logic<32>,
+    o_hot_shift: output logic<5> ,
+    o_hot_mask : output logic<4> ,
+    o_addr     : output logic<11>,
+    i_data     : input  logic<32>,
+) {
+    enum St: logic<3> {
+        IDLE,
+        HCFG,
+        SNAP,
+        HDR,
+        FETCH,
+        WAIT,
+        SEND,
+    }
+    var st   : St       ;
+    var hcnt : logic<3> ;
+    var hbuf : logic<48>;
+    var bidx : logic<2> ; // header / word byte index
+    var word : logic<32>;
+    var waddr: logic<11>;
+
+    assign o_tx_busy = st != St::IDLE && st != St::HCFG;
+    assign o_addr    = waddr;
+
+    always_comb {
+        o_tx_valid = 1'b0;
+        o_tx_data  = 8'd0;
+        case st {
+            St::HCFG: if hcnt == 3'd6 {
+                o_tx_valid = 1'b1;
+                o_tx_data  = 8'h68; // 'h'
+            }
+            St::HDR : {
+                o_tx_valid = 1'b1;
+                o_tx_data  = case bidx {
+                    2'd0   : 8'h76, // 'v'
+                    2'd1   : NWORDS[7:0],
+                    default: NWORDS[15:8],
+                };
+            }
+            St::SEND: {
+                o_tx_valid = 1'b1;
+                o_tx_data  = word[{bidx, 3'd0}+:8];
+            }
+            default: {}
+        }
+    }
+
+    always_ff {
+        if_reset {
+            st          = St::IDLE;
+            hcnt        = 3'd0;
+            hbuf        = 48'd0;
+            bidx        = 2'd0;
+            word        = 32'd0;
+            waddr       = 11'd0;
+            o_snap      = 1'b0;
+            o_hot_base  = 32'hC000_0000;
+            o_hot_shift = 5'd12;
+            o_hot_mask  = 4'b0010;
+        } else {
+            o_snap = 1'b0;
+            case st {
+                St::IDLE: if h_rx_valid {
+                    if h_rx_data == 8'h56 {
+                        // 'V'
+                        o_snap = 1'b1;
+                        st     = St::SNAP;
+                    } else if h_rx_data == 8'h48 {
+                        // 'H'
+                        hcnt = 3'd0;
+                        st   = St::HCFG;
+                    }
+                }
+                St::HCFG: {
+                    if hcnt == 3'd6 {
+                        if i_tx_ready {
+                            o_hot_base  = hbuf[31:0];
+                            o_hot_shift = hbuf[36:32];
+                            o_hot_mask  = hbuf[43:40];
+                            st          = St::IDLE;
+                        }
+                    } else if h_rx_valid {
+                        hbuf = {h_rx_data, hbuf[47:8]};
+                        hcnt = hcnt + 3'd1;
+                    }
+                }
+                St::SNAP : if i_done {
+                    bidx = 2'd0;
+                    st   = St::HDR;
+                }
+                St::HDR  : if i_tx_ready {
+                    if bidx == 2'd2 {
+                        waddr = 11'd0;
+                        st    = St::FETCH;
+                    } else {
+                        bidx = bidx + 2'd1;
+                    }
+                }
+                St::FETCH: st = St::WAIT; // o_addr presented, data next clock
+                St::WAIT : {
+                    word = i_data;
+                    bidx = 2'd0;
+                    st   = St::SEND;
+                }
+                St::SEND: if i_tx_ready {
+                    if bidx == 2'd3 {
+                        if waddr == (NWORDS - 1) as 11 {
+                            st = St::IDLE;
+                        } else {
+                            waddr = waddr + 11'd1;
+                            st    = St::FETCH;
+                        }
+                    } else {
+                        bidx = bidx + 2'd1;
+                    }
+                }
+                default : st = St::IDLE;
+            }
+        }
+    }
+}

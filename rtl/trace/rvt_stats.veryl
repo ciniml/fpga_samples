@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_stats.veryl
+ * @brief CPU trace statistics over the rvt_decoder record stream, read out
+ *        as snapshots from the host clock domain.
+ *
+ * Collected in the receive clock (clk) per snapshot interval:
+ *   mix     64 bins  instructions by {priv[1:0], 32-bit, class[2:0]}
+ *   trap    64 bins  traps by {interrupt, code[4:0]}
+ *   hot     1024 bins instructions whose privilege is enabled in hot_mask,
+ *                    bin = (pc - hot_base) >> hot_shift (others counted as
+ *                    out of range)
+ *   recent  the last 64 records (instructions and traps)
+ *   traps   the last 16 traps with their receive-clock timestamp
+ *   scalars counts of the interval, the latest TIME packet
+ * h_snap (hclk pulse) ends the interval: the histograms swap banks and sweep
+ * into their shadow RAMs, the record rings swap, the scalars are latched;
+ * h_done pulses (hclk) when the snapshot can be read. It stays readable until
+ * the next h_snap. Read port: h_addr (word index) -> h_data one hclk later.
+ *
+ * Word map (all 32-bit):
+ *     0..15   scalars
+ *        0  magic "RVT1" (0x31545652)        8  TIME packets
+ *        1  clk cycle counter at the snapshot  9  hot: out of range / disabled privilege
+ *        2  clk cycles in the interval        10  latest TIME icount
+ *        3  instructions                      11  latest TIME cycle
+ *        4  traps                             12  clk cycle counter at that TIME
+ *        5  SYNC packets                      13  hot_base
+ *        6  decode errors                     14  {16'b0, hot_mask[3:0], 4'b0, 3'b0, hot_shift[4:0]}
+ *        7  records flagged lost              15  {synced, wmode, pmode, 13'b0, 3'b0, traps_n[4:0], 1'b0, recent_n[6:0]}
+ *    16..79   mix,  80..143 trap,  144..1167 hot
+ *  1168..1423 recent: 64 x {pc, word (traps: tval), meta, pw}, oldest first,
+ *             meta = {gap[7:0], gwhy[2:0], 5'b0, lost, trap, priv[1:0], c32, cls[2:0], wv, tv, cause[5:0]}
+ *             gap = STALL cycles since the previous record (saturates at 255), gwhy = the
+ *             reason of the longest run among them (pipeline trace, 0 without it).
+ *             pw = the same cycles split by kind (0 without the pipeline trace):
+ *             {held[7:0], held_store, exbusy[5:0], raw[1:0], fetch[8:0] (FETCH + STRADDLE), flush[2:0] (BRANCH + REDIRECT), any REDIRECT,
+ *             any STRADDLE, 1'b0}, each count saturating (the pipeline view)
+ *  1424..1487 traps: 16 x {pc, tval, timestamp, meta}, oldest first
+ *  1488, 1489 marker: the latest marker trap's tval / markers seen since reset (not part of
+ *             the 1488-word dumps). A marker is an illegal-instruction trap whose tval (the
+ *             instruction word) is 0x5A_xxx_00B (custom-0 opcode, rd = 0, id = tval[23:12]):
+ *             software on the traced CPU executes one to label what it is doing
+ *  1490..1497 pipeline trace: cycles of the interval in which the CPU retired nothing, by
+ *             reason (FETCH STRADDLE RAW BRANCH REDIRECT LOAD STORE EXBUSY) from the STALL
+ *             packets; with instructions + traps (words 3, 4) they add up to the CPU cycles
+ *             (riscv-veryl doc/pipeline_trace.md)
+ * Timestamps are the clk cycle counter. recent_n / traps_n = valid entries:
+ * the newest (last) ones; the older slots are stale when fewer records
+ * arrived in the interval. A record in the clock of the snapshot belongs to
+ * the old interval for the rings and to the new one for the counters.
+ */
+pub module rvt_stats (
+    clk: input 'p clock_posedge   ,
+    rst: input 'p reset_async_high,
+
+    // rvt_decoder outputs
+    i_rec_valid  : input 'p logic    ,
+    i_rec_trap   : input 'p logic    ,
+    i_rec_pc     : input 'p logic<32>,
+    i_rec_priv   : input 'p logic<2> ,
+    i_rec_c32    : input 'p logic    ,
+    i_rec_cls    : input 'p logic<3> ,
+    i_rec_wv     : input 'p logic    ,
+    i_rec_word   : input 'p logic<32>,
+    i_rec_cause  : input 'p logic<6> ,
+    i_rec_tv     : input 'p logic    ,
+    i_rec_tval   : input 'p logic<32>,
+    i_rec_lost   : input 'p logic    ,
+    i_time_valid : input 'p logic    ,
+    i_time_icount: input 'p logic<32>,
+    i_time_cycle : input 'p logic<32>,
+    i_time_wmode : input 'p logic    ,
+    i_time_pmode : input 'p logic    ,
+    i_stall_valid: input 'p logic    ,
+    i_stall_why  : input 'p logic<3> ,
+    i_stall_n    : input 'p logic<9> ,
+    i_sync       : input 'p logic    ,
+    i_err        : input 'p logic    ,
+    i_synced     : input 'p logic    ,
+
+    // host side
+    hclk       : input  'h clock_posedge       ,
+    hrst       : input  'h reset_async_high    ,
+    h_snap     : input  'h logic               , // pulse: take a snapshot
+    h_done     : output 'h logic               , // pulse: snapshot readable
+    h_hot_base : input  'h logic           <32>, // quasi-static
+    h_hot_shift: input  'h logic           <5> ,
+    h_hot_mask : input  'h logic           <4> , // bit p: count privilege p
+    h_addr     : input  'h logic           <11>,
+    h_data     : output 'h logic           <32>,
+) {
+    // ---- host -> clk: snapshot request (toggle) and hotspot config ----
+    var snap_tog : 'h logic    ;
+    var snap_s   : 'p logic<3> ;
+    var hot_base : 'p logic<32>;
+    var hot_shift: 'p logic<5> ;
+    var hot_mask : 'p logic<4> ;
+    always_ff (hclk, hrst) {
+        if_reset {
+            snap_tog = 1'b0;
+        } else if h_snap {
+            snap_tog = ~snap_tog;
+        }
+    }
+    unsafe (cdc) {
+        always_ff (clk, rst) {
+            if_reset {
+                snap_s    = 3'd0;
+                hot_base  = 32'd0;
+                hot_shift = 5'd0;
+                hot_mask  = 4'd0;
+            } else {
+                snap_s    = {snap_s[1:0], snap_tog};
+                hot_base  = h_hot_base; // quasi-static
+                hot_shift = h_hot_shift;
+                hot_mask  = h_hot_mask;
+            }
+        }
+    }
+    let snap: 'p logic = snap_s[2] != snap_s[1];
+
+    // ---- histograms ----
+    let is_inst: 'p logic = i_rec_valid && !i_rec_trap;
+    // hotspot bin in two register stages (subtract | shift + range check): in one clock the
+    // 32-bit subtract, barrel shift and compare missed pclk_rx (92.7 MHz) on the 25K viewer.
+    // The hot histogram and the out-of-range count see each record two clocks late; a snapshot
+    // falls between the same two records for both (the interval differs from the other counters
+    // by those two clocks, the snapshot is taken long after the last record anyway)
+    var h1_val : 'p logic    ;
+    var h1_diff: 'p logic<32>;
+    var h1_pok : 'p logic    ;
+    var h2_val : 'p logic    ;
+    var h2_in  : 'p logic    ;
+    var h2_idx : 'p logic<10>;
+    let h1_off : 'p logic<32> = h1_diff >> hot_shift;
+    always_ff (clk, rst) {
+        if_reset {
+            h1_val  = 1'b0;
+            h1_diff = 32'd0;
+            h1_pok  = 1'b0;
+            h2_val  = 1'b0;
+            h2_in   = 1'b0;
+            h2_idx  = 10'd0;
+        } else {
+            h1_val  = is_inst;
+            h1_diff = i_rec_pc - hot_base;
+            h1_pok  = hot_mask[i_rec_priv];
+            h2_val  = h1_val;
+            h2_in   = h1_off[31:10] == 22'd0 && h1_pok;
+            h2_idx  = h1_off[9:0];
+        }
+    }
+    var hb_mix : 'p logic    ;
+    var hb_trap: 'p logic    ;
+    var hb_hot : 'p logic    ;
+    var hd_mix : 'h logic<32>;
+    var hd_trap: 'h logic<32>;
+    var hd_hot : 'h logic<32>;
+
+    inst u_mix: rvt_hist #(
+        AW: 6,
+    ) (
+        clk                                          ,
+        rst                                          ,
+        inc_valid: is_inst                           ,
+        inc_idx  : {i_rec_priv, i_rec_c32, i_rec_cls},
+        snap_req : snap                              ,
+        snap_busy: hb_mix                            ,
+        hclk                                         ,
+        h_addr   : h_addr[5:0] - 6'd16,
+        h_data   : hd_mix                            ,
+    );
+    inst u_trap: rvt_hist #(
+        AW: 6,
+    ) (
+        clk                                 ,
+        rst                                 ,
+        inc_valid: i_rec_valid && i_rec_trap,
+        inc_idx  : i_rec_cause              ,
+        snap_req : snap                     ,
+        snap_busy: hb_trap                  ,
+        hclk                                ,
+        h_addr   : h_addr[5:0] - 6'd16, // 80..143 -> 0..63
+        h_data   : hd_trap                  ,
+    );
+    inst u_hot: rvt_hist #(
+        AW: 10,
+    ) (
+        clk                             ,
+        rst                             ,
+        inc_valid: h2_val && h2_in,
+        inc_idx  : h2_idx               ,
+        snap_req : snap                 ,
+        snap_busy: hb_hot               ,
+        hclk                            ,
+        h_addr   : h_addr[9:0] - 10'd144,
+        h_data   : hd_hot               ,
+    );
+
+    // ---- record rings (double buffered: bank `rb` is written) ----
+    var rb    : 'p logic    ;
+    var rwp   : 'p logic<6> ; // recent write pointer (active bank)
+    var rcnt  : 'p logic<7> ; // valid entries in the active bank
+    var twp   : 'p logic<4> ;
+    var tcnt  : 'p logic<5> ;
+    var rwp_s : 'p logic<6> ; // of the bank being read (latched at the snapshot)
+    var rcnt_s: 'p logic<7> ;
+    var twp_s : 'p logic<4> ;
+    var tcnt_s: 'p logic<5> ;
+    var cyc   : 'p logic<32>; // free-running clk counter
+
+    // STALL cycles since the previous record and the reason of the longest run
+    var g_n  : 'p logic<8> ;
+    var g_max: 'p logic<9> ;
+    var g_why: 'p logic<3> ;
+    let g_sum: 'p logic<10> = {2'b0, g_n} + {1'b0, i_stall_n};
+    always_ff (clk, rst) {
+        if_reset {
+            g_n   = 8'd0;
+            g_max = 9'd0;
+            g_why = 3'd0;
+        } else if i_rec_valid || i_err {
+            g_n   = 8'd0;
+            g_max = 9'd0;
+            g_why = 3'd0;
+        } else if i_stall_valid {
+            g_n = if g_sum >: 10'd255 ? 8'd255 : g_sum[7:0];
+            if i_stall_n >: g_max {
+                g_max = i_stall_n;
+                g_why = i_stall_why;
+            }
+        }
+    }
+    // the same cycles split for the pipeline view (riscv-veryl doc/pipeline_trace.md):
+    // pw = {held[7:0], held_store, exbusy[5:0], raw[1:0], fetch[8:0], flush[2:0], redirect, straddle, 1'b0},
+    // each count saturating. In MEM the reasons come in this order before a retire: RAW,
+    // FETCH / STRADDLE / BRANCH / REDIRECT, EXBUSY, then the held LOAD / STORE cycles of the
+    // retiring instruction, so the counts are enough to rebuild its D / X / M cycles
+    var p_held: 'p logic<8> ;
+    var p_hst : 'p logic    ;
+    var p_ex  : 'p logic<6> ;
+    var p_raw : 'p logic<2> ;
+    var p_fe  : 'p logic<9> ;
+    var p_fl  : 'p logic<3> ;
+    var p_rd  : 'p logic    ;
+    var p_sd  : 'p logic    ;
+    let s_held: 'p logic<10> = {2'b0, p_held} + {1'b0, i_stall_n};
+    let s_ex  : 'p logic<10> = {4'b0, p_ex} + {1'b0, i_stall_n};
+    let s_raw : 'p logic<10> = {8'b0, p_raw} + {1'b0, i_stall_n};
+    let s_fe  : 'p logic<10> = {1'b0, p_fe} + {1'b0, i_stall_n};
+    let s_fl  : 'p logic<10> = {7'b0, p_fl} + {1'b0, i_stall_n};
+    always_ff (clk, rst) {
+        if_reset {
+            p_held = 8'd0;
+            p_hst  = 1'b0;
+            p_ex   = 6'd0;
+            p_raw  = 2'd0;
+            p_fe   = 9'd0;
+            p_fl   = 3'd0;
+            p_rd   = 1'b0;
+            p_sd   = 1'b0;
+        } else if i_rec_valid || i_err {
+            p_held = 8'd0;
+            p_hst  = 1'b0;
+            p_ex   = 6'd0;
+            p_raw  = 2'd0;
+            p_fe   = 9'd0;
+            p_fl   = 3'd0;
+            p_rd   = 1'b0;
+            p_sd   = 1'b0;
+        } else if i_stall_valid {
+            case i_stall_why {
+                3'd5, 3'd6: {
+                    p_held = if s_held >: 10'd255 ? 8'd255 : s_held[7:0];
+                    p_hst  = i_stall_why == 3'd6;
+                }
+                3'd7      : p_ex  = if s_ex >: 10'd63 ? 6'd63 : s_ex[5:0];
+                3'd2      : p_raw = if s_raw >: 10'd3 ? 2'd3 : s_raw[1:0];
+                3'd3, 3'd4: {
+                    p_fl = if s_fl >: 10'd7 ? 3'd7 : s_fl[2:0];
+                    if i_stall_why == 3'd4 {
+                        p_rd = 1'b1;
+                    }
+                }
+                default: {
+                    p_fe = if s_fe >: 10'd511 ? 9'd511 : s_fe[8:0];
+                    if i_stall_why == 3'd1 {
+                        p_sd = 1'b1;
+                    }
+                }
+            }
+        }
+    }
+    let pw: 'p logic<32> = {p_held, p_hst, p_ex, p_raw, p_fe, p_fl, p_rd, p_sd, 1'b0};
+
+    let meta   : 'p logic<32>  = {
+        g_n, g_why, 5'd0, i_rec_lost, i_rec_trap, i_rec_priv, i_rec_c32, i_rec_cls, i_rec_wv, i_rec_tv, i_rec_cause
+    };
+    let r_wdata: 'p logic<128> = {pw, meta, if i_rec_trap ? i_rec_tval : i_rec_word, i_rec_pc};
+    let t_wdata: 'p logic<128> = {meta, cyc, i_rec_tval, i_rec_pc};
+
+    // ring RAMs ({bank, index}), block RAM (dual clock: LUT RAM with a read
+    // clock of its own is not inferred on the GW5A): read by the host from the
+    // bank not written now (stable after h_done)
+    var r_q   : 'h logic<128>;
+    var t_q   : 'h logic<128>;
+    var ra_rec: 'h logic<11> ;
+    var ra_trp: 'h logic<11> ;
+    unsafe (cdc) {
+        inst u_rmem: rvt_ram #(
+            AW   : 7  ,
+            DW   : 128,
+            BLOCK: 1  ,
+        ) (
+            wclk : clk                       ,
+            we   : i_rec_valid               ,
+            waddr: {rb, rwp},
+            wdata: r_wdata                   ,
+            rclk : hclk                      ,
+            raddr: {~rb, ra_rec[7:2] + rwp_s},
+            rdata: r_q                       ,
+        );
+        inst u_tmem: rvt_ram #(
+            AW   : 5  ,
+            DW   : 128,
+            BLOCK: 1  ,
+        ) (
+            wclk : clk                       ,
+            we   : i_rec_valid && i_rec_trap,
+            waddr: {rb, twp},
+            wdata: t_wdata                   ,
+            rclk : hclk                      ,
+            raddr: {~rb, ra_trp[5:2] + twp_s},
+            rdata: t_q                       ,
+        );
+    }
+
+    // ---- scalars ----
+    var c_inst  : 'p logic<32>     ;
+    var c_trap  : 'p logic<32>     ;
+    var c_sync  : 'p logic<32>     ;
+    var c_err   : 'p logic<32>     ;
+    var c_lost  : 'p logic<32>     ;
+    var c_time  : 'p logic<32>     ;
+    var c_oor   : 'p logic<32>     ;
+    var c_ivl   : 'p logic<32>     ;
+    var t_icnt  : 'p logic<32>     ;
+    var t_cyc   : 'p logic<32>     ;
+    var t_at    : 'p logic<32>     ;
+    var wmode   : 'p logic         ;
+    var pmode   : 'p logic         ;
+    var c_st    : 'p logic<32> [8] ; // STALL cycles by reason
+    var st_s    : 'p logic<32> [8] ; // latched at the snapshot
+    var sc      : 'p logic<32> [16]; // latched at the snapshot
+    var busy    : 'p logic         ;
+    var done_tog: 'p logic         ;
+
+    always_ff (clk, rst) {
+        if_reset {
+            rb     = 1'b0;
+            rwp    = 6'd0;
+            rcnt   = 7'd0;
+            twp    = 4'd0;
+            tcnt   = 5'd0;
+            rwp_s  = 6'd0;
+            rcnt_s = 7'd0;
+            twp_s  = 4'd0;
+            tcnt_s = 5'd0;
+            cyc    = 32'd0;
+            c_inst = 32'd0;
+            c_trap = 32'd0;
+            c_sync = 32'd0;
+            c_err  = 32'd0;
+            c_lost = 32'd0;
+            c_time = 32'd0;
+            c_oor  = 32'd0;
+            c_ivl  = 32'd0;
+            t_icnt = 32'd0;
+            t_cyc  = 32'd0;
+            t_at   = 32'd0;
+            wmode  = 1'b0;
+            pmode  = 1'b0;
+            for i in 0..16 {
+                sc[i] = 32'd0;
+            }
+            for i in 0..8 {
+                c_st[i] = 32'd0;
+                st_s[i] = 32'd0;
+            }
+            busy     = 1'b0;
+            done_tog = 1'b0;
+        } else {
+            cyc   = cyc + 32'd1;
+            c_ivl = c_ivl + 32'd1;
+            if i_rec_valid {
+                rwp  = rwp + 6'd1;
+                rcnt = if rcnt == 7'd64 ? rcnt : rcnt + 7'd1;
+                if i_rec_trap {
+                    twp    = twp + 4'd1;
+                    tcnt   = if tcnt == 5'd16 ? tcnt : tcnt + 5'd1;
+                    c_trap = c_trap + 32'd1;
+                } else {
+                    c_inst = c_inst + 32'd1;
+                }
+                if i_rec_lost {
+                    c_lost = c_lost + 32'd1;
+                }
+            }
+            if h2_val && !h2_in {
+                c_oor = c_oor + 32'd1;
+            }
+            if i_sync {
+                c_sync = c_sync + 32'd1;
+            }
+            if i_err {
+                c_err = c_err + 32'd1;
+            }
+            if i_time_valid {
+                c_time = c_time + 32'd1;
+                t_icnt = i_time_icount;
+                t_cyc  = i_time_cycle;
+                t_at   = cyc;
+                wmode  = i_time_wmode;
+                pmode  = i_time_pmode;
+            }
+            if i_stall_valid {
+                c_st[i_stall_why] = c_st[i_stall_why] + {23'd0, i_stall_n};
+            }
+            if snap {
+                // latch the interval (an event in this clock is in the next one)
+                sc[0]  = 32'h3154_5652;
+                sc[1]  = cyc;
+                sc[2]  = c_ivl;
+                sc[3]  = c_inst;
+                sc[4]  = c_trap;
+                sc[5]  = c_sync;
+                sc[6]  = c_err;
+                sc[7]  = c_lost;
+                sc[8]  = c_time;
+                sc[9]  = c_oor;
+                sc[10] = t_icnt;
+                sc[11] = t_cyc;
+                sc[12] = t_at;
+                sc[13] = hot_base;
+                sc[14] = {16'd0, hot_mask, 4'd0, 3'd0, hot_shift};
+                sc[15] = {i_synced, wmode, pmode, 13'd0, 3'd0, tcnt, 1'b0, rcnt};
+                for i in 0..8 {
+                    st_s[i] = c_st[i];
+                    c_st[i] = if i_stall_valid && i_stall_why == i[2:0] ? {23'd0, i_stall_n} : 32'd0;
+                }
+                c_ivl  = 32'd1;
+                c_inst = if is_inst ? 32'd1 : 32'd0;
+                c_trap = if i_rec_valid && i_rec_trap ? 32'd1 : 32'd0;
+                c_sync = if i_sync ? 32'd1 : 32'd0;
+                c_err  = if i_err ? 32'd1 : 32'd0;
+                c_lost = if i_rec_valid && i_rec_lost ? 32'd1 : 32'd0;
+                c_time = if i_time_valid ? 32'd1 : 32'd0;
+                c_oor  = if h2_val && !h2_in ? 32'd1 : 32'd0;
+                // swap the record rings: the bank written so far is read now
+                // (a record in this clock is written to the old bank)
+                rwp_s  = if i_rec_valid ? rwp + 6'd1 : rwp;
+                rcnt_s = if i_rec_valid && rcnt != 7'd64 ? rcnt + 7'd1 : rcnt;
+                twp_s  = if i_rec_valid && i_rec_trap ? twp + 4'd1 : twp;
+                tcnt_s = if i_rec_valid && i_rec_trap && tcnt != 5'd16 ? tcnt + 5'd1 : tcnt;
+                rb     = ~rb;
+                rwp    = 6'd0;
+                rcnt   = 7'd0;
+                twp    = 4'd0;
+                tcnt   = 5'd0;
+                busy   = 1'b1;
+            } else if busy && !hb_mix && !hb_trap && !hb_hot {
+                busy     = 1'b0;
+                done_tog = ~done_tog;
+            }
+        }
+    }
+
+    // ---- marker (see the word map): latched so that it survives the 16-entry trap ring ----
+    let is_mark: 'p logic     = i_rec_valid && i_rec_trap && i_rec_cause == 6'd2 && i_rec_tval[31:24] == 8'h5A
+        && i_rec_tval[11:0] == 12'h00B;
+    var mk_val : 'p logic<32>;
+    var mk_cnt : 'p logic<32>;
+    var mk_sv  : 'p logic<32>; // latched at the snapshot
+    var mk_sc  : 'p logic<32>;
+    always_ff (clk, rst) {
+        if_reset {
+            mk_val = 32'd0;
+            mk_cnt = 32'd0;
+            mk_sv  = 32'd0;
+            mk_sc  = 32'd0;
+        } else {
+            if is_mark {
+                mk_val = i_rec_tval;
+                mk_cnt = mk_cnt + 32'd1;
+            }
+            if snap {
+                mk_sv = if is_mark ? i_rec_tval : mk_val;
+                mk_sc = if is_mark ? mk_cnt + 32'd1 : mk_cnt;
+            }
+        }
+    }
+
+    // ---- host side: done pulse and read mux ----
+    var done_s: 'h logic<3>;
+    unsafe (cdc) {
+        always_ff (hclk, hrst) {
+            if_reset {
+                done_s = 3'd0;
+            } else {
+                done_s = {done_s[1:0], done_tog};
+            }
+        }
+    }
+    assign h_done = done_s[2] != done_s[1];
+
+    // ring read addresses: entry e (oldest first) -> slot wp + e
+    assign ra_rec = h_addr - 11'd1168; // 0..255
+    assign ra_trp = h_addr - 11'd1424; // 0..63
+    var sel_q : 'h logic<3> ; // 0 scalar 1 mix 2 trap 3 hot 4 recent 5 traps 6 marker 7 stall
+    var wsel_q: 'h logic<2> ;
+    var sc_q  : 'h logic<32>;
+    var mk_q  : 'h logic<32>;
+    var st_q  : 'h logic<32>;
+    let st_a  : 'h logic<11> = h_addr - 11'd1490;
+    unsafe (cdc) {
+        always_ff (hclk) {
+            sc_q   = sc[h_addr[3:0]];
+            st_q   = st_s[st_a[2:0]];
+            mk_q   = if h_addr[0] ? mk_sc : mk_sv;
+            wsel_q = h_addr[1:0];
+            sel_q  = switch {
+                h_addr <: 11'd16  : 3'd0,
+                h_addr <: 11'd80  : 3'd1,
+                h_addr <: 11'd144 : 3'd2,
+                h_addr <: 11'd1168: 3'd3,
+                h_addr <: 11'd1424: 3'd4,
+                h_addr <: 11'd1488: 3'd5,
+                h_addr <: 11'd1490: 3'd6,
+                default           : 3'd7,
+            };
+        }
+    }
+    always_comb {
+        case sel_q {
+            3'd0   : h_data = sc_q;
+            3'd1   : h_data = hd_mix;
+            3'd2   : h_data = hd_trap;
+            3'd3   : h_data = hd_hot;
+            3'd4   : h_data = r_q[{wsel_q, 5'd0}+:32];
+            3'd5   : h_data = t_q[{wsel_q, 5'd0}+:32];
+            3'd6   : h_data = mk_q;
+            default: h_data = st_q;
+        }
+    }
+}
