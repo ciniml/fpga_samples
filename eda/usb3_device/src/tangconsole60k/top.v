@@ -219,8 +219,15 @@ module top (
     end
 `endif
 `ifdef TWO_LANES
+`ifdef HOST_MODE
+`define HOST_LN3
+    // HOST=1 LANE=2ln: lane 3 (port 1P) is the host port with its own core (see the host section); lane 2 (port 2P) keeps the device
+    wire [1:0] ln3_power_down; wire ln3_tx_elecidle, tx3_detectrx, rx3_term, rx3_pol; wire [31:0] tx3_data; wire [3:0] tx3_k;
+`else
 `ifndef FORCE_LFPS
     wire [1:0] ln3_power_down = power_down; wire ln3_tx_elecidle = tx_elecidle;
+`endif
+    wire [31:0] tx3_data = tx_data; wire [3:0] tx3_k = tx_k; wire tx3_detectrx = tx_detectrx, rx3_term = rx_termination, rx3_pol = 1'b0;
 `endif
 `endif
 `ifdef GEN2_PHY
@@ -312,9 +319,9 @@ module top (
         .USB3_0_PHY_Top_LN3_pclk(pclk3), .USB3_0_PHY_Top_LN3_PipeRxData(rx3_data), .USB3_0_PHY_Top_LN3_PipeRxDataK(rx3_k),
         .USB3_0_PHY_Top_LN3_PipeRxDataValid(rx3_valid), .USB3_0_PHY_Top_LN3_RxElecIdle(rx3_eidle), .USB3_0_PHY_Top_LN3_RxStatus(rx3_status),
         .USB3_0_PHY_Top_LN3_PhyStatus(phy3_status), .USB3_0_PHY_Top_LN3_PowerPresent(), .USB3_0_PHY_Top_LN3_ref_clk(ref_clk),
-        .USB3_0_PHY_Top_LN3_phy_resetn(phy_resetn), .USB3_0_PHY_Top_LN3_PipeTxData(tx_data), .USB3_0_PHY_Top_LN3_PipeTxDataK(tx_k),
-        .USB3_0_PHY_Top_LN3_TxDetectRx_loopback(tx_detectrx), .USB3_0_PHY_Top_LN3_TxElecIdle(ln3_tx_elecidle), .USB3_0_PHY_Top_LN3_RxPolarity(1'b0),
-        .USB3_0_PHY_Top_LN3_RxEqTraining(1'b0), .USB3_0_PHY_Top_LN3_RxTermination(rx_termination), .USB3_0_PHY_Top_LN3_TxOnesZeros(1'b0),
+        .USB3_0_PHY_Top_LN3_phy_resetn(phy_resetn), .USB3_0_PHY_Top_LN3_PipeTxData(tx3_data), .USB3_0_PHY_Top_LN3_PipeTxDataK(tx3_k),
+        .USB3_0_PHY_Top_LN3_TxDetectRx_loopback(tx3_detectrx), .USB3_0_PHY_Top_LN3_TxElecIdle(ln3_tx_elecidle), .USB3_0_PHY_Top_LN3_RxPolarity(rx3_pol),
+        .USB3_0_PHY_Top_LN3_RxEqTraining(1'b0), .USB3_0_PHY_Top_LN3_RxTermination(rx3_term), .USB3_0_PHY_Top_LN3_TxOnesZeros(1'b0),
         .USB3_0_PHY_Top_LN3_PowerDown(ln3_power_down), .USB3_0_PHY_Top_LN3_ElasticityBufferMode(1'b0),
         .dbg3_rx_lock(dbg3_rx_lock), .dbg3_lane_stat(dbg3_lane_stat),
 `endif
@@ -411,7 +418,9 @@ module top (
         .LOW_PD(`LTSSM_LOW_PD), .RXDET_PD(`LTSSM_RXDET_PD), .RXDET_ASSUME_US(`RXDET_ASSUME_US), .POLL_LFPS_P2(`POLL_LFPS_P2), .POLL_LFPS_BLIND_US(`POLL_LFPS_BLIND_US),
 `endif
 `ifdef HOST_MODE
+`ifndef HOST_LN3
         .DOWNSTREAM(1),
+`endif
 `endif
         .CLK_HZ(125_000_000)) u_usb3 (.i_clk(pclk), .i_rst(prst),
         .i_rx_data(rx_data), .i_rx_k(rx_k), .i_rx_valid(rx_valid), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff),
@@ -426,56 +435,52 @@ module top (
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
         .o_configured(link_configured));
 
-`ifdef HOST_MODE
-    // ---------------------------------------------------------------- host (HOST=1): Usb3Host driven over JTAG
-    // ER2 writes with bit 30 = 0, bit 27 = 0, bit 26 = 1 are host commands, [25:24]:
-    //   0: set the write address: [9:0] buffer word, [12] = 1: the SETUP register instead ([0] selects the half)
-    //   1: write data [15:0]   2: write data [31:16] and perform the write (buffer: address auto-increments)
-    //   3: issue a command {kind[23:22], ep[21:18], device address[17:11], length[10:0]}
-    // Readout (entry index): 0x7F0 = {done count[7:0], busy, result[3:0], rx_len[11:0], dbg_state[15:0], link configured, in_u0},
-    // 0x600 + i = buffer words {2i+1, 2i} (i < 0x1F0).
-    wire        hcmd = w2 && !w2_data[30] && !w2_data[27] && w2_data[26];
-    reg  [9:0]  hb_addr = 10'd0; reg hb_setup = 1'b0; reg [31:0] hb_wdata = 32'd0; reg [63:0] h_setup = 64'd0;
-    reg         hb_wr_t = 1'b0, hc_go_t = 1'b0; reg [23:0] hc_arg = 24'd0;
-    always @(posedge osc) if (hcmd) case (w2_data[25:24])
-        2'd0: begin hb_addr <= w2_data[9:0]; hb_setup <= w2_data[12]; end
-        2'd1: hb_wdata[15:0] <= w2_data[15:0];
-        2'd2: begin
-            hb_wdata[31:16] <= w2_data[15:0];
-            if (hb_setup) begin if (hb_addr[0]) h_setup[63:32] <= {w2_data[15:0], hb_wdata[15:0]}; else h_setup[31:0] <= {w2_data[15:0], hb_wdata[15:0]}; end
-            else hb_wr_t <= ~hb_wr_t;
-        end
-        2'd3: begin hc_arg <= w2_data[23:0]; hc_go_t <= ~hc_go_t; end
-    endcase
-    reg  [2:0]  hb_wr_s = 3'd0, hc_go_s = 3'd0;
-    reg         hb_we = 1'b0, hc_valid = 1'b0; reg [9:0] hb_waddr = 10'd0;
-    always @(posedge pclk) begin
-        hb_wr_s <= {hb_wr_s[1:0], hb_wr_t}; hc_go_s <= {hc_go_s[1:0], hc_go_t};
-        hb_we <= hb_wr_s[2] != hb_wr_s[1];
-        if (hb_wr_s[2] != hb_wr_s[1]) hb_waddr <= hb_addr;
-        hc_valid <= hc_go_s[2] != hc_go_s[1];
-    end
-    // the write address auto-increments in the osc domain after each write
-    always @(posedge osc) if (hcmd && w2_data[25:24] == 2'd2 && !hb_setup) hb_addr <= hb_addr + 10'd1;
-    wire        h_busy, h_done; wire [3:0] h_result; wire [11:0] h_rx_len; wire [15:0] h_dbg; wire [31:0] hb_rdata;
-    reg  [8:0]  hb_ridx = 9'd0; reg hb_ph = 1'b0; reg [31:0] hb_even = 32'd0, hb_odd = 32'd0;
-    always @(posedge pclk) begin
-        hb_ph <= ~hb_ph; hb_ridx <= tidx[8:0];
-        if (hb_ph) hb_even <= hb_rdata; else hb_odd <= hb_rdata;   // (read address {ridx, ph} the clock before)
-    end
-    reg  [7:0]  h_done_cnt = 8'd0;
-    always @(posedge pclk) if (h_done) h_done_cnt <= h_done_cnt + 8'd1;
-    Usb3Host #(.CLK_PER_US(125)) u_host (.i_clk(pclk), .i_rst(prst), .i_in_u0(in_u0),
+`ifdef HOST_LN3
+    // HOST=1 LANE=2ln: the device stays on lane 2 (port 2P), a second core on lane 3 (port 1P, pclk3) is the host
+    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
+        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
-        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata),
-        .i_cmd_valid(hc_valid), .i_cmd_kind(hc_arg[23:22]), .i_cmd_addr(hc_arg[17:11]), .i_cmd_ep(hc_arg[21:18]), .i_cmd_len({1'b0, hc_arg[10:0]}), .i_cmd_setup(h_setup),
-        .o_busy(h_busy), .o_done(h_done), .o_result(h_result), .o_rx_len(h_rx_len), .o_dbg_state(h_dbg),
-        .i_buf_we(hb_we), .i_buf_waddr(hb_waddr), .i_buf_wdata(hb_wdata), .i_buf_raddr({hb_ridx, hb_ph}), .o_buf_rdata(hb_rdata));
-    wire [120:0] h_status = {74'd0, in_u0, link_configured, h_dbg, h_rx_len, h_result, h_busy, h_done_cnt};
+        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata), .o_dpp_data64(),
+        .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(dbg_event), .o_dbg_strobe(dbg_strobe), .o_dbg_state(dbg_state),
+        .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h03}),
+        .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),
+        .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
+        .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
+        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+    wire h_rx_hp_valid; wire [95:0] h_rx_hp_hdr; wire h_dpp_start, h_dpp_valid, h_dpp_end, h_dpp_err; wire [31:0] h_dpp_data; wire [3:0] h_dpp_be;
+    wire h_tx_hp_valid, h_tx_dpp, h_tx_hp_ready; wire [95:0] h_tx_hp_hdr; wire [10:0] h_tx_dpp_len; wire [12:0] h_tx_dpp_base;
+    wire h_dpp_rd; wire [12:0] h_dpp_addr; wire [31:0] h_dpp_rdata; wire h_in_u0, h_link_configured; wire [4:0] h_ltssm_state;
+    reg [2:0] prn3_s = 3'd0; reg [12:0] prst3_cnt = 13'd0;
+    always @(posedge pclk3) begin prn3_s <= {prn3_s[1:0], phy_resetn}; if (!prn3_s[2]) prst3_cnt <= 13'd0; else if (!prst3_cnt[12]) prst3_cnt <= prst3_cnt + 13'd1; end
+    wire hclk = pclk3; wire hrst = !prst3_cnt[12];
+    Usb3Top #(.DOWNSTREAM(1), .CLK_HZ(125_000_000)) u_usb3h (.i_clk(hclk), .i_rst(hrst),
+        .i_rx_data(rx3_data), .i_rx_k(rx3_k), .i_rx_valid(rx3_valid), .i_rx_status(rx3_status), .i_rx_elecidle(rx3_eidle),
+        .i_phy_status(phy3_status), .i_power_present(1'b1),
+        .o_tx_data(tx3_data), .o_tx_k(tx3_k), .o_tx_elecidle(ln3_tx_elecidle), .o_tx_detectrx(tx3_detectrx),
+        .o_power_down(ln3_power_down), .o_rx_polarity(rx3_pol), .o_rx_termination(rx3_term),
+        .o_rx_hp_valid(h_rx_hp_valid), .o_rx_hp_hdr(h_rx_hp_hdr),
+        .o_dpp_start(h_dpp_start), .o_dpp_valid(h_dpp_valid), .o_dpp_data(h_dpp_data), .o_dpp_be(h_dpp_be), .o_dpp_end(h_dpp_end), .o_dpp_err(h_dpp_err),
+        .i_tx_hp_valid(h_tx_hp_valid), .i_tx_hp_hdr(h_tx_hp_hdr), .i_tx_dpp(h_tx_dpp), .i_tx_dpp_len(h_tx_dpp_len), .i_tx_dpp_base(h_tx_dpp_base),
+        .o_tx_hp_ready(h_tx_hp_ready), .o_tx_hp_idle(),
+        .o_dpp_rd(h_dpp_rd), .o_dpp_addr(h_dpp_addr), .i_dpp_data(h_dpp_rdata),
+        .o_ltssm_state(h_ltssm_state), .o_in_u0(h_in_u0), .o_u0_entry(), .o_hot_reset(), .o_warm_reset(),
+        .o_configured(h_link_configured));
+`define HOST_ANY
+`elsif HOST_MODE
+    // HOST=1: the host replaces the device on the main core
+    wire h_rx_hp_valid; wire [95:0] h_rx_hp_hdr; wire h_dpp_start, h_dpp_valid, h_dpp_end, h_dpp_err; wire [31:0] h_dpp_data; wire [3:0] h_dpp_be;
+    wire h_tx_hp_valid, h_tx_dpp, h_tx_hp_ready; wire [95:0] h_tx_hp_hdr; wire [10:0] h_tx_dpp_len; wire [12:0] h_tx_dpp_base;
+    wire h_dpp_rd; wire [12:0] h_dpp_addr; wire [31:0] h_dpp_rdata; wire h_in_u0, h_link_configured; wire [4:0] h_ltssm_state;
+    wire hclk = pclk; wire hrst = prst;
+    assign h_rx_hp_valid = rx_hp_valid; assign h_rx_hp_hdr = rx_hp_hdr; assign h_dpp_start = dpp_start; assign h_dpp_valid = dpp_valid; assign h_dpp_data = dpp_data;
+    assign h_dpp_be = dpp_be; assign h_dpp_end = dpp_end; assign h_dpp_err = dpp_err; assign h_tx_hp_ready = tx_hp_ready; assign h_dpp_rd = dpp_rd; assign h_dpp_addr = dpp_addr;
+    assign tx_hp_valid = h_tx_hp_valid; assign tx_hp_hdr = h_tx_hp_hdr; assign tx_dpp = h_tx_dpp; assign tx_dpp_len = h_tx_dpp_len; assign tx_dpp_base = h_tx_dpp_base; assign dpp_rdata = h_dpp_rdata;
+    assign h_in_u0 = in_u0; assign h_link_configured = link_configured; assign h_ltssm_state = ltssm_state;
     assign dev_configured = h_busy; assign dev_address = hc_arg[17:11]; assign dev_reset = 1'b0; assign dbg_event = h_done; assign dbg_strobe = 1'b0; assign dbg_state = {48'd0, h_dbg};
     assign vendor_reg = 16'd0; assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0;
+`define HOST_ANY
 `else
     Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
         .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
@@ -489,6 +494,53 @@ module top (
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
         .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+`endif
+`ifdef HOST_ANY
+    // ---------------------------------------------------------------- host (HOST=1): Usb3Host driven over JTAG
+    // ER2 writes with bit 30 = 0, bit 27 = 0, bit 26 = 1 are host commands, [25:24]:
+    //   0: set the write address: [9:0] buffer word, [12] = 1: the SETUP register instead ([0] selects the half)
+    //   1: write data [15:0]   2: write data [31:16] and perform the write (buffer: address auto-increments)
+    //   3: issue a command {kind[23:22], ep[21:18], device address[17:11], length[10:0]}
+    // Readout (entry index): 0x7F0 = {done count[7:0], busy, result[3:0], rx_len[11:0], dbg_state[15:0], link configured, h_in_u0},
+    // 0x600 + i = buffer words {2i+1, 2i} (i < 0x180; 0x780.. is the SerDes register channel).
+    wire        hcmd = w2 && !w2_data[30] && !w2_data[27] && w2_data[26];
+    reg  [9:0]  hb_addr = 10'd0, hb_wa = 10'd0; reg hb_setup = 1'b0; reg [31:0] hb_wdata = 32'd0; reg [63:0] h_setup = 64'd0;
+    reg         hb_wr_t = 1'b0, hc_go_t = 1'b0; reg [23:0] hc_arg = 24'd0;
+    always @(posedge osc) if (hcmd) case (w2_data[25:24])
+        2'd0: begin hb_addr <= w2_data[9:0]; hb_setup <= w2_data[12]; end
+        2'd1: hb_wdata[15:0] <= w2_data[15:0];
+        2'd2: begin
+            hb_wdata[31:16] <= w2_data[15:0];
+            if (hb_setup) begin if (hb_addr[0]) h_setup[63:32] <= {w2_data[15:0], hb_wdata[15:0]}; else h_setup[31:0] <= {w2_data[15:0], hb_wdata[15:0]}; end
+            else begin hb_wa <= hb_addr; hb_wr_t <= ~hb_wr_t; hb_addr <= hb_addr + 10'd1; end   // the buffer write address auto-increments
+        end
+        2'd3: begin hc_arg <= w2_data[23:0]; hc_go_t <= ~hc_go_t; end
+    endcase
+    reg  [2:0]  hb_wr_s = 3'd0, hc_go_s = 3'd0;
+    reg         hb_we = 1'b0, hc_valid = 1'b0; reg [9:0] hb_waddr = 10'd0;
+    always @(posedge hclk) begin
+        hb_wr_s <= {hb_wr_s[1:0], hb_wr_t}; hc_go_s <= {hc_go_s[1:0], hc_go_t};
+        hb_we <= hb_wr_s[2] != hb_wr_s[1];
+        if (hb_wr_s[2] != hb_wr_s[1]) hb_waddr <= hb_wa;
+        hc_valid <= hc_go_s[2] != hc_go_s[1];
+    end
+    wire        h_busy, h_done; wire [3:0] h_result; wire [11:0] h_rx_len; wire [15:0] h_dbg; wire [31:0] hb_rdata;
+    reg  [8:0]  hb_ridx = 9'd0; reg hb_ph = 1'b0; reg [31:0] hb_even = 32'd0, hb_odd = 32'd0;
+    always @(posedge hclk) begin
+        hb_ph <= ~hb_ph; hb_ridx <= tidx[8:0];
+        if (hb_ph) hb_even <= hb_rdata; else hb_odd <= hb_rdata;   // (read address {ridx, ph} the clock before)
+    end
+    reg  [7:0]  h_done_cnt = 8'd0;
+    always @(posedge hclk) if (h_done) h_done_cnt <= h_done_cnt + 8'd1;
+    Usb3Host #(.CLK_PER_US(125)) u_host (.i_clk(hclk), .i_rst(hrst), .i_in_u0(h_in_u0),
+        .i_rx_hp_valid(h_rx_hp_valid), .i_rx_hp_hdr(h_rx_hp_hdr),
+        .i_dpp_start(h_dpp_start), .i_dpp_valid(h_dpp_valid), .i_dpp_data(h_dpp_data), .i_dpp_be(h_dpp_be), .i_dpp_end(h_dpp_end), .i_dpp_err(h_dpp_err),
+        .o_tx_hp_valid(h_tx_hp_valid), .o_tx_hp_hdr(h_tx_hp_hdr), .o_tx_dpp(h_tx_dpp), .o_tx_dpp_len(h_tx_dpp_len), .o_tx_dpp_base(h_tx_dpp_base),
+        .i_tx_hp_ready(h_tx_hp_ready), .i_dpp_rd(h_dpp_rd), .i_dpp_addr(h_dpp_addr), .o_dpp_data(h_dpp_rdata),
+        .i_cmd_valid(hc_valid), .i_cmd_kind(hc_arg[23:22]), .i_cmd_addr(hc_arg[17:11]), .i_cmd_ep(hc_arg[21:18]), .i_cmd_len({1'b0, hc_arg[10:0]}), .i_cmd_setup(h_setup),
+        .o_busy(h_busy), .o_done(h_done), .o_result(h_result), .o_rx_len(h_rx_len), .o_dbg_state(h_dbg),
+        .i_buf_we(hb_we), .i_buf_waddr(hb_waddr), .i_buf_wdata(hb_wdata), .i_buf_raddr({hb_ridx, hb_ph}), .o_buf_rdata(hb_rdata));
+    wire [120:0] h_status = {69'd0, h_ltssm_state, h_in_u0, h_link_configured, h_dbg, h_rx_len, h_result, h_busy, h_done_cnt};
 `endif
 `endif
     // EP1: byte loopback, or (vendor register = 0x0001, vendor request 0x02 wValue) a PRBS15 source on
@@ -840,11 +892,11 @@ module top (
     always @(posedge osc) begin
         if (w2 && !w2_data[30] && !w2_data[27] && !w2_data[26]) tidx <= w2_data[10:0];
         // transmit-stream view in the receive field positions: {3'b0, TxDataValid, TxStartBlock, TxSyncHead, 1'b0, TxDataValid, TxStartBlock, TxData}
-        tq <= tidx[10] ? (&tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} :
+        tq <= tidx[10] ? (
 `ifdef HOST_MODE
-                          tidx[9:3] == 7'h7E ? h_status : tidx[9] ? {57'd0, hb_odd, hb_even} :
+                          tidx[9:3] == 7'h7E ? h_status : tidx[9] && !(&tidx[9:7]) ? {57'd0, hb_odd, hb_even} :   // 0x7F0 host status, 0x600..0x77F buffer word pairs
 `endif
-                          hlog[tidx[6:0]]) :
+                          &tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) :
               tsel     ? {45'd0, 3'd0, txe[69], txe[68], txe[67:64], 1'b0, txe[69], txe[68], txe[63:0]} : {45'd0, tbuf[tidx[9:0]]};   // static once full
         tq_idx <= tidx;
     end

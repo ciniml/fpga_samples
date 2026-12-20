@@ -16,6 +16,7 @@ MAGIC = 0x5B31
 STATES = ['PhyWait', 'Disabled', 'Inactive', 'RxDetReset', 'RxDetActive', 'RxDetQuiet', 'PollLfps', 'PollRxEq',
           'PollActive', 'PollConfig', 'PollIdle', 'U0', 'U3', 'U3Wake', 'RecActive', 'RecConfig', 'RecIdle',
           'HotRstActive', 'HotRstExit', 'PollLfpsPlus', 'PollPortMatch', 'PollPortConfig']   # 19..21: Gen2 (Usb3G2Ltssm)
+# Gen1 host builds (HOST=1): state 19 is Usb3Ltssm's WarmReset (downstream port, LFPS for tReset)
 
 
 class Args:
@@ -82,7 +83,10 @@ def main():
     ap.add_argument('--lfps', action='store_true', help='decode the Tang Console LFPS diagnostic build (LFPS_DIAG=1)')
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
     ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: decode the LFPS receive diagnostics in the packet counters')
+    ap.add_argument('--host', action='store_true', help='Console HOST=1 build (Gen1 downstream port): state 19 = WarmReset')
     a = ap.parse_args()
+    if a.host:
+        STATES[19] = 'WarmReset'
     ap_serial = a.serial
     Args.cable = a.cable
     Args.serial = a.serial

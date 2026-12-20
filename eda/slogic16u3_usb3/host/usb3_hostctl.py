@@ -37,7 +37,7 @@ class Host:
     def status(self):
         e = self.entry(0x7F0)
         return {'done': e & 0xFF, 'busy': (e >> 8) & 1, 'result': (e >> 9) & 0xF, 'rx_len': (e >> 13) & 0xFFF,
-                'dbg': (e >> 25) & 0xFFFF, 'configured': (e >> 41) & 1, 'in_u0': (e >> 42) & 1}
+                'dbg': (e >> 25) & 0xFFFF, 'configured': (e >> 41) & 1, 'in_u0': (e >> 42) & 1, 'ltssm': (e >> 43) & 31}
 
     def buf_write(self, word, data):
         """data: bytes, written from buffer word `word`"""
@@ -114,7 +114,7 @@ def enumerate_device(h, addr=1):
     print(f'config descriptor (9): {RESULTS.get(r, r)} {d.hex()}')
     total = int.from_bytes(d[2:4], 'little') if r == 0 and len(d) >= 4 else 0
     if total:
-        r, d = h.control(addr, 0x80, 6, 0x0200, 0, wlength=min(total, 3960))
+        r, d = h.control(addr, 0x80, 6, 0x0200, 0, wlength=min(total, 3072))
         print(f'config descriptor ({total}): {RESULTS.get(r, r)}')
         i = 0
         while i + 1 < len(d):
@@ -173,7 +173,7 @@ def main():
     h = Host(j, ut.find_off(j))
     if a.status or not (a.enum or a.ctrl or a.out or a.inp is not None or a.inquiry or a.reset_seq):
         s = h.status()
-        print(f"link: in_u0={s['in_u0']} configured={s['configured']} | host: busy={s['busy']} done#={s['done']} "
+        print(f"host link: ltssm={s['ltssm']} in_u0={s['in_u0']} configured={s['configured']} | host: busy={s['busy']} done#={s['done']} "
               f"result={RESULTS.get(s['result'], s['result'])} rx_len={s['rx_len']} dbg=0x{s['dbg']:04x} (state {(s['dbg'] >> 4) & 31})")
     if a.reset_seq:
         print('reset sequence numbers:', RESULTS.get(h.reset_seq(), '?'))

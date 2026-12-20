@@ -589,7 +589,9 @@ module Usb3Ltssm #(
             // ---- transitions
             if i_power_present == 0 && state != State::PhyWait {
                 ns = State::Disabled;
-            } else if warm_reset && state != State::Disabled && state != State::PhyWait {
+            } else if warm_reset && !DOWNSTREAM && state != State::Disabled && state != State::PhyWait {
+                // an upstream port cannot issue a Warm Reset; a downstream port must not mistake a partner's
+                // continuous transmission (Compliance CP0 seen by the P2 LFPS detector) for one
                 ns           = State::RxDetectReset;
                 o_warm_reset = 1;
             } else {
@@ -623,8 +625,11 @@ module Usb3Ltssm #(
                     State::WarmReset: {
                         // LFPS for tReset (80..120 ms), then Rx.Detect (the partner leaves Rx.Detect after tResetDelay)
                         pd = LOW_PD;
+                        // the port that issued the reset goes straight to Rx.Detect.Active: Rx.Detect.Reset
+                        // (wait for the partner's LFPS to end) is for the port that received it. Waiting
+                        // there deadlocked against a partner that answered with continuous data (Compliance).
                         if t_us >= 100_000 {
-                            ns = State::RxDetectReset;
+                            ns = State::RxDetectActive;
                         }
                     }
                     State::RxDetectReset: {
@@ -642,6 +647,13 @@ module Usb3Ltssm #(
                             det_req   = 0;
                             det_done  = 1;
                             det_found = 1;
+                        } else if det_req && t_us >= 12_000 {
+                            // no PhyStatus within 12 ms: the Gowin PHY never answers a receiver detection
+                            // with nothing on the line (Console lane 3, 2026-12-20), which left a downstream
+                            // port stuck here until a partner was plugged in; count it as "not found"
+                            det_req   = 0;
+                            det_done  = 1;
+                            det_found = 0;
                         }
                         if det_done {
                             if det_found {
@@ -670,7 +682,10 @@ module Usb3Ltssm #(
                                 || (POLL_LFPS_BLIND_US != 0 && t_us >= POLL_LFPS_BLIND_US as 20 && !pb_on && !st_chg) {
                                 ns = State::PollingRxEq;
                             } else if tmo[6] {
-                                ns = State::Disabled;
+                                // a downstream port would enter Compliance and wait for software to issue a
+                                // Warm Reset; ours resets the partner directly (a device that failed Polling
+                                // sits in eSS.Disabled until a Warm Reset or a VBUS cycle)
+                                ns = if DOWNSTREAM ? State::WarmReset : State::Disabled;
                             }
                         }
                     }
