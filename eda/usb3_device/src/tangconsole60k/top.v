@@ -306,11 +306,31 @@ module top (
         .USB3_1_PHY_Top_LTSSM_is_Training(g2_training));
 `else
     wire [3:0] g2_diag = 4'd0;
+`ifdef QUAD_XDRP
+    // OWNPHY (NOARB): the JTAG register channel goes to the quad through quad_drp_mux (XDRP_i {req, wr, addr, wdata}
+    // / XDRP_o {init_done, done, rdata}, toggle request / toggle done in the quad's life clock = dbg_drp_clk here)
+    reg         xdrp_wren = 1'b0, xdrp_rden = 1'b0;
+    reg  [23:0] xdrp_addr = 24'd0; reg [31:0] xdrp_wdata = 32'd0;
+    wire        xdrp_clk = dbg_drp_clk; wire [33:0] xdrp_o;
+    reg         xq_req = 1'b0, xq_busy = 1'b0, xdrp_ready = 1'b0, xdrp_rdvld = 1'b0; reg [31:0] xdrp_rdata = 32'd0;
+    always @(posedge xdrp_clk) begin
+        xdrp_ready <= 1'b0; xdrp_rdvld <= 1'b0;
+        if (!xq_busy && (xdrp_wren || xdrp_rden)) begin xq_req <= ~xq_req; xq_busy <= 1'b1; end
+        else if (xq_busy && xdrp_o[32] == xq_req) begin
+            xq_busy <= 1'b0; xdrp_rdata <= xdrp_o[31:0]; xdrp_ready <= xdrp_wren; xdrp_rdvld <= xdrp_rden;
+        end
+    end
+    wire [57:0] xdrp_i = {xq_req, xdrp_wren, xdrp_addr, xdrp_wdata};
+`else
     // Gen1 wrapper (ip_ln3): no register channel; the JTAG commands complete at once with zero data
     wire        xdrp_clk = osc, xdrp_ready = 1'b1, xdrp_rdvld = 1'b1; wire [31:0] xdrp_rdata = 32'd0;
     reg         xdrp_wren = 1'b0, xdrp_rden = 1'b0;
     reg  [23:0] xdrp_addr = 24'd0; reg [31:0] xdrp_wdata = 32'd0;
+`endif
     SerDes_Top u_serdes (
+`ifdef QUAD_XDRP
+        .XDRP_i(xdrp_i), .XDRP_o(xdrp_o),
+`endif
 `ifdef FREF_SEL
         // FREF_SEL: fabric reference clock (PLLA 125 MHz from sys_clk) into the quad's REFCLK1 fabric inputs
         .fref_p(ref_clk), .fref_n(~ref_clk), .fref_sel(`FREF_SEL),

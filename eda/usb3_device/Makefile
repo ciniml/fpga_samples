@@ -8,6 +8,12 @@ export REF
 # LANE=3: SerDes Lane 3 = Console USB-A port 1P (confirmed on hardware 2026-12-16, Sipeed: P1 = Ln3, P2 = Ln2); the default Lane 2 is port 2P
 LANE ?=
 export LANE
+# OWNPHY=1: our USB 3.0 PHY (eda/slogic16u3_usb3 usb3_softphy.v + rtl/usb3 usb3_phy_*) in place of Gowin's encrypted PHY IP,
+# NOARB=1 with it (quad_drp_mux instead of the upar arbiter; the JTAG register channel then reaches the quad). LANE=0 / 1
+# (ip_ln0 / ip_ln1: derived CSR + serdes.v, no encrypted IP) need OWNPHY=1.
+OWNPHY ?=
+NOARB ?=
+export OWNPHY NOARB
 # GEN2=1: Gowin USB 3.1 PHY IP (src/tangconsole60k/ip_g2, Lane 3 = port 1P, 64-bit PIPE); stage 1 runs it at 5 Gb/s with the Gen1 core
 GEN2 ?=
 export GEN2
@@ -36,7 +42,7 @@ ROUTE_OPT ?=
 PNR_EXTRA ?=
 TAG ?=
 export PLACE_OPT ROUTE_OPT PNR_EXTRA
-BUILD_SUFFIX := $(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
+BUILD_SUFFIX := $(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 0 1,$(LANE)),_ln$(LANE))$(if $(filter 1,$(OWNPHY)),_own)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
 
 USB3_VERYL_SV := $(addprefix ../../rtl/usb3/,usb3_pkg.sv usb3_crc_pkg.sv usb3_scrambler.sv usb3_rx_fifo.sv usb3_rx_parser.sv usb3_tx_framer.sv usb3_ltssm.sv usb3_link.sv usb3_top.sv usb3_descriptor_rom.sv usb3_device.sv usb3_host.sv)
 
