@@ -13,7 +13,8 @@ export LANE
 # (ip_ln0 / ip_ln1: derived CSR + serdes.v, no encrypted IP) need OWNPHY=1.
 OWNPHY ?=
 NOARB ?=
-export OWNPHY NOARB
+DET_ALWAYS ?=
+export OWNPHY NOARB DET_ALWAYS
 # GEN2=1: Gowin USB 3.1 PHY IP (src/tangconsole60k/ip_g2, Lane 3 = port 1P, 64-bit PIPE); stage 1 runs it at 5 Gb/s with the Gen1 core
 GEN2 ?=
 export GEN2

@@ -33,11 +33,12 @@ proc ownphy_config {{own_default 1}} {
 
 # the serdes.v copy (text in sv_var) and the source files that go with it
 # lane: the quad lane the IP was generated for (its rxdet_result pin, DRP channel and addresses)
-proc ownphy_serdes {sv_var SRC_DIR RTL_DIR {lane 0}} {
+# params: extra parameter assignments of usb3_softphy (e.g. ", .DET_ALWAYS(1)")
+proc ownphy_serdes {sv_var SRC_DIR RTL_DIR {lane 0} {params ""}} {
     global OWNPHY NOARB QCSR QCSR_ARGS OWNPHY_DIR
     upvar $sv_var sv
     if {$OWNPHY} {
-        if {[regsub {USB3_0_PHY_Top USB3_0_PHY_Top_inst \(} $sv "usb3_softphy #(.LANE($lane)) USB3_0_PHY_Top_inst (\n    .serdes_rxdet_result_i(q0_fabric_ln${lane}_rxdet_result)," sv] != 1} { error "OWNPHY: USB3_0_PHY_Top_inst not found" }
+        if {[regsub {USB3_0_PHY_Top USB3_0_PHY_Top_inst \(} $sv "usb3_softphy #(.LANE($lane)$params) USB3_0_PHY_Top_inst (\n    .serdes_rxdet_result_i(q0_fabric_ln${lane}_rxdet_result)," sv] != 1} { error "OWNPHY: USB3_0_PHY_Top_inst not found" }
         foreach f {usb3_phy_pkg usb3_phy_tx usb3_phy_rx usb3_phy_eb usb3_phy_ctl} {
             add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv]
         }

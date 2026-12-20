@@ -55,6 +55,7 @@ if {$GEN2 && [info exists ::env(G2_FABRIC_SCR)] && $::env(G2_FABRIC_SCR) eq "1"}
 if {[info exists ::env(G2_TRAIN_ALWAYS)] && $::env(G2_TRAIN_ALWAYS) eq "1"} { append defs "`define G2_TRAIN_ALWAYS\n" }
 if {[info exists ::env(G2_PHY_ONLY)] && $::env(G2_PHY_ONLY) eq "1"} { append defs "`define G2_PHY_ONLY\n" }
 if {[info exists ::env(FORCE_DET)] && $::env(FORCE_DET) eq "1"} { append defs "`define FORCE_DET\n" }
+if {[info exists ::env(DET_ALWAYS)] && $::env(DET_ALWAYS) eq "1"} { append defs "`define OWNPHY_DET_ALWAYS\n" }
 if {[info exists ::env(LTSSM_LOW_PD)] && $::env(LTSSM_LOW_PD) ne ""} { append defs "`define LTSSM_LOW_PD 2'd$::env(LTSSM_LOW_PD)\n`define LTSSM_RXDET_PD 2'd$::env(LTSSM_RXDET_PD)\n`define RXDET_ASSUME_US $::env(RXDET_ASSUME_US)\n`define POLL_LFPS_P2 $::env(POLL_LFPS_P2)\n`define POLL_LFPS_BLIND_US $::env(POLL_LFPS_BLIND_US)\n" }
 if {[info exists ::env(LFPS_DIAG)] && $::env(LFPS_DIAG) eq "1"} { append defs "`define LFPS_DIAG\n" }
 if {[info exists ::env(EI_RAW)] && $::env(EI_RAW) ne ""} { append defs "`define EI_RAW\n`define EI_RAW_INV [expr {$::env(EI_RAW) eq "2"}]\n" }
@@ -91,7 +92,7 @@ if {$REF} {
 }
 if {$OWNPHY} {
     set fh [open ${IPDIR}/serdes.v r]; set sv [read $fh]; close $fh
-    ownphy_serdes sv $SRC_DIR $RTL_DIR $OWN_LANE
+    ownphy_serdes sv $SRC_DIR $RTL_DIR $OWN_LANE [expr {[info exists ::env(DET_ALWAYS)] && $::env(DET_ALWAYS) eq "1" ? ", .DET_ALWAYS(1)" : ""}]
     set fh [open [file normalize serdes_own.v] w]; puts -nonewline $fh $sv; close $fh
     add_file -type verilog [file normalize serdes_own.v]
     ownphy_ip_files $IPDIR

@@ -11,7 +11,12 @@
 // data; the receive FIFO of the quad is read in the lane's recovered clock (PCS RX), the elastic
 // buffer goes from there to pclk; the DRP channel runs in the arbiter's clock.
 module usb3_softphy #(
-    parameter LANE = 0   // quad lane (DRP addresses of Usb3PhyDrp)
+    parameter LANE = 0,  // quad lane (DRP addresses of Usb3PhyDrp)
+`ifdef OWNPHY_DET_ALWAYS
+    parameter DET_ALWAYS = 1 // diagnostic: receiver detection always reports a receiver (test of the LFPS / data path when rxdet fails)
+`else
+    parameter DET_ALWAYS = 0
+`endif
 ) (
     input  wire        phy_resetn,
     input  wire        ref_clk,
@@ -113,7 +118,7 @@ module usb3_softphy #(
     Usb3PhyCtl u_ctl (.i_clk(pclk), .i_rst(prst), .i_power_down(PowerDown), .i_elecidle(TxElecIdle),
         .i_detectrx(TxDetectRx_loopback), .i_sig(serdes_rxelecidle_i), .i_rx_good(rv && rword[38:36] != 3'd4 && rword[38:36] != 3'd7), .i_det_done(det_done), .i_det_res(det_res),
         .o_det_req(det_req), .o_phy_status(phy_status), .o_det_status(det_status), .o_rx_elecidle(RxElecIdle));
-    Usb3PhyDrp #(.LANE(LANE)) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req),
+    Usb3PhyDrp #(.LANE(LANE), .DET_ALWAYS(DET_ALWAYS)) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req),
         .i_rxdet(serdes_rxdet_result_i), .o_det_done(det_done), .o_det_res(det_res), .o_rd_last(),
         .o_wren(serdes_upar_wren_o), .o_rden(serdes_upar_rden_o), .o_addr(serdes_upar_addr_o),
         .o_wrdata(serdes_upar_wrdata_o), .o_strb(serdes_upar_strb_o),
