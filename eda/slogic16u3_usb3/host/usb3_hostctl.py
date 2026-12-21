@@ -154,6 +154,40 @@ def bot_inquiry(h, addr, ep_out=1, ep_in=2):
     print(f'CSW: {RESULTS.get(r, r)} {d.hex()}')
 
 
+def bot_cmd(h, addr, ep_out, ep_in, cdb, dlen, tag=0x1234):
+    """Bulk-Only Transport, one data-IN command: CBW -> data (dlen bytes, 1024 per packet) -> CSW"""
+    cbw = b'USBC' + tag.to_bytes(4, 'little') + dlen.to_bytes(4, 'little') + bytes([0x80, 0, len(cdb)]) + cdb + b'\0' * (16 - len(cdb))
+    r = h.bulk_out(addr, ep_out, cbw)
+    if r:
+        return r, b'', b''
+    data = b''
+    while len(data) < dlen:
+        r, d = h.bulk_in(addr, ep_in, min(1024, dlen - len(data)))
+        if r:
+            return r, data, b''
+        data += d
+        if len(d) == 0:
+            break
+    r, csw = h.bulk_in(addr, ep_in, 13)
+    return r, data, csw
+
+
+def bot_read(h, addr, ep_out, ep_in, lba, blocks):
+    r, d, csw = bot_cmd(h, addr, ep_out, ep_in, bytes([0x25]) + b'\0' * 9, 8)
+    print(f'READ CAPACITY(10): {RESULTS.get(r, r)} {d.hex()} csw {csw.hex()}')
+    if r == 0 and len(d) == 8:
+        last = int.from_bytes(d[0:4], 'big'); bs = int.from_bytes(d[4:8], 'big')
+        print(f'  last LBA {last} ({(last + 1) * bs / 1e9:.1f} GB), block size {bs}')
+    cdb = bytes([0x28, 0]) + lba.to_bytes(4, 'big') + bytes([0]) + blocks.to_bytes(2, 'big') + bytes([0])
+    r, d, csw = bot_cmd(h, addr, ep_out, ep_in, cdb, 512 * blocks)
+    print(f'READ(10) LBA {lba} x{blocks}: {RESULTS.get(r, r)} {len(d)} bytes, csw {csw.hex()}')
+    for i in range(0, min(len(d), 64), 16):
+        print(f'  {lba * 512 + i:08x}: {d[i:i + 16].hex(" ")}')
+    if len(d) >= 512:
+        print(f'  ... last bytes of sector 0: {d[496:512].hex(" ")}')
+    return d
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--cable', default='ftdi')
@@ -168,13 +202,14 @@ def main():
     ap.add_argument('--ep-out', type=lambda x: int(x, 0), default=1, help='bulk OUT endpoint of --inquiry (default 1)')
     ap.add_argument('--ep-in', type=lambda x: int(x, 0), default=2, help='bulk IN endpoint of --inquiry (default 2)')
     ap.add_argument('--reset-seq', action='store_true')
+    ap.add_argument('--read', nargs=2, type=lambda x: int(x, 0), metavar=('LBA', 'BLOCKS'), help='BOT READ CAPACITY + READ(10) (512-byte blocks)')
     a = ap.parse_args()
 
     class Args:
         sim = None; freq = 1e6; cable = a.cable; serial = a.serial; any_device = a.cable == 'ftdi'
     j = sp.open_jtag(Args())
     h = Host(j, ut.find_off(j))
-    if a.status or not (a.enum or a.ctrl or a.out or a.inp is not None or a.inquiry or a.reset_seq):
+    if a.status or not (a.enum or a.ctrl or a.out or a.inp is not None or a.inquiry or a.reset_seq or a.read):
         s = h.status()
         print(f"host link: ltssm={s['ltssm']} in_u0={s['in_u0']} configured={s['configured']} | host: busy={s['busy']} done#={s['done']} "
               f"result={RESULTS.get(s['result'], s['result'])} rx_len={s['rx_len']} dbg=0x{s['dbg']:04x} (state {(s['dbg'] >> 4) & 31})")
@@ -196,6 +231,8 @@ def main():
         print(f'bulk IN: {RESULTS.get(r, r)} {d.hex()}')
     if a.inquiry:
         bot_inquiry(h, a.addr, a.ep_out, a.ep_in)
+    if a.read:
+        bot_read(h, a.addr, a.ep_out, a.ep_in, a.read[0], a.read[1])
 
 
 if __name__ == '__main__':
