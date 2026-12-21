@@ -381,6 +381,7 @@ module top (
     // ---------------------------------------------------------------- link + protocol
     wire rx_hp_valid; wire [95:0] rx_hp_hdr;
     wire dpp_start, dpp_valid, dpp_end, dpp_err; wire [31:0] dpp_data; wire [3:0] dpp_be;
+    wire [7:0] link_dbg;
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
     wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser; wire [7:0] g2_dbg_link; wire [10:0] g2_dbg_lc;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
@@ -453,7 +454,7 @@ module top (
         .o_tx_hp_ready(tx_hp_ready), .o_tx_hp_idle(tx_hp_idle),
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_rdata),
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
-        .o_configured(link_configured));
+        .o_configured(link_configured), .o_dbg_link(link_dbg));
 
 `ifdef HOST_LN3
     // HOST=1 LANE=2ln: the device stays on lane 2 (port 2P), a second core on lane 3 (port 1P, pclk3) is the host
@@ -544,7 +545,7 @@ module top (
         if (hb_wr_s[2] != hb_wr_s[1]) hb_waddr <= hb_wa;
         hc_valid <= hc_go_s[2] != hc_go_s[1];
     end
-    wire        h_busy, h_done; wire [3:0] h_result; wire [11:0] h_rx_len; wire [15:0] h_dbg; wire [31:0] hb_rdata;
+    wire        h_busy, h_done; wire [3:0] h_result; wire [11:0] h_rx_len; wire [15:0] h_dbg; wire [4:0] h_dbg_tmo; wire [31:0] hb_rdata;
     reg  [8:0]  hb_ridx = 9'd0; reg hb_ph = 1'b0; reg [31:0] hb_even = 32'd0, hb_odd = 32'd0;
     always @(posedge hclk) begin
         hb_ph <= ~hb_ph; hb_ridx <= tidx[8:0];
@@ -558,9 +559,10 @@ module top (
         .o_tx_hp_valid(h_tx_hp_valid), .o_tx_hp_hdr(h_tx_hp_hdr), .o_tx_dpp(h_tx_dpp), .o_tx_dpp_len(h_tx_dpp_len), .o_tx_dpp_base(h_tx_dpp_base),
         .i_tx_hp_ready(h_tx_hp_ready), .i_dpp_rd(h_dpp_rd), .i_dpp_addr(h_dpp_addr), .o_dpp_data(h_dpp_rdata),
         .i_cmd_valid(hc_valid), .i_cmd_kind(hc_arg[23:22]), .i_cmd_addr(hc_arg[17:11]), .i_cmd_ep(hc_arg[21:18]), .i_cmd_len({1'b0, hc_arg[10:0]}), .i_cmd_setup(h_setup),
-        .o_busy(h_busy), .o_done(h_done), .o_result(h_result), .o_rx_len(h_rx_len), .o_dbg_state(h_dbg),
+        .o_busy(h_busy), .o_done(h_done), .o_result(h_result), .o_rx_len(h_rx_len), .o_dbg_state(h_dbg), .o_dbg_tmo(h_dbg_tmo),
         .i_buf_we(hb_we), .i_buf_waddr(hb_waddr), .i_buf_wdata(hb_wdata), .i_buf_raddr({hb_ridx, hb_ph}), .o_buf_rdata(hb_rdata));
-    wire [120:0] h_status = {69'd0, h_ltssm_state, h_in_u0, h_link_configured, h_dbg, h_rx_len, h_result, h_busy, h_done_cnt};
+    // [55:48] Usb3Link o_dbg {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt[2:0]}, [60:56] host state at the latest timeout
+    wire [120:0] h_status = {60'd0, h_dbg_tmo, link_dbg, h_ltssm_state, h_in_u0, h_link_configured, h_dbg, h_rx_len, h_result, h_busy, h_done_cnt};
 `endif
 `endif
     // EP1: byte loopback, or (vendor register = 0x0001, vendor request 0x02 wValue) a PRBS15 source on

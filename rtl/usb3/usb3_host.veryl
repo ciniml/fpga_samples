@@ -66,6 +66,7 @@ module Usb3Host #(
     o_result   : output logic<4> ,
     o_rx_len   : output logic<12>,
     o_dbg_state: output logic<16>, // {retries[3:0], attempts, state[4:0], ...}
+    o_dbg_tmo  : output logic<5> , // state at the latest response timeout
 
     // buffer RAM (software side)
     i_buf_we   : input  logic    ,
@@ -250,6 +251,8 @@ module Usb3Host #(
     var done    : logic         ;
     var seq_in  : logic<5>  [16];
     var seq_out : logic<5>  [16];
+    var sq_in   : logic<5>      ; // seq_in[ep] / seq_out[ep] of the current command, registered so
+    var sq_out  : logic<5>      ; // the 16:1 selection is not on the header-decision paths
     var pkt_rty : logic         ; // next request asks for a retry
 
     assign o_busy      = state != State::Idle;
@@ -257,6 +260,8 @@ module Usb3Host #(
     assign o_result    = result;
     assign o_rx_len    = got;
     assign o_dbg_state = {retries, attempts, state, kind, is_in, pkt_rty};
+    var dbg_tmo: State;
+    assign o_dbg_tmo = dbg_tmo;
 
     always_ff {
         if_reset {
@@ -296,6 +301,7 @@ module Usb3Host #(
         if_reset {
             state    = State::Idle;
             after_er = State::Idle;
+            dbg_tmo  = State::Idle;
             kind     = 0;
             dev_addr = 0;
             ep       = 0;
@@ -336,8 +342,9 @@ module Usb3Host #(
             if (state == State::WaitSetupAck || state == State::WaitDp || state == State::WaitOutAck || state
                     == State::WaitStatusAck || state == State::WaitErdy || state == State::WaitBulkDp || state
                     == State::WaitBulkAck) && tmo_us >= TIMEOUT_US as 20 {
-                result = 2;
-                state  = State::Done;
+                result    = 2;
+                dbg_tmo   = state;
+                state     = State::Done;
             }
             // payload capture
             if cap_en && d_valid[1] {
@@ -349,6 +356,9 @@ module Usb3Host #(
                         kind     = i_cmd_kind;
                         dev_addr = i_cmd_addr;
                         ep       = i_cmd_ep;
+                        tmo_us   = 0; // counts while idle too: a saturated value would time out the first wait state at once
+                        sq_in    = seq_in[i_cmd_ep];
+                        sq_out   = seq_out[i_cmd_ep];
                         xlen     = i_cmd_len;
                         got      = 0;
                         dseq     = 0;
@@ -561,7 +571,7 @@ module Usb3Host #(
                 State::SendBulkAck: {
                     if !tx_valid {
                         tx_valid = 1;
-                        tx_hdr   = tp_hdr(dev_addr, SUB_ACK, 1, ep, 1, seq_in[ep], pkt_rty);
+                        tx_hdr   = tp_hdr(dev_addr, SUB_ACK, 1, ep, 1, sq_in, pkt_rty);
                         tx_dpp   = 0;
                         state    = State::WaitBulkDp;
                         pkt_rty  = 0;
@@ -570,7 +580,7 @@ module Usb3Host #(
                 State::WaitBulkDp: {
                     if hp_valid && hp_ept == ep {
                         if hp_type == PKT_DP && hp_dir {
-                            if dp_seq == seq_in[ep] {
+                            if dp_seq == sq_in {
                                 cur_len  = dp_len[10:0];
                                 cap_en   = 1;
                                 cap_addr = 0;
@@ -595,7 +605,8 @@ module Usb3Host #(
                         cap_en = 0;
                         if d_end[1] {
                             got        = {1'b0, cur_len};
-                            seq_in[ep] = seq_in[ep] + 1;
+                            seq_in[ep] = sq_in + 1;
+                            sq_in      = sq_in + 1;
                             state      = State::SendBulkLastAck;
                         } else if retries == 8 {
                             result = 4;
@@ -610,7 +621,7 @@ module Usb3Host #(
                 State::SendBulkLastAck: {
                     if !tx_valid {
                         tx_valid = 1;
-                        tx_hdr   = tp_hdr(dev_addr, SUB_ACK, 1, ep, 0, seq_in[ep], 0);
+                        tx_hdr   = tp_hdr(dev_addr, SUB_ACK, 1, ep, 0, sq_in, 0);
                         tx_dpp   = 0;
                         state    = State::Done;
                         result   = 0;
@@ -620,7 +631,7 @@ module Usb3Host #(
                 State::SendBulkDp: {
                     if !tx_valid {
                         tx_valid = 1;
-                        tx_hdr   = dp_hdr(dev_addr, ep, seq_out[ep], {4'h0, xlen}, 0);
+                        tx_hdr   = dp_hdr(dev_addr, ep, sq_out, {4'h0, xlen}, 0);
                         tx_dpp   = 1;
                         tx_len   = xlen[10:0];
                         tx_base  = 0;
@@ -629,8 +640,9 @@ module Usb3Host #(
                 }
                 State::WaitBulkAck: {
                     if hp_valid && hp_type == PKT_TP && hp_ept == ep && !hp_dir {
-                        if hp_sub == SUB_ACK && hp_seq == (seq_out[ep] + 1) as 5 && !hp_rty {
-                            seq_out[ep] = seq_out[ep] + 1;
+                        if hp_sub == SUB_ACK && hp_seq == (sq_out + 1) as 5 && !hp_rty {
+                            seq_out[ep] = sq_out + 1;
+                            sq_out      = sq_out + 1;
                             result      = 0;
                             state       = State::Done;
                         } else if hp_sub == SUB_ACK {

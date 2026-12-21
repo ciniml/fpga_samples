@@ -7,7 +7,7 @@
   usb3_hostctl.py ... --enum              # device descriptor, SET_ADDRESS 1, config / BOS / strings, SET_CONFIGURATION
   usb3_hostctl.py ... --ctrl 80 06 0100 0000 0012 [--addr N]      # one control transfer (hex fields), IN data printed
   usb3_hostctl.py ... --out EP hexbytes / --in EP [--addr N]      # one bulk packet
-  usb3_hostctl.py ... --inquiry           # BOT (mass storage): INQUIRY through EP1 OUT / EP2 IN after --enum
+  usb3_hostctl.py ... --inquiry [--ep-out N --ep-in N]  # BOT (mass storage): INQUIRY, default EP1 OUT / EP2 IN, after --enum
 
 ER2 write with bit 30 = 0, bit 27 = 0, bit 26 = 1, [25:24] sub, [23:0] payload (see top.v HOST_MODE).
 Entry index 0x7F0: {done count[7:0], busy, result[3:0], rx_len[11:0], dbg[15:0], configured, in_u0}; 0x600 + i: buffer words 2i, 2i+1.
@@ -37,7 +37,8 @@ class Host:
     def status(self):
         e = self.entry(0x7F0)
         return {'done': e & 0xFF, 'busy': (e >> 8) & 1, 'result': (e >> 9) & 0xF, 'rx_len': (e >> 13) & 0xFFF,
-                'dbg': (e >> 25) & 0xFFFF, 'configured': (e >> 41) & 1, 'in_u0': (e >> 42) & 1, 'ltssm': (e >> 43) & 31}
+                'dbg': (e >> 25) & 0xFFFF, 'configured': (e >> 41) & 1, 'in_u0': (e >> 42) & 1, 'ltssm': (e >> 43) & 31,
+                'link': (e >> 48) & 0xFF, 'tmo_state': (e >> 56) & 31}   # link / tmo_state: builds from 2026-12-22 (0 before)
 
     def buf_write(self, word, data):
         """data: bytes, written from buffer word `word`"""
@@ -164,6 +165,8 @@ def main():
     ap.add_argument('--out', nargs=2, metavar=('EP', 'HEX'))
     ap.add_argument('--in', dest='inp', type=lambda x: int(x, 0), metavar='EP')
     ap.add_argument('--inquiry', action='store_true')
+    ap.add_argument('--ep-out', type=lambda x: int(x, 0), default=1, help='bulk OUT endpoint of --inquiry (default 1)')
+    ap.add_argument('--ep-in', type=lambda x: int(x, 0), default=2, help='bulk IN endpoint of --inquiry (default 2)')
     ap.add_argument('--reset-seq', action='store_true')
     a = ap.parse_args()
 
@@ -175,6 +178,8 @@ def main():
         s = h.status()
         print(f"host link: ltssm={s['ltssm']} in_u0={s['in_u0']} configured={s['configured']} | host: busy={s['busy']} done#={s['done']} "
               f"result={RESULTS.get(s['result'], s['result'])} rx_len={s['rx_len']} dbg=0x{s['dbg']:04x} (state {(s['dbg'] >> 4) & 31})")
+        l = s['link']
+        print(f"link: adv_rx={l >> 5 & 1} cred_rx={l >> 6 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7} | host state at the latest timeout: {s['tmo_state']}")
     if a.reset_seq:
         print('reset sequence numbers:', RESULTS.get(h.reset_seq(), '?'))
     if a.enum:
@@ -190,7 +195,7 @@ def main():
         r, d = h.bulk_in(a.addr, a.inp)
         print(f'bulk IN: {RESULTS.get(r, r)} {d.hex()}')
     if a.inquiry:
-        bot_inquiry(h, a.addr)
+        bot_inquiry(h, a.addr, a.ep_out, a.ep_in)
 
 
 if __name__ == '__main__':

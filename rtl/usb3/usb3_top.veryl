@@ -74,6 +74,7 @@ module Usb3Top #(
     o_hot_reset  : output logic   ,
     o_warm_reset : output logic   ,
     o_configured : output logic   ,
+    o_dbg_link   : output logic<8>, // Usb3Link o_dbg (live): {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt}
 ) {
     import usb3_pkg::*;
 
@@ -304,7 +305,7 @@ module Usb3Top #(
         o_tx_hp_idle                  ,
         o_configured                  ,
         o_force_pm     : _            ,
-        o_dbg          : _            ,
+        o_dbg          : o_dbg_link   ,
     );
 
     // ---------------------------------------------------------------- transmit
