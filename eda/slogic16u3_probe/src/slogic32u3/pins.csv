@@ -1,0 +1,118 @@
+# SLogic32U3 (GW5AT-LV60UG225C2/I1) probe pin list -- single source for the CST, the RTL
+# parameters and the host tool. Row order = bit index of io[].
+# Generated from IDE/data/device/GW5AT-60B/UBGA225.json: every user I/O ball except
+#   (G14 = IOR20B MSPI D02 is listed below with class 'mspi': built only with PINSET=mspi MSPI_GPIO=1)
+#   JTAG B15/C15/D15/E15 (this design talks through it), RECONFIG_N K15 (never driven: on the
+#   SLogic16U3 the reconfigure line reconfigured the device), MSPI flash P15/F12/F13/G13/G14/E13.
+# class: la = LA input CHn (input only; LA_IO / LA_VREF_BANKS set their IO type)
+#        ddr = input only (classified 'low': DDR3 address/command terminated to VTT?)
+#        mspi = MSPI dual-purpose pin, built only with MSPI_GPIO=1
+#        probe = unknown destination (drivable only after a 'floating' classification or --force),
+#        cfg = configuration dual-purpose pin (DONE/READY/MODE/PUDC_B).
+# Port limit: 102 regular I/Os including the 4 JTAG pads, so PINSET=main (97 probe rows) is the
+# full build; the cfg rows do not fit together with every probe row.
+ball,name,class,note
+A13,CH7,la,IOT142B bank2 DOUT (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+A14,CH9,la,IOT144B bank2 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+B13,VREF2,probe,IOT142A bank2 (bank VREF input candidate; 'high' in classify)
+B14,CH11,la,IOT144A bank2 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+C14,CH13,la,IOT146B bank2 TPLL1_C_IN1/TPLL1_C_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+D13,CH6,la,IOT146A bank2 TPLL1_T_IN1/TPLL1_T_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E5,VREF1,probe,IOT74A bank1 (bank VREF input candidate; 'high' in classify)
+E6,CH1,la,IOT74B bank1 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E7,CH3,la,IOT76A bank1 TPLL0_T_IN0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E8,CH0,la,IOT76B bank1 TPLL0_C_IN0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E9,CH2,la,IOT78B bank1 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E10,CH5,la,IOT89B bank1 GCLKC_1/Q0REF_C_IN0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+E14,MODE0,cfg,IOR5B bank3 MODE0
+F5,IOL41A,probe,IOL41A bank11
+F8,CH4,la,IOT78A bank1 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+F10,CH8,la,IOT89A bank1 GCLKT_1/Q0REF_T_IN0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+F11,IOR15A,probe,IOR15A bank3 D11 @low (classify 2026-12-24: bank 3, shares VCCIO with bank 4)
+G5,IOL41B,probe,IOL41B bank11
+G11,IOR15B,probe,IOR15B bank3 D12
+G12,CH12,la,IOR36A bank4 GCLKT_5/RPLL0_T_IN1/RPLL0_T_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+G15,IOR17B,probe,IOR17B bank3 D10/GCLKC_4 @low (classify 2026-12-24: bank 3, shares VCCIO with bank 4)
+H5,IOL48A,probe,IOL48A bank10 GCLKT_17
+H6,IOL48B,probe,IOL48B bank10 GCLKC_17
+H10,CH10,la,IOR41B bank5 D15/GCLKC_7 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+H11,VREF5,probe,IOR41A bank5 D14/GCLKT_7 (bank VREF input candidate; 'high' in classify)
+H12,CH18,la,IOR36B bank4 GCLKC_5/RPLL0_C_IN1/RPLL0_C_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+H13,DONE,cfg,IOR47A bank5 DONE
+H15,CH16,la,IOR34A bank4 D13 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+J5,IOL50B,probe,IOL50B bank10 GCLKC_16
+J11,CH14,la,IOR59A bank5 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+J13,CH20,la,IOR57A bank5 GCLKT_6 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+J14,CH19,la,IOR57B bank5 GCLKC_6 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+J15,CH17,la,IOR34B bank4 EMCCLK (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+K1,PUDC_B,cfg,IOL66A bank10 PUDC_B/LPLL1_T_IN1/LPLL1_T_FB0
+K3,IOL45B,probe,IOL45B bank11 GCLKC_18
+K4,IOL45A,probe,IOL45A bank11 GCLKT_18
+K5,IOL50A,probe,IOL50A bank10 GCLKT_16
+K8,IOB75B,ddr,IOB75B bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+K10,IOB89B,ddr,IOB89B bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+K11,CH25,la,IOR59B bank5 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+K12,CH22,la,IOR61A bank5 D07/SDA/RPLL1_T_IN2/RPLL1_T_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+K13,CH24,la,IOR61B bank5 RDWR_B/SCL/RPLL1_C_IN2/RPLL1_C_FB0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+L1,IOB1A,probe,IOB1A bank9
+L2,IOB1B,probe,IOB1B bank9
+L3,IOB3B,probe,IOB3B bank9 BPLL0_C_IN1/BPLL0_C_FB0
+L5,IOB18B,probe,IOB18B bank9 GCLKC_12
+L6,IOB35A,ddr,IOB35A bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+L7,IOB35B,ddr,IOB35B bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+L8,IOB38B,ddr,IOB38B bank9 GCLKC_13 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+L9,IOB75A,probe,IOB75A bank8
+L10,IOB89A,probe,IOB89A bank8
+L12,CH28,la,IOR68A bank5 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+L13,CH26,la,IOR63A bank5 D03/SI/SSI0 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+L14,CH23,la,IOR63B bank5 D04/SSPI_CS_N (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+L15,CH21,la,IOR66A bank5 D05/SO/SSI1/RPLL1_T_IN1/RPLL1_T_FB1 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+M1,IOB5A,probe,IOB5A bank9 BPLL0_T_IN2/BPLL0_T_FB1
+M3,IOB3A,probe,IOB3A bank9 BPLL0_T_IN1/BPLL0_T_FB0
+M4,IOB14B,probe,IOB14B bank9
+M5,IOB18A,probe,IOB18A bank9 GCLKT_12
+M6,IOB24B,probe,IOB24B bank9
+M8,IOB31B,probe,IOB31B bank9 GCLKC_14
+M9,IOB38A,ddr,IOB38A bank9 GCLKT_13 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+M10,IOB81B,ddr,IOB81B bank8 GCLKC_11 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+M11,IOB87B,ddr,IOB87B bank8 GCLKC_10 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+M13,CH30,la,IOR68B bank5 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+M15,CH27,la,IOR66B bank5 D06/SSPI_CLK/RPLL1_C_IN1/RPLL1_C_FB1 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+N1,IOB7A,ddr,IOB7A bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N2,IOB5B,ddr,IOB5B bank9 BPLL0_C_IN2/BPLL0_C_FB1 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N4,IOB14A,probe,IOB14A bank9
+N5,IOB16B,probe,IOB16B bank9
+N6,IOB24A,probe,IOB24A bank9
+N7,IOB29B,ddr,IOB29B bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N8,IOB31A,probe,IOB31A bank9 GCLKT_14
+N9,IOB33B,ddr,IOB33B bank9 GCLKC_15 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N10,IOB81A,ddr,IOB81A bank8 GCLKT_11 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N11,IOB79B,ddr,IOB79B bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N12,IOB87A,ddr,IOB87A bank8 GCLKT_10 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+N14,CH31,la,IOR70A bank5 D08/SSPI_WPN/SSI2 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+N15,CH29,la,IOR70B bank5 D09/CLKHOLD_N/SSI3 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+P1,IOB7B,ddr,IOB7B bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+P2,IOB9B,ddr,IOB9B bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+P3,IOB12B,probe,IOB12B bank9
+P5,IOB16A,probe,IOB16A bank9
+P7,IOB29A,probe,IOB29A bank9
+P9,IOB33A,probe,IOB33A bank9 GCLKT_15
+P11,IOB79A,ddr,IOB79A bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+P13,IOB91B,ddr,IOB91B bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+P14,READY,cfg,IOR72A bank5 READY/RPLL1_T_IN0
+R2,IOB9A,ddr,IOB9A bank9 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+R3,IOB12A,probe,IOB12A bank9
+R4,IOB20A,probe,IOB20A bank9
+R5,IOB20B,probe,IOB20B bank9
+R6,IOB22A,probe,IOB22A bank9
+R7,IOB22B,probe,IOB22B bank9
+R8,IOB26A,probe,IOB26A bank9
+R9,IOB26B,probe,IOB26B bank9
+R10,IOB77A,ddr,IOB77A bank8 BPLL1_T_IN2/BPLL1_T_FB0 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+R11,IOB77B,probe,IOB77B bank8 BPLL1_C_IN2/BPLL1_C_FB0
+R12,IOB85B,ddr,IOB85B bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+R13,IOB85A,ddr,IOB85A bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+R14,IOB91A,ddr,IOB91A bank8 @low (classify 2026-12-24: DDR3 addr/cmd terminated to VTT?)
+G14,CH15,la,IOR20B bank4 D02/MI3 (LA input: Pico PWM duty + SAMPLE 2026-12-24)
+F15,VTH_PWM,probe,IOR17A bank3 MODE1/GCLKT_4 (threshold PWM in the factory app: duty falls as the threshold rises)
+G13,VREF4,mspi,IOR20A bank4 D01/MI2 (bank 4 VREF input candidate)
