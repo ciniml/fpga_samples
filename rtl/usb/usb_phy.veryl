@@ -30,6 +30,7 @@ pub module UsbPhy #(
     param W                : u32 = 8 , // line samples per clock (8 at 60 MHz, 4 at 120 MHz)
     param FS_CLOCKS_PER_BIT: u32 = 5 ,
     param LS_CLOCKS_PER_BIT: u32 = 40,
+    param HS_EN            : bit = 1 , // 0: full / low speed only (the HS paths are constant-folded away)
 ) (
     i_clk: input clock, // 60 MHz
     i_rst: input reset,
@@ -92,6 +93,7 @@ pub module UsbPhy #(
 
     inst u_rx: UsbPhyRx #(
         W                : W                ,
+        HS_EN            : HS_EN            ,
         FS_CLOCKS_PER_BIT: FS_CLOCKS_PER_BIT,
         LS_CLOCKS_PER_BIT: LS_CLOCKS_PER_BIT,
     ) (
@@ -113,6 +115,7 @@ pub module UsbPhy #(
 
     inst u_tx: UsbPhyTx #(
         SW               : W                ,
+        HS_EN            : HS_EN            ,
         FS_CLOCKS_PER_BIT: FS_CLOCKS_PER_BIT,
         LS_CLOCKS_PER_BIT: LS_CLOCKS_PER_BIT,
     ) (

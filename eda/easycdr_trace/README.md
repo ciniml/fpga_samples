@@ -160,6 +160,71 @@ make run TARGET=tangnano9k_pmod
 の送信波形を記録し、25K RXネットリスト (GW5A simライブラリ) に再生する
 2段方式で、-1000ppmオフセット込みのロックとボタンイベントの記録を確認。
 
+## Tang Primer 20K 送信側 (TARGET=tangprimer20k)
+
+Nano9K 送信側と同じ構成 (デモ信号 → `easycdr_trace_tx` → OSER10 → LVPECL33E、
+Manchester 逆方向制御チャネル付き) を GW2A-18C (Primer 20K Dock) に移したもの。
+riscv-veryl (同じボードで Linux が動く RISC-V コア) の CPU トレース出力の
+物理層をこの構成で先に確かめる (riscv-veryl 側は同じクロック・ピンを流用する)。
+
+- ラインレート: 27MHz × 37/2 × 2 = **999Mbps** (`RATE=742M5` で 27 × 55/4 × 2 = 742.5Mbps)。
+  rPLL (VCO 999 / 742.5MHz) + CLKDIV /5
+- ExtEasyCDR モジュールは Dock の **pmod1** (`eda/targets/tangprimer20k/pmod_ports.csv` の番号。
+  FPGA ピン P11/R11/M15/J16 + T11/T12/M14/J14 で確認する)
+  - TX: pmod1 ピン 2/8 = レーン L1 = **IOR17 真性ペア** (R11 = A パッド = ピン 2 = L1_P)。
+    A パッドが正側なので Nano9K と違い**極性反転なし** (`TX_INVERT=0`)
+  - 逆方向制御 RX: pmod1 ピン 1/7 = レーン L0 = IOR24 (T11 = A パッド = ピン 7 = L0_N) → `CTRL_INVERT=1`
+  - Dock の pmod0 / pmod1 はピン 1/7・2/8・3/9・4/10 がすべて真性ペア (bank 3 / bank 2、3.3V)。
+    pmod2 / pmod3 は一部だけ
+- リセットボタン無し (コンフィグ直後のパワーオンリセット + PLL ロック、ホストの `P` / 制御チャネルで
+  ソフトリセット)。Dock のボタン T10 (SSPI ピン、`use_sspi_as_gpio`) がデモのトレース入力
+  (マップ `maps/primer20k_demo.map` = `count:8:dec, btn:1, spare:7`)
+- LED: L16 = PLL ロック、L14 = ハートビート
+- 実績 (Gowin 1.9.12、2026-11-14): Logic 992/20736 (5%)、Fmax clk_in 197MHz / txclk_par 205MHz
+  (制約 27 / 99.9MHz)。**実機未確認**
+
+```sh
+DISPLAY= QT_QPA_PLATFORM=offscreen make synthesis TARGET=tangprimer20k GW_SH=~/gowin/1.9.12/IDE/bin/gw_sh
+make run TARGET=tangprimer20k
+```
+
+接続: Primer 20K Dock の pmod1 の ExtEasyCDR ⇔ USB-C ケーブル ⇔ 25K の pmod2 の ExtEasyCDR
+(25K は既存の tangprimer25k ビットストリームのまま)。確認手順は下の「診断と自己試験」の 2〜3。
+
+**実機確認 (2026-11-16)**: `ctrl_test.py` ALL OK (逆方向制御チャネル含む)。8b10b 誤り率 (`link_ber.py` / 毎秒集計):
+
+| 送信内容 | 999 Mbps | 742.5 Mbps |
+|---|---|---|
+| デモ (リンク使用率 ~1%、ほぼコンマ/アイドル) | 4e-9 (30 s で 12) | 0 (2.2e9 シンボル) |
+| `STRESS=1 TRACE_WIDTH=64` (毎 sclk 新値 = リンク飽和) | **~1e-5** (1000〜3800/s) | 0 (20 s、~1.5e9 シンボル) |
+
+飽和時のランダムなデータパターンで 999 Mbps は余裕がない (25K 自己ループの 1G 誤り 0 は軽負荷での値)。
+同じ送信コアを CPU + DDR3 の大きなデザイン (riscv-veryl の CPU トレース) に入れると 999 Mbps では
+6e-3 超まで悪化したため、高負荷用途は 742.5 Mbps を使う。`STRESS=1` は T10 押下中に値を止める。
+
+## RVT=1: riscv-veryl CPU トレースの復号と統計 (25K)
+
+riscv-veryl (`cpu_trace` ブランチ、doc/cpu_trace.md) の Primer 20K が送る RVT v1 CPU トレース
+(1 命令 ≈ 1 B のフロー形式) を 25K 上で復号し、統計を取る。
+
+```sh
+make RATE=742M5 RVT=1          # build/tangprimer25k_rvt_742m5
+host/rvt_stats.py -p /dev/ttyUSB5 --loop 2 --map <linux>/System.map
+host/rvt_stats.py -p /dev/ttyUSB5 --hot 0x95b00000 4 0b0001 --recent 16   # ユーザ空間 16 B ビン
+```
+
+- `rtl/trace/rvt_decoder` (受信クロックで 1 語 / クロック): PC 復元、命令語、トラップ cause/tval、
+  TIME パケット。誤りは次の SYNC で再同期。
+- `rtl/trace/rvt_stats` + `rvt_hist`: 命令ミックス ({特権, 16/32 bit, 分類})、トラップ cause、
+  PC ホットスポット 1024 ビン (base / shift / 特権マスク)、直近 64 レコード、直近 16 トラップ、
+  区間カウンタ。ヒストグラムは 2 バンク交替なので取りこぼしなく区間毎の値になる。
+- `rtl/trace/rvt_host`: ホストコマンド 'V' (スナップショット + 1488 語 = 5.9 KB、115200 bps で約 0.5 s)、
+  'H' (ホットスポット窓)。trace_capture と同じ UART に並置 (キャプチャ / raw モードもそのまま使える)。
+- 資源 (742.5 Mbps): Logic 21 %、BSRAM 46/56。
+- 実機 (2026-11-17): Linux 動作中に IPC 0.17 (4.7 MIPS)、復号率 100 % (TIME の命令数と一致)、
+  特権別ミックス、タイマ割込 / SBI ecall / ページフォルトのトラップログ、System.map で関数名付き
+  ホットスポットを確認。
+
 ## ロードマップ
 
 - ~~Phase 1: 8b10bリンク層~~ 済 (実機確認済み)
@@ -169,7 +234,7 @@ make run TARGET=tangnano9k_pmod
 - ~~トレースIP化 + チャネル幅パラメータ化 + トリガ/プリトリガ~~ 済 (sim検証済み)
 - UART帯域強化 → USB FSソフトデバイス (計画中)
 - Phase 3: トレースフロントエンド (トリガ・圧縮、debug_probe_core資産流用)
-- TX移植: GW1N (Tang Nano 9K) / GW2A (Tang Primer 20K) 用PLLラッパ追加。
+- TX移植: GW1N (Tang Nano 9K) 済 / GW2A (Tang Primer 20K) 済 (実機確認済み 2026-11-16、高負荷は 742.5M)。
   CDRが±5000ppmを許容するため27MHz水晶の999Mbps (-1000ppm) でも
   RX側1Gbps設定のまま受信可能
 

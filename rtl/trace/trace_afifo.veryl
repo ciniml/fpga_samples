@@ -43,7 +43,7 @@ pub module trace_afifo #(
     var rgray_w1 : 'w logic<PW>;
     var rgray_w2 : 'w logic<PW>;
     let wr_go    : 'w logic     = wr_en & ~wfull;
-    let wbin_p2  : 'w logic<PW> = wbin + 2'd2;
+    let wbin_p2  : 'w logic<PW> = wbin + (2 as PW);
     let wgray_n  : 'w logic<PW> = if wr_go ? wgray_inc : wgray;
     let rgray_wf : 'w logic<PW> = {~rgray_w2[AW:AW - 1], rgray_w2[AW - 2:0]};
 
@@ -58,7 +58,7 @@ pub module trace_afifo #(
     var mempty   : 'r logic    ;
     var ovalid   : 'r logic    ;
     let fetch    : 'r logic     = ~mempty & (~ovalid | rd_en);
-    let rbin_p2  : 'r logic<PW> = rbin + 2'd2;
+    let rbin_p2  : 'r logic<PW> = rbin + (2 as PW);
     let rgray_n  : 'r logic<PW> = if fetch ? rgray_inc : rgray;
     assign rempty = ~ovalid;
 

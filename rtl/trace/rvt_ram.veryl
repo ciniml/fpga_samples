@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_ram.veryl
+ * @brief Simple dual-port RAM for the RVT statistics (rvt_hist, rvt_stats):
+ *        write port on wclk, registered read port on rclk (may be the same
+ *        clock or another one). A read of the address written in the same
+ *        clock returns the old contents.
+ *
+ * BLOCK = 1: block RAM (syn_ramstyle "block_ram"), 0: distributed (LUT) RAM
+ * (single clock only: GowinSynthesis does not infer LUT RAM with a separate
+ * read clock on the GW5A and falls back to flip-flops), for small tables so that the block RAMs stay free for larger memories (a
+ * full GW5A-25 design with every 64-entry table in its own BSRAM ran out of
+ * BSRAMs and routing).
+ */
+pub module rvt_ram #(
+    param AW   : u32 = 6 ,
+    param DW   : u32 = 32,
+    param BLOCK: bit = 1 ,
+) (
+    wclk : input  'w clock_posedge    ,
+    we   : input  'w logic            ,
+    waddr: input  'w logic        <AW>,
+    wdata: input  'w logic        <DW>,
+    rclk : input  'r clock_posedge    ,
+    raddr: input  'r logic        <AW>,
+    rdata: output 'r logic        <DW>,
+) {
+    const N: u32 = 2 ** AW;
+
+    // the attribute cannot be parameterised, hence two declarations
+    if BLOCK :g_bram {
+        #[sv("syn_ramstyle = \"block_ram\"")]
+        var mem: 'w logic<DW> [N];
+        always_ff (wclk) {
+            if we {
+                mem[waddr] = wdata;
+            }
+        }
+        unsafe (cdc) {
+            always_ff (rclk) {
+                rdata = mem[raddr];
+            }
+        }
+    } else :g_dram {
+        #[sv("syn_ramstyle = \"distributed_ram\"")]
+        var mem: 'w logic<DW> [N];
+        always_ff (wclk) {
+            if we {
+                mem[waddr] = wdata;
+            }
+        }
+        unsafe (cdc) {
+            always_ff (rclk) {
+                rdata = mem[raddr];
+            }
+        }
+    }
+}

@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file rvt_hist.veryl
+ * @brief 2^AW x 32-bit event histogram with snapshot readout from another
+ *        clock domain (CPU trace statistics, rvt_stats).
+ *
+ * Counting (clk): one increment per clock (inc_valid / inc_idx) through a
+ * four-stage read-modify-write pipeline over block RAM (read, register the
+ * RAM output, add, write); increments of the same bin in the next three
+ * clocks are forwarded, so back-to-back hits count correctly. The forwarding
+ * matches are decided a stage ahead, so neither the RAM output nor an address
+ * compare is in front of an adder (pclk_rx 92.7 MHz on the 25K viewer).
+ * Two banks: increments go to the active one. snap_req swaps the banks and
+ * then sweeps the now inactive bank (2^AW + a few clocks): every bin is
+ * copied to a shadow RAM and cleared. snap_busy is high until the sweep is
+ * done; after that the shadow RAM holds the counts accumulated between the
+ * previous snapshot and this one and can be read from hclk (h_addr ->
+ * h_data one hclk later) until the next snap_req. Nothing is lost across a
+ * swap (the counts are deltas per snapshot interval).
+ * Counters wrap at 2^32 (take snapshots well within 2^32 events per bin).
+ */
+pub module rvt_hist #(
+    param AW   : u32 = 10,
+    param BLOCK: bit = 1 , // banks in block RAM (0: LUT RAM: costs far more logic than it saves on the GW5A); the shadow is always block RAM
+) (
+    clk      : input  'p clock_posedge       ,
+    rst      : input  'p reset_async_high    ,
+    inc_valid: input  'p logic               ,
+    inc_idx  : input  'p logic           <AW>,
+    snap_req : input  'p logic               , // pulse
+    snap_busy: output 'p logic               ,
+
+    hclk  : input  'h clock_posedge    ,
+    h_addr: input  'h logic        <AW>,
+    h_data: output 'h logic        <32>,
+) {
+    const N: u32 = 2 ** AW;
+
+    var act: 'p logic; // active bank
+    // increment pipeline: p_* = read issued at the last edge (RAM output now),
+    // r_* = that output registered, q_* = +1 done (mux and write in this clock)
+    var p_val: 'p logic    ;
+    var p_idx: 'p logic<AW>;
+    var p_bnk: 'p logic    ;
+    var r_val: 'p logic    ;
+    var r_idx: 'p logic<AW>;
+    var r_bnk: 'p logic    ;
+    var r_dat: 'p logic<32>; // RAM output
+    var q_val: 'p logic    ;
+    var q_idx: 'p logic<AW>;
+    var q_bnk: 'p logic    ;
+    var q_inc: 'p logic<32>; // RAM output + 1
+    var q_h1 : 'p logic    ; // the record in q_* is the bin written at the last edge (f1)
+    var q_h2 : 'p logic    ; //  ... one edge earlier (f2)
+    var q_h3 : 'p logic    ; //  ... two edges earlier (f3)
+    // the writes applied at the last three edges (forwarding: the read of the
+    // record in q_* returned the value before all three)
+    var f1_val: 'p logic    ;
+    var f1_idx: 'p logic<AW>;
+    var f1_bnk: 'p logic    ;
+    var f1_inc: 'p logic<32>; // value written + 1
+    var f2_val: 'p logic    ;
+    var f2_idx: 'p logic<AW>;
+    var f2_bnk: 'p logic    ;
+    var f2_inc: 'p logic<32>;
+    var f3_inc: 'p logic<32>;
+    // sweep of the inactive bank
+    var sw_st : 'p logic<2> ; // 0 idle, 1 / 2 wait (pipeline drains), 3 sweeping
+    var sw_ra : 'p logic<AW>; // read address
+    var sw_rv : 'p logic    ; // read issued last clock
+    var sw_wa : 'p logic<AW>; // address of that read
+    var sw_cnt: 'p logic<AW>;
+    var sw_end: 'p logic    ;
+
+    var dout0: 'p logic<32>;
+    var dout1: 'p logic<32>;
+
+    let pdat: 'p logic<32> = if p_bnk ? dout1 : dout0;
+    // matches of the record in r_* against the writes it will need: the one at the next edge
+    // (now in q_*) and the last two (f1_*, f2_*); registered into q_h1..3
+    let r_h1: 'p logic = q_val && q_idx == r_idx && q_bnk == r_bnk;
+    let r_h2: 'p logic = f1_val && f1_idx == r_idx && f1_bnk == r_bnk;
+    let r_h3: 'p logic = f2_val && f2_idx == r_idx && f2_bnk == r_bnk;
+    // The +1 of every candidate is computed a stage earlier (q_inc from the RAM
+    // output, f*_inc from the value written), so this stage is only a mux into
+    // the RAM: mux + add here was synthesised as a ~20-LUT ripple instead of
+    // the carry chain. Counters wrap (2^32 hits of one bin within one
+    // snapshot interval would take > 40 s even at one record per clock).
+    let incv : 'p logic<32> = if q_h1 ? f1_inc : if q_h2 ? f2_inc : if q_h3 ? f3_inc : q_inc;
+    let swdat: 'p logic<32> = if act ? dout0 : dout1; // inactive bank output
+
+    assign snap_busy = sw_st != 2'd0;
+
+    // bank RAM ports
+    var we0: 'p logic    ;
+    var wa0: 'p logic<AW>;
+    var wd0: 'p logic<32>;
+    var ra0: 'p logic<AW>;
+    var we1: 'p logic    ;
+    var wa1: 'p logic<AW>;
+    var wd1: 'p logic<32>;
+    var ra1: 'p logic<AW>;
+    always_comb {
+        we0 = 1'b0;
+        wa0 = q_idx;
+        wd0 = incv;
+        ra0 = inc_idx;
+        we1 = 1'b0;
+        wa1 = q_idx;
+        wd1 = incv;
+        ra1 = inc_idx;
+        // increments (a pending write may still target the old bank right
+        // after a swap: it carries its own bank bit)
+        if q_val {
+            if q_bnk {
+                we1 = 1'b1;
+            } else {
+                we0 = 1'b1;
+            }
+        }
+        // sweep: read / clear the inactive bank
+        if sw_st == 2'd3 {
+            if act {
+                ra0 = sw_ra;
+                if sw_rv {
+                    we0 = 1'b1;
+                    wa0 = sw_wa;
+                    wd0 = 32'd0;
+                }
+            } else {
+                ra1 = sw_ra;
+                if sw_rv {
+                    we1 = 1'b1;
+                    wa1 = sw_wa;
+                    wd1 = 32'd0;
+                }
+            }
+        }
+    }
+
+    // banks and shadow (block RAM for the large histograms, LUT RAM for small ones)
+    inst u_mem0: rvt_ram #(
+        AW   : AW   ,
+        DW   : 32   ,
+        BLOCK: BLOCK,
+    ) (
+        wclk : clk  ,
+        we   : we0  ,
+        waddr: wa0  ,
+        wdata: wd0  ,
+        rclk : clk  ,
+        raddr: ra0  ,
+        rdata: dout0,
+    );
+    inst u_mem1: rvt_ram #(
+        AW   : AW   ,
+        DW   : 32   ,
+        BLOCK: BLOCK,
+    ) (
+        wclk : clk  ,
+        we   : we1  ,
+        waddr: wa1  ,
+        wdata: wd1  ,
+        rclk : clk  ,
+        raddr: ra1  ,
+        rdata: dout1,
+    );
+    unsafe (cdc) {
+        inst u_shadow: rvt_ram #(
+            AW   : AW,
+            DW   : 32,
+            BLOCK: 1 , // dual clock: block RAM
+        ) (
+            wclk : clk                   ,
+            we   : sw_st == 2'd3 && sw_rv,
+            waddr: sw_wa                 ,
+            wdata: swdat                 ,
+            rclk : hclk                  ,
+            raddr: h_addr                ,
+            rdata: h_data                ,
+        );
+    }
+
+    always_ff (clk, rst) {
+        if_reset {
+            act    = 1'b0;
+            p_val  = 1'b0;
+            p_idx  = '0;
+            p_bnk  = 1'b0;
+            r_val  = 1'b0;
+            r_idx  = '0;
+            r_bnk  = 1'b0;
+            r_dat  = 32'd0;
+            q_val  = 1'b0;
+            q_idx  = '0;
+            q_bnk  = 1'b0;
+            q_inc  = 32'd0;
+            q_h1   = 1'b0;
+            q_h2   = 1'b0;
+            q_h3   = 1'b0;
+            f1_val = 1'b0;
+            f1_idx = '0;
+            f1_bnk = 1'b0;
+            f1_inc = 32'd0;
+            f2_val = 1'b0;
+            f2_idx = '0;
+            f2_bnk = 1'b0;
+            f2_inc = 32'd0;
+            f3_inc = 32'd0;
+            sw_st  = 2'd0;
+            sw_ra  = '0;
+            sw_rv  = 1'b0;
+            sw_wa  = '0;
+            sw_cnt = '0;
+            sw_end = 1'b0;
+        } else {
+            // the write of this clock becomes the newest forwarding source
+            f3_inc = f2_inc;
+            f2_val = f1_val;
+            f2_idx = f1_idx;
+            f2_bnk = f1_bnk;
+            f2_inc = f1_inc;
+            f1_val = q_val;
+            f1_idx = q_idx;
+            f1_bnk = q_bnk;
+            f1_inc = incv + 32'd1;
+            // +1 stage (the forwarding matches were decided in the r stage)
+            q_val = r_val;
+            q_idx = r_idx;
+            q_bnk = r_bnk;
+            q_inc = r_dat + 32'd1;
+            q_h1  = r_h1;
+            q_h2  = r_h2;
+            q_h3  = r_h3;
+            // RAM output -> register stage
+            r_val = p_val;
+            r_idx = p_idx;
+            r_bnk = p_bnk;
+            r_dat = pdat;
+            // new read
+            p_val = inc_valid;
+            p_idx = inc_idx;
+            p_bnk = if snap_req && sw_st == 2'd0 ? ~act : act;
+            case sw_st {
+                2'd0: if snap_req {
+                    act   = ~act;
+                    sw_st = 2'd1;
+                }
+                2'd1: sw_st = 2'd2; // the old bank's last increments are written
+                2'd2: {
+                    sw_st  = 2'd3;
+                    sw_ra  = '0;
+                    sw_rv  = 1'b0;
+                    sw_cnt = '0;
+                    sw_end = 1'b0;
+                }
+                default: {
+                    sw_rv = !sw_end;
+                    sw_wa = sw_ra;
+                    if !sw_end {
+                        sw_ra = sw_ra + 1;
+                        if sw_ra == '1 {
+                            sw_end = 1'b1;
+                        }
+                    } else {
+                        sw_st = 2'd0;
+                        sw_rv = 1'b0;
+                    }
+                }
+            }
+        }
+    }
+}

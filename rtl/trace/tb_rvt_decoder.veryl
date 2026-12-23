@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file tb_rvt_decoder.veryl
+ * @brief rvt_decoder tests (body: test/rvt_decoder_body.sv, vectors:
+ *        test/rvt/*.mem from test/gen_rvt_vectors.py).
+ *
+ * rvt_boot    : 25K raw capture of the riscv-veryl bootrom UART loop
+ * rvt_lxerr   : capture with a link error and a duplicated entry (resync)
+ * rvt_kernel  : capture inside the Linux kernel (961 addresses)
+ * rvt_user    : capture with user / kernel code and a trap
+ * rvt_scall   : simulation (rv32mi-p-scall): traps with tval, privilege changes
+ * rvt_irq     : simulation (test_irq, no instruction words): interrupts
+ * rvt_corrupt / rvt_corrupt2 : damaged streams (error / resync paths)
+ * rvt_pipe    : simulation (riscv-veryl test_div_flush, encoder PIPE = 1): STALL
+ *               packets, cycles by reason checked (pipe_stall.mem)
+ * rvt_pipe_corrupt : the same stream damaged
+ */
+module TbRvtDecoder {}
+
+#[test(rvt_boot)]
+embed (inline) sv{{{
+module rvt_boot;
+    rvt_decoder_body #(.VEC("boot"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_lxerr)]
+embed (inline) sv{{{
+module rvt_lxerr;
+    rvt_decoder_body #(.VEC("lxerr"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_kernel)]
+embed (inline) sv{{{
+module rvt_kernel;
+    rvt_decoder_body #(.VEC("kernel"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_user)]
+embed (inline) sv{{{
+module rvt_user;
+    rvt_decoder_body #(.VEC("user"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_scall)]
+embed (inline) sv{{{
+module rvt_scall;
+    rvt_decoder_body #(.VEC("scall"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_irq)]
+embed (inline) sv{{{
+module rvt_irq;
+    rvt_decoder_body #(.VEC("irq"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_corrupt)]
+embed (inline) sv{{{
+module rvt_corrupt;
+    rvt_decoder_body #(.VEC("corrupt"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_corrupt2)]
+embed (inline) sv{{{
+module rvt_corrupt2;
+    rvt_decoder_body #(.VEC("corrupt2"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_pipe)]
+embed (inline) sv{{{
+module rvt_pipe;
+    rvt_decoder_body #(.VEC("pipe"), .RUN(1)) body();
+endmodule
+}}}
+
+#[test(rvt_pipe_corrupt)]
+embed (inline) sv{{{
+module rvt_pipe_corrupt;
+    rvt_decoder_body #(.VEC("pipe_corrupt"), .RUN(1)) body();
+endmodule
+}}}
