@@ -4,10 +4,17 @@ TARGET ?= tangprimer25k
 ROOT_DIR ?= $(abspath ../..)
 RTL_DIR ?= $(ROOT_DIR)/rtl
 
-PROJECT_ADDITIONAL_ARGS := $(ROOT_DIR)/external/learn-fpga/FemtoRV/RTL/PROCESSOR
+# BOARD=revb: Type-C Rev.B (eda/display_port_typec hw). BOARD=pmod_dp: the
+# two-board eda/pmod_dp set (Pmod_DP_TypeC + Pmod_DP_AUX), where AUX Pmod
+# pin 3 is VBUS_EN instead of AMSEL. Each board builds into its own dir.
+BOARD ?= revb
+ifneq ($(BOARD),revb)
+BUILD_SUFFIX ?= _$(BOARD)
+endif
+PROJECT_ADDITIONAL_ARGS := $(ROOT_DIR)/external/learn-fpga/FemtoRV/RTL/PROCESSOR $(BOARD)
 
 FIRMWARE_HEX := $(ROOT_DIR)/rtl/displayport/test/sw-rs/bootrom-rs-typec.hex
-SRCS := src/$(TARGET)/pins.cst $(wildcard src/$(TARGET)/*.cst) $(wildcard src/$(TARGET)/*.sdc) $(wildcard src/$(TARGET)/*.sv) project.tcl $(FIRMWARE_HEX)
+SRCS := src/$(TARGET)/aux_pin3_$(BOARD).sv src/$(TARGET)/pins.cst $(wildcard src/$(TARGET)/*.cst) $(wildcard src/$(TARGET)/*.sdc) $(wildcard src/$(TARGET)/*.sv) project.tcl $(FIRMWARE_HEX)
 
 PMOD_PORT_OFFSET ?= 0
 PMOD_TARGETS := tangprimer25k

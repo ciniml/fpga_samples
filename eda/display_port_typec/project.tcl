@@ -6,6 +6,9 @@ set DEVICE_PART   [lindex $argv 4]
 set PROJECT_NAME  [lindex $argv 5]
 # Additional args
 set FEMTORV_DIR   [lindex $argv 6]
+# Board on the AUX Pmod: revb (Type-C Rev.B) or pmod_dp (eda/pmod_dp two-board set)
+set BOARD         [lindex $argv 7]
+if {${BOARD} == ""} { set BOARD revb }
 
 set_option -output_base_name ${PROJECT_NAME}
 set_device -name $DEVICE_FAMILY $DEVICE_PART
@@ -77,6 +80,7 @@ add_file -type verilog [file normalize ${SRC_DIR}/tpg_to_axis.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/oser10_lane.sv]
 
 # --- Top + reset ---
+add_file -type verilog [file normalize ${SRC_DIR}/aux_pin3_${BOARD}.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/top.sv]
 add_file -type verilog [file normalize ${SRC_DIR}/reset_seq.sv]
 if {${TARGET} == "tangprimer25k"} {
