@@ -238,6 +238,14 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     let mut tc = typec::TypeC::new(fusb302::Fusb302::new(&i2c));
     #[cfg(feature = "typec")]
     {
+        // VBUS off for ~0.5 s first: a CPU-only restart (load_fw.py)
+        // keeps cpu_io_out, and a sink that wedged under the previous
+        // run only recovers through a VBUS cycle (as with the S1 reset).
+        // The 10k bleeder takes VBUS below 0.8 V in ~0.2 s.
+        typec_gpio(false, false, false, false);
+        for _ in 0..4_500_000u32 {
+            unsafe { core::arch::asm!("nop") };
+        }
         // First board smoke test: the DEVICE_ID read exercises the I2C
         // master and the board wiring before anything else happens.
         match fusb302::Fusb302::new(&i2c).device_id() {
@@ -662,6 +670,10 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                 }
                 prev = st;
                 have_prev = true;
+                // Consecutive failures only: single AUX misses happen
+                // every few seconds on the pmod_dp boards and must not
+                // add up to the video-off probe.
+                aux_fails = 0;
             }
             Err(e) => {
                 println!(
