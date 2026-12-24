@@ -80,7 +80,7 @@ TypeC (J1 のピンと J3 給電 USB-C):
 FPGA の書き込み: `openFPGALoader -b tangprimer25k --write-sram <.fs>` (各 eda ディレクトリでは `make run`)。UART は Dock の USB シリアル (115200)。
 
 1. Dock だけで電源を入れ、何も挿さずに 3.3 V を確認 (ここで Dock の電流を控える)。
-2. 電源を切り、Main (または TypeC) を **J5** (メインレーン、FPGA A11/A10 ほか)、AUX を **J6** (AUX_P = F5、HPD/INT_N = G7、旧 2 連 Pmod DP の AUX 側と同じ一番右のスロット) に挿して FFC をつなぐ。ビットストリームの pins.cst (mappmod --direction right-to-left) でこの割り当てを確認済み。シンクはまだつながない。
+2. 電源を切り、Main (または TypeC) を **J5** (メインレーン、FPGA A11/A10 ほか)、AUX を **J6** (AUX_P = F5、HPD/INT_N = G7、USB-A ポート側の端のスロット。部品面を上、Pmod の辺を手前にすると左端。J5 は真ん中、J4 は USB-C 側の端。Dock にシルクは無い。位置は Dock iBOM の座標 (J6 x=103、J5 x=126、J4 x=149、USB-A J13 x=107、USB-C J8 x=161) から) に挿して FFC をつなぐ。ビットストリームの pins.cst (mappmod --direction right-to-left) でこの割り当てを確認済み。シンクはまだつながない。
 3. 電源を入れ、Dock の消費電流の増え方を見る (Main / AUX は抵抗分のみで数 mA。49.9 Ω は FPGA が駆動するまで流れない)。各基板の +3V3 を確認。
 4. TypeC のみ: J3 に 5 V (PPPS などの USB-C 電源) を**電流制限 0.5 A**でつなぐ。VBUS_EN が L なので J2 の VBUS は 0 V、VIN 側の消費はほぼ 0。
    電流が流れる / VBUS に電圧が出ていたら止める。
