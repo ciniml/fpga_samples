@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file la_ddr_buf.veryl
+ * @brief External memory (DDR3) behind the group FIFOs of LaCore: one ring
+ *        per group, as a deep extension of its FIFO, between the input FIFO
+ *        (sclk -> memory clock) and the output FIFO (memory clock -> uclk)
+ *        in front of LaFramer. Runs in the memory controller's clock.
+ *
+ * Input entries (from the sclk side, where LaCore pairs the packer's beats):
+ *   {kind[129:128], hi[127:64], lo[63:0]}; kind 0 = two data beats (one
+ *   16-byte burst of the memory), 1 = one data beat (lo), 2 = a control beat
+ *   (lo, tuser = 1).
+ * Output beats: {tuser, data[63:0]}.
+ *
+ * Data pairs go through the ring of their group while the memory is in use
+ * (i_en): a write appends a burst at the ring's write pointer, a read takes
+ * the oldest one back once the output FIFO has room for it (reserved when
+ * the read is issued, since the controller returns the reads without back
+ * pressure). Single data beats, control beats and (without the memory) the
+ * pairs bypass the ring, but only when it is empty and nothing of the
+ * group is still on its way, so the order of each group's beats is kept.
+ * A control beat goes out only into an empty output FIFO (o_wempty of the
+ * FIFO behind), as LaFramer requires (it counts blocks from the level).
+ *
+ * The memory is split evenly between the enabled groups (1, 2 or 4 parts of
+ * 2^ABITS bursts), taken with i_en while every ring is empty. Requests are
+ * scheduled in runs of up to RUN bursts of one group and one direction
+ * (round robin among the groups with a full burst waiting / with a burst in
+ * the ring and room behind), so the controller sees long sequential streams
+ * and few read / write turnarounds. With SWIZZLE, the bank bits of the
+ * burst address are XORed with its top bits: the rings of the groups then
+ * sit in different banks at the same offset, and switching between them
+ * needs no precharge of an open row.
+ *
+ * A ring that fills stalls the writes of its group; the input FIFO then
+ * fills and the capture ends in an overflow, as without the memory.
+ */
+module LaDdrBuf #(
+    param NG      : u32 = 4 , // groups (2 or 4)
+    param ABITS   : u32 = 24, // burst address bits of the memory (16-byte bursts)
+    param OAW     : u32 = 10, // output FIFO depth 2^OAW beats (LaAfifo behind)
+    param RUN     : u32 = 32, // bursts of one group and direction before the next is chosen
+    param RETAW   : u32 = 5 , // read return FIFO of 2^RETAW bursts
+    param SWIZZLE : bit = 1 ,
+    param BANK_LSB: u32 = 7 , // the bank bits of the burst address (3 bits from here)
+) (
+    i_clk   : input clock,
+    i_rst   : input reset,
+    i_en    : input logic    , // use the memory (taken while everything is empty)
+    i_groups: input logic<NG>, // enabled groups (the same)
+
+    i_tvalid: input  logic<NG>     ,
+    i_tdata : input  logic<NG, 130>,
+    o_tready: output logic<NG>     ,
+
+    o_tvalid: output logic<NG>             ,
+    o_tdata : output logic<NG, 65>         ,
+    i_tready: input  logic<NG>             ,
+    i_wempty: input  logic<NG>             ,
+    i_wlevel: input  logic<OAW + 2>    [NG], // beats in the output FIFO, write side (lags the reads)
+
+    o_req_valid: output logic       ,
+    i_req_ready: input  logic       ,
+    o_req_we   : output logic       ,
+    o_req_addr : output logic<ABITS>,
+    o_req_wdata: output logic<128>  ,
+    i_rd_valid : input  logic       ,
+    i_rd_data  : input  logic<128>  ,
+
+    o_en  : output logic          , // the setting in use
+    o_used: output logic<ABITS + 1>, // bursts held in the rings
+    o_dbg : output logic<32>       , // state (LaCore register 0x31)
+) {
+    const SW    : u32       = if NG >: 2 ? 2 : 1;
+    const NC    : u32       = 2 * NG; // candidates: writes of group g = g, reads = NG + g
+    const CW    : u32       = SW + 1;
+    const K_PAIR: logic<2>  = 2'd0;
+    const K_CTL : logic<2>  = 2'd2;
+    const ODEP  : u32       = 1 << OAW;
+    const MARGIN: u32       = 10; // beats kept free beyond the reservations (the level and room_ok lag)
+    const OW    : u32       = OAW + 4;
+    const RW    : u32       = RETAW + 1;
+
+    // ---------------------------------------------------------------- configuration
+    var en_l : logic           ;
+    var size : logic<ABITS + 1>;
+    var mask : logic<ABITS>    ;
+    // (syn_ramstyle registers: Gowin's synthesis otherwise extracts these arrays as RAM-like register files)
+    #[sv("syn_ramstyle = \"registers\"")]
+    var base : logic<NG, ABITS>    ;
+    #[sv("syn_ramstyle = \"registers\"")]
+    var cnt  : logic<NG, ABITS + 1>; // bursts in the ring
+    #[sv("syn_ramstyle = \"registers\"")]
+    var wp   : logic<NG, ABITS>    ;
+    #[sv("syn_ramstyle = \"registers\"")]
+    var rp   : logic<NG, ABITS>    ;
+    #[sv("syn_ramstyle = \"registers\"")]
+    var rsv  : logic<NG, OAW + 2>  ; // output FIFO beats reserved by reads not yet written into it
+    var bhalf: logic<NG>       ; // bypass of a pair: the low beat is out
+    var used : logic<ABITS + 1>;
+    var emp_r: logic<NG>       ; // cnt == 0 / cnt == size, as registers (set with cnt)
+    var ful_r: logic<NG>       ;
+    var szm1 : logic<ABITS + 1>;
+    var rq_v : logic           ;
+    var ret_u: logic<RETAW + 1>; // return FIFO entries reserved (reads issued, not yet drained)
+    assign o_en   = en_l;
+    assign o_used = used;
+
+    var all_idle: logic;
+    always_comb {
+        all_idle = !rq_v && ret_u == 0;
+        for g in 0..NG {
+            if !emp_r[g] || rsv[g] != 0 || bhalf[g] {
+                all_idle = 0;
+            }
+        }
+    }
+    // the split from the enabled groups: 1, 2 or 4 parts, in group order
+    var nsh : logic<2>               ;
+    var rank: logic<NG, 2>          ;
+    always_comb {
+        var n: logic<3>;
+        n = 0;
+        for g in 0..NG {
+            rank[g] = n[1:0];
+            n       = n + (if i_groups[g] ? 3'd1 : 3'd0);
+        }
+        nsh = if n <= 1 ? 2'd0 : if n == 2 ? 2'd1 : 2'd2;
+    }
+
+    // ---------------------------------------------------------------- read return FIFO (sync)
+    // tags (group) of the reads in flight, in order; the data with its tag in the return FIFO
+    var tags : logic<SW> [2 ** RETAW];
+    var t_wp : logic<RETAW>          ;
+    var t_rp : logic<RETAW>          ;
+    var r_wp : logic<RETAW + 1>      ;
+    var r_rp : logic<RETAW + 1>      ;
+    var r_ov : logic                 ;
+    var r_od : logic<SW + 128>       ;
+    var dhalf: logic                 ; // drain: the low beat of the head is out
+    #[sv("syn_ramstyle = \"block_ram\"")]
+    var rmem: logic<SW + 128> [2 ** RETAW];
+    let r_empty: logic     = r_wp == r_rp;
+    // (the controller also returns the reads of its BIST / calibration: taken only with reads of ours in flight)
+    let rd_ours: logic     = i_rd_valid && t_wp != t_rp;
+    let dg     : logic<SW> = r_od[128+:SW];
+
+    // ---------------------------------------------------------------- output registers
+    var ov  : logic<NG>    ;
+    var od  : logic<NG, 65>;
+    var osrc: logic<NG>    ; // the beat in od came from the memory (it holds a reservation)
+    assign o_tvalid = ov;
+    assign o_tdata  = od;
+    var ofree: logic<NG>;
+    always_comb {
+        for g in 0..NG {
+            ofree[g] = !ov[g] || i_tready[g];
+        }
+    }
+    // drain: one beat of the return FIFO's head into its group's output register
+    let d_go  : logic = r_ov && ofree[dg];
+    let r_pop : logic = d_go && dhalf;
+    let r_fetch: logic = !r_empty && (!r_ov || r_pop);
+
+    // ---------------------------------------------------------------- bypass
+    var by_go : logic<NG>;
+    var by_pop: logic<NG>;
+    always_comb {
+        for g in 0..NG {
+            var k : logic<2>;
+            var ok: logic   ;
+            k  = i_tdata[g][129:128];
+            ok = i_tvalid[g] && emp_r[g] && rsv[g] == 0 && !(en_l && k == K_PAIR);
+            if k == K_CTL {
+                by_go[g] = ok && !ov[g] && i_wempty[g];
+            } else {
+                by_go[g] = ok && ofree[g];
+            }
+            by_pop[g] = by_go[g] && (k != K_PAIR || bhalf[g]);
+        }
+    }
+
+    // ---------------------------------------------------------------- scheduler
+    // room behind / in the return FIFO, registered (a clock old: the margins cover the reads issued since)
+    var room_ok: logic<NG>;
+    var ret_ok : logic    ;
+    var cand   : logic<NC>;
+    always_comb {
+        for g in 0..NG {
+            cand[g]      = en_l && i_tvalid[g] && i_tdata[g][129:128] == K_PAIR && !ful_r[g];
+            cand[NG + g] = en_l && !emp_r[g] && room_ok[g] && ret_ok;
+        }
+    }
+    var cur : logic<CW>       ; // candidate of the run
+    var rlft: logic<6>        ; // bursts left in the run
+    var act : logic           ;
+    let cont: logic            = act && rlft != 0 && cand[cur];
+    var pick: logic<CW>       ;
+    always_comb {
+        pick = cur;
+        for i in 0..NC - 1 {
+            var idx: logic<CW>;
+            idx = cur + (NC - 1 - i) as CW;
+            if cand[idx] {
+                pick = idx;
+            }
+        }
+    }
+    // the next run's candidate is picked a clock ahead (nxt, a register): the issue sees only a mux of cand
+    var nxt   : logic<CW>    ;
+    let sel   : logic<CW>    = if cont ? cur : nxt;
+    let load  : logic        = !rq_v || i_req_ready;
+    let issue : logic        = load && (cont || cand[nxt]);
+    let s_we  : logic        = sel <: NG as CW;
+    let s_g   : logic<SW>    = sel[SW - 1:0];
+    var g_wa  : logic<NG, ABITS>; // the address of each ring's next write / read
+    var g_ra  : logic<NG, ABITS>;
+    always_comb {
+        for g in 0..NG {
+            g_wa[g] = base[g] | (wp[g] & mask);
+            g_ra[g] = base[g] | (rp[g] & mask);
+        }
+    }
+    let s_addr: logic<ABITS> = if s_we ? g_wa[s_g] : g_ra[s_g];
+    var rq_we : logic        ;
+    var rq_a  : logic<ABITS> ;
+    var rq_d  : logic<128>   ;
+    var rq_g  : logic<SW>    ;
+    assign o_req_valid = rq_v;
+    assign o_req_we    = rq_we;
+    assign o_req_wdata = rq_d;
+    if SWIZZLE :g_sw {
+        always_comb {
+            o_req_addr                = rq_a;
+            o_req_addr[BANK_LSB+:3] = rq_a[BANK_LSB+:3] ^ rq_a[ABITS - 1-:3];
+        }
+    } else {
+        assign o_req_addr = rq_a;
+    }
+    always_comb {
+        for g in 0..NG {
+            o_tready[g] = by_pop[g] || (issue && s_we && s_g == g);
+        }
+    }
+
+    always_ff {
+        if_reset {
+            en_l  = 0;
+            size  = 0;
+            mask  = 0;
+            used  = 0;
+            rq_v  = 0;
+            rq_we = 0;
+            rq_a  = 0;
+            rq_d  = 0;
+            rq_g  = 0;
+            ret_u = 0;
+            ret_ok = 0;
+            szm1   = 0;
+            cur   = 0;
+            nxt   = 0;
+            rlft  = 0;
+            act   = 0;
+            t_wp  = 0;
+            t_rp  = 0;
+            r_wp  = 0;
+            r_rp  = 0;
+            r_ov  = 0;
+            dhalf = 0;
+            for g in 0..NG {
+                base[g]  = 0;
+                cnt[g]   = 0;
+                wp[g]    = 0;
+                rp[g]    = 0;
+                rsv[g]   = 0;
+                room_ok[g] = 0;
+                emp_r[g]   = 1;
+                ful_r[g]   = 0;
+                bhalf[g] = 0;
+                ov[g]    = 0;
+                od[g]    = 0;
+                osrc[g]  = 0;
+            }
+        } else {
+            // configuration, while empty
+            if all_idle {
+                en_l = i_en;
+                size = (1 << ABITS) >> nsh;
+                szm1 = ((1 << ABITS) >> nsh) - 1;
+                mask = ((1 << ABITS) >> nsh) - 1;
+                // (the pointers stay: equal in an empty ring, and a write issued in this clock moves wp)
+                for g in 0..NG {
+                    base[g] = (rank[g] as ABITS) << (ABITS - nsh);
+                }
+            }
+            // requests
+            if rq_v && i_req_ready {
+                rq_v = 0;
+                if !rq_we {
+                    tags[t_wp] = rq_g;
+                    t_wp       = t_wp + 1;
+                }
+            }
+            if issue {
+                rq_v  = 1;
+                rq_we = s_we;
+                rq_a  = s_addr;
+                rq_d  = i_tdata[s_g][127:0];
+                rq_g  = s_g;
+                if cont {
+                    rlft = rlft - 1;
+                } else {
+                    cur  = nxt;
+                    rlft = (RUN - 1) as 6;
+                    act  = 1;
+                }
+                used = if s_we ? used + 1 : used - 1;
+            } else if load {
+                act = 0;
+            }
+            nxt = pick;
+            // return FIFO: write on the controller's read data (of our reads only), fetch / drain
+            if rd_ours {
+                t_rp = t_rp + 1;
+                r_wp = r_wp + 1;
+            }
+            if r_fetch {
+                r_rp = r_rp + 1;
+                r_ov = 1;
+            } else if r_pop {
+                r_ov = 0;
+            }
+            ret_u = ret_u + (if issue && !s_we ? 1 : 0) - (if r_pop ? 1 : 0);
+            if d_go {
+                dhalf = !dhalf;
+            }
+            // ring pointers (per group: plain registers)
+            for g in 0..NG {
+                if issue && s_g == g {
+                    if s_we {
+                        wp[g]    = wp[g] + 1;
+                        cnt[g]   = cnt[g] + 1;
+                        emp_r[g] = 0;
+                        ful_r[g] = cnt[g] == szm1;
+                    } else {
+                        rp[g]    = rp[g] + 1;
+                        cnt[g]   = cnt[g] - 1;
+                        ful_r[g] = 0;
+                        emp_r[g] = cnt[g] == 1;
+                    }
+                }
+                room_ok[g] = (i_wlevel[g] as OW) + (rsv[g] as OW) + (MARGIN as OW) <= ODEP as OW;
+            }
+            ret_ok = ret_u <: ((1 << RETAW) - 2) as RW;
+            // output registers
+            for g in 0..NG {
+                var r_add: logic<OAW + 2>;
+                var r_sub: logic<OAW + 2>;
+                r_add = if issue && !s_we && s_g == g ? 2 : 0;
+                r_sub = if ov[g] && i_tready[g] && osrc[g] ? 1 : 0;
+                rsv[g] = rsv[g] + r_add - r_sub;
+                if ov[g] && i_tready[g] {
+                    ov[g] = 0;
+                }
+                if d_go && dg == g {
+                    ov[g]   = 1;
+                    od[g]   = {1'b0, if dhalf ? r_od[127:64] : r_od[63:0]};
+                    osrc[g] = 1;
+                } else if by_go[g] {
+                    ov[g]   = 1;
+                    osrc[g] = 0;
+                    case i_tdata[g][129:128] {
+                        K_CTL  : od[g] = {1'b1, i_tdata[g][63:0]};
+                        K_PAIR : od[g] = {1'b0, if bhalf[g] ? i_tdata[g][127:64] : i_tdata[g][63:0]};
+                        default: od[g] = {1'b0, i_tdata[g][63:0]};
+                    }
+                    if i_tdata[g][129:128] == K_PAIR {
+                        bhalf[g] = !bhalf[g];
+                    }
+                }
+            }
+        }
+    }
+    // return FIFO memory (no reset)
+    always_ff {
+        if rd_ours {
+            rmem[r_wp[RETAW - 1:0]] = {tags[t_rp], i_rd_data};
+        }
+        if r_fetch {
+            r_od = rmem[r_rp[RETAW - 1:0]];
+        }
+    }
+    always_comb {
+        o_dbg = 0;
+        for g in 0..NG {
+            o_dbg[g]      = emp_r[g];
+            o_dbg[4 + g]  = ful_r[g];
+            o_dbg[8 + g]  = bhalf[g];
+            o_dbg[12 + g] = rsv[g] != 0;
+            o_dbg[16 + g] = i_tvalid[g];
+            o_dbg[20 + g] = ov[g];
+        }
+        o_dbg[24]    = rq_v;
+        o_dbg[25]    = r_ov;
+        o_dbg[26]    = all_idle;
+        o_dbg[31:27] = ret_u[4:0];
+    }
+}

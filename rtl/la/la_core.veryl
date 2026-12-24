@@ -30,6 +30,11 @@
  *   0x1B EDGE   [3:0] edge channel (bit 4 in [6]), [5:4] 0 none, 1 rising, 2 falling, 3 either
  *   0x1E / 0x1F HOLDOFF  low / high 16 bits: first word (10 ns) of the capture that may fire
  *   0x20 / 0x21 POST     low / high 16 bits
+ *   0x30 DDR    W [0] keep the group streams in the external memory (DDR = 1, LaDdrBuf; taken when it
+ *               is empty, only once the memory is ready)  R {used bursts (25 bits, sampled), .., ready [2],
+ *               in use [1], set [0]}  (DDR = 0: reads 0)
+ *   0x31 R LaDdrBuf state (debug, sampled): {ret_u[4:0], all_idle, r_ov, rq_v, ov[3:0], in valid[3:0],
+ *               rsv != 0 [3:0], bhalf[3:0], full[3:0], empty[3:0]}
  * Reads of 0x02..0x2D return the value written.
  * TRIG block: position (2 words), then 32-bit counts of each group (NG words; 0 pad to 64 bits after
  * the position).
@@ -44,6 +49,9 @@ module LaCore #(
     param FIFO_AW: u32 = 10  , // FIFO depth 2^FIFO_AW beats of 64 bits per group
     param BLK    : u32 = 256 ,
     param TIMEOUT: u32 = 2500, // uclk before a partial block goes out (LaFramer)
+    param DDR    : bit = 0   , // the group streams through an external memory (LaDdrBuf, memory clock dclk)
+    param ABITS  : u32 = 24  , // its burst address bits (16-byte bursts)
+    param SWIZZLE: bit = 1   , // (LaDdrBuf)
 ) (
     i_uclk     : input  'u clock    ,
     i_urst     : input  'u reset    ,
@@ -63,10 +71,27 @@ module LaCore #(
     i_srst: input 's reset        ,
     i_raw : input 's logic<NG, 64>, // group g (CH8g..8g+7): sample i in [8i+7:8i], channel in bit 0..7
     i_ck  : input 's logic<NG, 8> , // clock input of group g, sample i in bit i
+
+    // external memory (DDR = 1): Ddr3x4Ctrl's user port, in its clock
+    i_dclk      : input  'd clock       ,
+    i_drst      : input  'd reset       ,
+    i_mready    : input  'd logic       , // initialised and calibrated
+    o_mreq_valid: output 'd logic       ,
+    i_mreq_ready: input  'd logic       ,
+    o_mreq_we   : output 'd logic       ,
+    o_mreq_addr : output 'd logic<ABITS>,
+    o_mreq_wdata: output 'd logic<128>  ,
+    i_mrd_valid : input  'd logic       ,
+    i_mrd_data  : input  'd logic<128>  ,
+    o_mem_en    : output 'd logic       , // the memory is in use (LaDdrBuf's setting)
 ) {
     const NC  : u32 = 8 * NG;
     const ESW : u32 = if NG >: 2 ? 5 : 4;
     const NEVB: u32 = 1 + NG / 2;
+    // DDR = 1: input FIFO 2^(FIFO_AW - 2) pairs, output FIFO 2^(FIFO_AW - 1) beats (the memory is the depth)
+    const DIAW: u32 = FIFO_AW - 2;
+    const DOAW: u32 = FIFO_AW - 1;
+    const QLW : u32 = FIFO_AW + 2;
 
     // ---------------------------------------------------------------- registers (uclk)
     var r_run   : 'u logic         ;
@@ -82,6 +107,9 @@ module LaCore #(
     var r_tedge : 'u logic<7>      ;
     var r_thold : 'u logic<32>     ;
     var r_tpost : 'u logic<32>     ;
+    var r_ddr   : 'u logic         ;
+    var ddr_st  : 'u logic<32>     ; // DDR status (sampled from dclk)
+    var ddr_dbg : 'u logic<32>     ; // LaDdrBuf state (sampled)
     var run_u   : 'u logic<NG>     ; // run / ovf of each group, synchronised
     var ovf_u   : 'u logic<NG>     ;
     var tf_u    : 'u logic         ; // trigger fired, synchronised
@@ -108,6 +136,7 @@ module LaCore #(
             r_tedge = 0;
             r_thold = 0;
             r_tpost = 0;
+            r_ddr   = 0;
         } else if i_reg_wr {
             for g in 0..NG {
                 if i_reg_addr == gbase(g as 3) {
@@ -140,6 +169,7 @@ module LaCore #(
                 8'h1F  : r_thold[31:16] = i_reg_wdata;
                 8'h20  : r_tpost[15:0]  = i_reg_wdata;
                 8'h21  : r_tpost[31:16] = i_reg_wdata;
+                8'h30  : r_ddr          = i_reg_wdata[0];
                 default: {}
             }
         }
@@ -172,6 +202,8 @@ module LaCore #(
             8'h1F  : {16'h0, r_thold[31:16]},
             8'h20  : {16'h0, r_tpost[15:0]},
             8'h21  : {16'h0, r_tpost[31:16]},
+            8'h30  : ddr_st,
+            8'h31  : ddr_dbg,
             default: 32'h0,
         };
         for g in 0..NG {
@@ -282,6 +314,16 @@ module LaCore #(
     var q_tdata : 'u logic<65>          [NG];
     var q_tready: 'u logic<NG>              ;
     var q_level : 'u logic<FIFO_AW + 2> [NG];
+    var pk_empty: 's logic<NG>              ; // the FIFO behind the packer is empty (for its END beat)
+    // DDR = 1: input FIFO -> LaDdrBuf -> output FIFO (dclk)
+    var d_tvalid: 'd logic<NG>              ;
+    var d_tdata : 'd logic<NG, 130>         ;
+    var d_tready: 'd logic<NG>              ;
+    var m_tvalid: 'd logic<NG>              ;
+    var m_tdata : 'd logic<NG, 65>          ;
+    var m_tready: 'd logic<NG>              ;
+    var m_wempty: 'd logic<NG>              ;
+    var m_wlevel: 'd logic<DOAW + 2>    [NG];
 
     for g in 0..NG :g_grp {
         var f_tvalid: 's logic    ;
@@ -349,26 +391,208 @@ module LaCore #(
             o_tdata     : p_tdata       ,
             o_tuser     : p_tuser       ,
             i_tready    : p_tready      ,
-            i_fifo_empty: wempty[g]     ,
+            i_fifo_empty: pk_empty[g]   ,
             o_idle      : pk_idle[g]    ,
         );
-        inst u_fifo: LaAfifo #(
-            DW: 65     ,
-            AW: FIFO_AW,
+        if !DDR :g_f {
+            inst u_fifo: LaAfifo #(
+                DW: 65     ,
+                AW: FIFO_AW,
+            ) (
+                i_wclk  : i_sclk            ,
+                i_wrst  : i_srst            ,
+                s_tvalid: p_tvalid          ,
+                s_tdata : {p_tuser, p_tdata},
+                s_tready: p_tready          ,
+                o_wempty: wempty[g]         ,
+                o_wlevel: _                 ,
+                i_rclk  : i_uclk            ,
+                i_rrst  : i_urst            ,
+                m_tvalid: q_tvalid[g]       ,
+                m_tdata : q_tdata[g]        ,
+                m_tready: q_tready[g]       ,
+                o_rlevel: q_level[g]        ,
+            );
+            assign pk_empty[g] = wempty[g];
+            assign d_tvalid[g] = 0;
+            assign d_tdata[g]  = 0;
+            assign m_tready[g] = 0;
+            assign m_wempty[g] = 0;
+            assign m_wlevel[g] = 0;
+        } else {
+            // pairs of beats (one memory burst) into the input FIFO: {kind, hi, lo} (LaDdrBuf); a data
+            // beat left over at a control beat goes first, alone
+            var ph_v: 's logic     ;
+            var ph_d: 's logic<64> ;
+            var e_d : 's logic<130>;
+            var e_r : 's logic     ;
+            var f1e : 's logic     ;
+            let e_v : 's logic      = p_tvalid && (p_tuser || ph_v);
+            always_comb {
+                if p_tuser {
+                    e_d      = if ph_v ? {2'd1, 64'h0, ph_d} : {2'd2, 64'h0, p_tdata};
+                    p_tready = !ph_v && e_r;
+                } else {
+                    e_d      = {2'd0, p_tdata, ph_d};
+                    p_tready = !ph_v || e_r;
+                }
+            }
+            always_ff (i_sclk, i_srst) {
+                if_reset {
+                    ph_v = 0;
+                    ph_d = 0;
+                } else if p_tvalid {
+                    if !p_tuser && p_tready {
+                        ph_v = !ph_v;
+                        if !ph_v {
+                            ph_d = p_tdata;
+                        }
+                    } else if p_tuser && ph_v && e_r {
+                        ph_v = 0;
+                    }
+                }
+            }
+            var f1_v: 'd logic     ;
+            var f1_d: 'd logic<130>;
+            var f1_r: 'd logic     ;
+            inst u_fifo1: LaAfifo #(
+                DW: 130 ,
+                AW: DIAW,
+            ) (
+                i_wclk  : i_sclk,
+                i_wrst  : i_srst,
+                s_tvalid: e_v   ,
+                s_tdata : e_d   ,
+                s_tready: e_r   ,
+                o_wempty: f1e   ,
+                o_wlevel: _     ,
+                i_rclk  : i_dclk,
+                i_rrst  : i_drst,
+                m_tvalid: f1_v  ,
+                m_tdata : f1_d  ,
+                m_tready: f1_r  ,
+                o_rlevel: _     ,
+            );
+            // a register slice: the block RAM output and the scheduler's ready are in different clocks
+            inst u_dsl: LaSlice #(
+                W: 130,
+            ) (
+                i_clk   : i_dclk     ,
+                i_rst   : i_drst     ,
+                s_tvalid: f1_v       ,
+                s_tdata : f1_d       ,
+                s_tready: f1_r       ,
+                m_tvalid: d_tvalid[g],
+                m_tdata : d_tdata[g] ,
+                m_tready: d_tready[g],
+            );
+            // the packer waits for f1e before its END beat (which flushes the beat held here)
+            assign pk_empty[g] = f1e;
+            assign wempty[g]   = f1e && !ph_v;
+            var f2_lev: 'u logic<DOAW + 2>;
+            assign q_level[g] = f2_lev as QLW;
+            inst u_fifo2: LaAfifo #(
+                DW: 65  ,
+                AW: DOAW,
+            ) (
+                i_wclk  : i_dclk     ,
+                i_wrst  : i_drst     ,
+                s_tvalid: m_tvalid[g],
+                s_tdata : m_tdata[g] ,
+                s_tready: m_tready[g],
+                o_wempty: m_wempty[g],
+                o_wlevel: m_wlevel[g],
+                i_rclk  : i_uclk     ,
+                i_rrst  : i_urst     ,
+                m_tvalid: q_tvalid[g],
+                m_tdata : q_tdata[g] ,
+                m_tready: q_tready[g],
+                o_rlevel: f2_lev     ,
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- external memory (dclk)
+    if DDR :g_mem {
+        var ren_d1: 'd logic;
+        var ren_d : 'd logic;
+        var dgrp1 : 'd logic<NG>;
+        var dgrp  : 'd logic<NG>;
+        unsafe (cdc) {
+            always_ff (i_dclk, i_drst) {
+                if_reset {
+                    ren_d1 = 0;
+                    ren_d  = 0;
+                    dgrp1  = 0;
+                    dgrp   = 0;
+                } else {
+                    ren_d1 = r_ddr;
+                    ren_d  = ren_d1 && i_mready;
+                    dgrp1  = r_groups;
+                    dgrp   = dgrp1;
+                }
+            }
+        }
+        var used: 'd logic<ABITS + 1>;
+        var dbg : 'd logic<32>       ;
+        inst u_buf: LaDdrBuf #(
+            NG     : NG     ,
+            ABITS  : ABITS  ,
+            OAW    : DOAW   ,
+            SWIZZLE: SWIZZLE,
         ) (
-            i_wclk  : i_sclk            ,
-            i_wrst  : i_srst            ,
-            s_tvalid: p_tvalid          ,
-            s_tdata : {p_tuser, p_tdata},
-            s_tready: p_tready          ,
-            o_wempty: wempty[g]         ,
-            i_rclk  : i_uclk            ,
-            i_rrst  : i_urst            ,
-            m_tvalid: q_tvalid[g]       ,
-            m_tdata : q_tdata[g]        ,
-            m_tready: q_tready[g]       ,
-            o_rlevel: q_level[g]        ,
+            i_clk      : i_dclk      ,
+            i_rst      : i_drst      ,
+            i_en       : ren_d       ,
+            i_groups   : dgrp        ,
+            i_tvalid   : d_tvalid    ,
+            i_tdata    : d_tdata     ,
+            o_tready   : d_tready    ,
+            o_tvalid   : m_tvalid    ,
+            o_tdata    : m_tdata     ,
+            i_tready   : m_tready    ,
+            i_wempty   : m_wempty    ,
+            i_wlevel   : m_wlevel    ,
+            o_req_valid: o_mreq_valid,
+            i_req_ready: i_mreq_ready,
+            o_req_we   : o_mreq_we   ,
+            o_req_addr : o_mreq_addr ,
+            o_req_wdata: o_mreq_wdata,
+            i_rd_valid : i_mrd_valid ,
+            i_rd_data  : i_mrd_data  ,
+            o_en       : o_mem_en    ,
+            o_used     : used        ,
+            o_dbg      : dbg         ,
         );
+        // status to uclk (sampled; the count is only a snapshot)
+        var st1: 'u logic<32>;
+        var db1: 'u logic<32>;
+        unsafe (cdc) {
+            always_ff (i_uclk, i_urst) {
+                if_reset {
+                    st1     = 0;
+                    ddr_st  = 0;
+                    db1     = 0;
+                    ddr_dbg = 0;
+                } else {
+                    st1     = {used as 25, 4'h0, i_mready, o_mem_en, r_ddr};
+                    ddr_st  = st1;
+                    db1     = dbg;
+                    ddr_dbg = db1;
+                }
+            }
+        }
+    } else {
+        assign o_mreq_valid = 0;
+        assign o_mreq_we    = 0;
+        assign o_mreq_addr  = 0;
+        assign o_mreq_wdata = 0;
+        assign o_mem_en     = 0;
+        assign ddr_st       = 0;
+        assign ddr_dbg      = 0;
+        assign d_tready     = 0;
+        assign m_tvalid     = 0;
+        assign m_tdata      = 0;
     }
 
     var run_u1: 'u logic<NG>;

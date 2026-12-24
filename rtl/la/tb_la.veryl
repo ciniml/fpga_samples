@@ -22,3 +22,17 @@ module la_core_test4;
     la_core_test_body #(.RUN(1), .NG(4)) body();
 endmodule
 }}}
+
+#[test(la_core_test_ddr)]
+embed (inline) sv{{{
+module la_core_test_ddr;
+    la_core_test_body #(.RUN(1), .DDR(1)) body();
+endmodule
+}}}
+
+#[test(la_core_test4_ddr)]
+embed (inline) sv{{{
+module la_core_test4_ddr;
+    la_core_test_body #(.RUN(1), .NG(4), .DDR(1)) body();
+endmodule
+}}}

@@ -24,7 +24,7 @@ BUILD_SUFFIX := $(if $(filter 0,$(OWNPHY)),_ipphy)$(if $(filter 0,$(NOARB)),_arb
 # the USB 3.0 PHY IP and the shared top-level helpers live in ../slogic16u3_usb3
 USB3_SRC := ../slogic16u3_usb3/src/$(TARGET)
 USB3_VERYL_SV := $(addprefix ../../rtl/usb3/,usb3_pkg.sv usb3_crc_pkg.sv usb3_scrambler.sv usb3_rx_fifo.sv usb3_rx_parser.sv usb3_tx_framer.sv usb3_ltssm.sv usb3_link.sv usb3_top.sv usb3_descriptor_rom.sv usb3_device.sv usb3_phy_pkg.sv usb3_phy_tx.sv usb3_phy_rx.sv usb3_phy_eb.sv usb3_phy_ctl.sv)
-LA_VERYL_SV := $(addprefix ../../rtl/la/,la_pkg.sv la_afifo.sv la_front.sv la_packer.sv la_framer.sv la_trig.sv la_slice.sv la_core.sv)
+LA_VERYL_SV := $(addprefix ../../rtl/la/,la_pkg.sv la_afifo.sv la_front.sv la_packer.sv la_framer.sv la_trig.sv la_slice.sv la_ddr_buf.sv la_core.sv)
 
 SRCS := $(wildcard src/$(TARGET)/*.v) $(wildcard src/$(TARGET)/*.cst) $(wildcard src/$(TARGET)/*.sdc) \
         $(USB3_SRC)/jtag_status.v $(USB3_SRC)/pll_ref125.v \

@@ -33,6 +33,12 @@ module top (
     , input wire [31:0] la_ch     // LA CH0..31 (SSTL33_I against the bank VREFs E5 / B13 / G13 / H11, project.tcl LA=1)
     , output wire vref_pwm        // F15: threshold PWM -> (inverted on the board) RC -> the bank VREFs
 `endif
+`ifdef LA_DDR
+    , output wire [13:0] ddr_addr, output wire [2:0] ddr_ba, output wire ddr_cs_n, output wire ddr_ras_n
+    , output wire ddr_cas_n, output wire ddr_we_n, output wire ddr_ck, output wire ddr_cke, output wire ddr_odt
+    , output wire ddr_reset_n, output wire [1:0] ddr_dm, inout wire [15:0] ddr_dq, inout wire [1:0] ddr_dqs
+    , output wire [2:0] ddr_tie   // L9, R11 high and M9 low, as the factory firmware drives them
+`endif
 `ifdef P9_DIFF
     , input wire clk_p9_p, input wire clk_p9_n   // P9 / N9 (GCLKT_15 / GCLKC_15) as a differential input
 `elsif P9_IN
@@ -714,7 +720,13 @@ module top (
     // ---------------------------------------------------------------- logic analyzer (src/slogic32u3/la_s32.v)
     la_s32 u_la (.pclk(pclk), .prst(prst), .la_ch(la_ch), .vref_pwm(vref_pwm),
         .reg_wr(reg_wr), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata),
-        .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready), .active(), .s_lock(), .srst());
+        .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready), .active(), .s_lock(), .srst()
+`ifdef LA_DDR
+        , .osc(osc), .ddr_addr(ddr_addr), .ddr_ba(ddr_ba), .ddr_cs_n(ddr_cs_n), .ddr_ras_n(ddr_ras_n), .ddr_cas_n(ddr_cas_n),
+        .ddr_we_n(ddr_we_n), .ddr_ck(ddr_ck), .ddr_cke(ddr_cke), .ddr_odt(ddr_odt), .ddr_reset_n(ddr_reset_n),
+        .ddr_dm(ddr_dm), .ddr_dq(ddr_dq), .ddr_dqs(ddr_dqs), .ddr_tie(ddr_tie)
+`endif
+        );
 `endif
     // ---------------------------------------------------------------- statistics (pclk)
     reg [15:0] cnt_u0 = 16'd0, cnt_hp = 16'd0, cnt_reset = 16'd0, cnt_dpp_err = 16'd0, cnt_physt = 16'd0;

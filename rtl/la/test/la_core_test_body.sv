@@ -5,7 +5,9 @@
 // of the test patterns (PRBS15 / PRBS17 with the test clock) and of pin patterns driven here.
 `timescale 1ns/1ps
 // NG = 4: groups C / D too (test patterns: PRBS15 / PRBS17 inverted), the 2-group cases first, then 4-group ones.
-module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
+// DDR = 1: the group streams through LaDdrBuf and a memory model (random ready, fixed read latency),
+// 2^ABITS bursts (small: the rings wrap and fill).
+module la_core_test_body #(parameter RUN = 0, parameter NG = 2, parameter DDR = 0, parameter ABITS = 9) ();
     localparam NEVB = 1 + NG / 2;
     logic uclk = 0, sclk = 0, urst = 1, srst = 1;
     always #4 uclk = ~uclk;           // 125 MHz
@@ -19,11 +21,38 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
     logic [NG-1:0][63:0] raw_p; logic [NG-1:0][7:0] ck_p;
     always_comb for (int g = 0; g < NG; g++) begin raw_p[g] = raw[g]; ck_p[g] = ck[g]; end
 
-    LaCore #(.NG(NG), .FIFO_AW(6), .BLK(16), .TIMEOUT(300)) dut (
+    // memory model (dclk ~101 MHz): ready ~85 % with refresh-like gaps, reads back RLAT clocks later
+    localparam RLAT = 11;
+    logic dclk = 0, drst = 1;
+    always #4.942 dclk = ~dclk;
+    logic mreq_valid, mreq_ready = 0, mreq_we, mrd_valid = 0, mem_en; logic [ABITS-1:0] mreq_addr;
+    logic [127:0] mreq_wdata, mrd_data = 0;
+    logic [127:0] mem [0:(1 << ABITS) - 1];
+    logic [127:0] rpipe [RLAT]; logic rpv [RLAT];
+    initial for (int i = 0; i < RLAT; i++) rpv[i] = 0;
+    int gap = 0; longint mwr = 0, mrd = 0;
+    always @(posedge dclk) begin
+        if (mreq_valid && mreq_ready) begin
+            if (mreq_we) begin mem[mreq_addr] <= mreq_wdata; mwr++; end
+            else mrd++;
+        end
+        for (int i = RLAT - 1; i > 0; i--) begin rpipe[i] <= rpipe[i - 1]; rpv[i] <= rpv[i - 1]; end
+        rpv[0] <= mreq_valid && mreq_ready && !mreq_we;
+        rpipe[0] <= mem[mreq_addr];
+        // (while the memory is not the LA's, the controller's own reads come back too: BIST / calibration)
+        mrd_valid <= rpv[RLAT - 1] || (!mem_en && ($urandom % 8) == 0); mrd_data <= rpipe[RLAT - 1];
+        if (gap) gap--; else if (($urandom % 400) == 0) gap = 16;
+        mreq_ready <= mem_en && !gap && (($urandom % 100) < 85);
+    end
+
+    LaCore #(.NG(NG), .FIFO_AW(6), .BLK(16), .TIMEOUT(300), .DDR(DDR), .ABITS(ABITS), .SWIZZLE(0)) dut (
         .i_uclk(uclk), .i_urst(urst), .i_reg_wr(reg_wr), .i_reg_addr(reg_addr), .i_reg_wdata(reg_wdata),
         .o_reg_rdata(reg_rdata), .o_tvalid(tvalid), .o_tdata(tdata), .o_tlast(tlast), .i_tready(tready),
         .o_pwm(pwm), .o_active(active), .i_salive(1'b1),
-        .i_sclk(sclk), .i_srst(srst), .i_raw(raw_p), .i_ck(ck_p));
+        .i_sclk(sclk), .i_srst(srst), .i_raw(raw_p), .i_ck(ck_p),
+        .i_dclk(dclk), .i_drst(drst), .i_mready(1'b1), .o_mreq_valid(mreq_valid), .i_mreq_ready(mreq_ready),
+        .o_mreq_we(mreq_we), .o_mreq_addr(mreq_addr), .o_mreq_wdata(mreq_wdata), .i_mrd_valid(mrd_valid),
+        .i_mrd_data(mrd_data), .o_mem_en(mem_en));
 
     int errors = 0;
     string stage = "";
@@ -320,7 +349,15 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
         make_tabs();
         repeat (5) @(posedge uclk); urst = 0;
         repeat (5) @(posedge sclk); srst = 0;
+        repeat (5) @(posedge dclk); drst = 0;
         repeat (5) @(posedge uclk);
+        if (DDR) begin
+            repeat (300) @(posedge dclk);    // stray read data (memory not in use)
+            wr(8'h30, 16'h1);
+            repeat (20) @(posedge uclk);
+            rd(8'h30, v); if (v[2:0] != 3'b111) fail($sformatf("DDR status %08x", v));
+            if (!mem_en) fail("memory not in use");
+        end
         stage = "id"; rd(8'h00, v); if (v != (NG == 2 ? 32'h02004C41 : 32'h02004C41 | (NG << 16))) fail($sformatf("id %08x", v));
 
         // test patterns, internal clock
@@ -349,6 +386,10 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
         ready_pct = 50;
         a = '{cmode: 0, wlog: 3, skew: 0, test: 1, div: 1, thalf: 4, ck_sel: 0};
         capture("overflow", 1, a, b, 2000, 0, 1, 0);
+        // a burst of 800 MB/s for 6 us into a 375 MB/s reader: overflows the FIFO, not the memory
+        ready_pct = 75;
+        capture("burst into the memory", 1, a, b, 600, 0, DDR ? 0 : 1, 0);
+        ready_pct = 50;
         // an edge clock faster than 4 samples per word: END flag bit 1 (B keeps going)
         a = '{cmode: 3, wlog: 2, skew: 0, test: 1, div: 1, thalf: 1, ck_sel: 0};
         b = '{cmode: 1, wlog: 2, skew: 0, test: 1, div: 1, thalf: 4, ck_sel: 0};
@@ -424,6 +465,7 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
             t = '{mc: 32'h0000_0000, vc: 32'h0000_0000, esel: 31, etype: 3, holdoff: 25, post: 20, astop: 1};
             trig_capture_n("trig CH31 either + auto stop", t, 13, c, 2000);
         end
+        if (DDR) $display("  memory: %0d bursts written, %0d read", mwr, mrd);
         if (errors == 0) begin $display("la_core: PASS"); $finish; end
         else $fatal(1, "la_core: FAIL (%0d errors)", errors);
     end

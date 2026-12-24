@@ -109,6 +109,9 @@ if {$LA} {
     if {[info exists ::env(LA_TIMEOUT)] && $::env(LA_TIMEOUT) ne ""} { append defs "`define LA_TIMEOUT $::env(LA_TIMEOUT)\n" }
     set_option -use_mspi_as_gpio 1   ;# G13 (bank 4 VREF) and G14 (CH15) are MSPI D01 / D02
 }
+# LA_DDR=1: the DDR3 behind the LA's group FIFOs (la_s32.v, ../slogic32u3_ddr3 ddr3x4_sys.v)
+set LA_DDR [expr {$LA && [info exists ::env(LA_DDR)] && $::env(LA_DDR) eq "1"}]
+if {$LA_DDR} { append defs "`define LA_DDR\n" }
 set GPIO_REF [expr {$TARGET eq "slogic32u3" && [info exists ::env(GPIO_REF)] && $::env(GPIO_REF) eq "1"}]
 if {$GPIO_REF} { append defs "`define GPIO_REF\n"; if {!$OSC_P9 && !$P9_MON} { append defs "`define P9_IN\n" } }
 set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh
@@ -175,7 +178,13 @@ add_file -type verilog $GW_JTAG_V
 if {$LA} {
     add_file -type verilog [file normalize ${SRC_DIR}/la_s32.v]
     add_file -type verilog [file normalize ${SRC_DIR}/../../../slogic16u3_la/src/slogic16u3/pll_la400.v]
-    foreach f {la_pkg la_afifo la_front la_packer la_framer la_trig la_slice la_core} { add_file -type verilog [file normalize ${RTL_DIR}/la/${f}.sv] }
+    foreach f {la_pkg la_afifo la_front la_packer la_framer la_trig la_slice la_ddr_buf la_core} { add_file -type verilog [file normalize ${RTL_DIR}/la/${f}.sv] }
+}
+if {$LA_DDR} {
+    set D3 [file normalize ${SRC_DIR}/../../../slogic32u3_ddr3/src/slogic32u3]
+    add_file -type verilog $D3/ddr3x4_sys.v
+    add_file -type verilog $D3/pll_x4.v
+    foreach f {ddr3x4_ctrl ddr3x4_phy_gw5a ddr3x4_bist} { add_file -type verilog [file normalize ${RTL_DIR}/ddr3x4/${f}.sv] }
 }
 if {$TARGET eq "slogic32u3"} {
     set fh [open [file normalize pins_extra.cst] w]
@@ -191,6 +200,12 @@ if {$TARGET eq "slogic32u3"} {
         close $pf
         if {$n != 32} { error "LA: $n channel rows in pins.csv (32 expected)" }
         puts $fh "IO_LOC \"vref_pwm\" F15;\nIO_PORT \"vref_pwm\" IO_TYPE=LVCMOS33 DRIVE=8;"
+    }
+    if {$LA_DDR} {
+        # the DDR3 pins of the own controller (../slogic32u3_ddr3 pins_x4.cst: A8 = R14, ddr_tie L9 / R11 / M9)
+        set pf [open [file normalize ${SRC_DIR}/../../../slogic32u3_ddr3/src/slogic32u3/pins_x4.cst] r]
+        foreach line [split [read $pf] "\n"] { if {[regexp {^IO_(LOC|PORT) } $line]} { puts $fh $line } }
+        close $pf
     }
     if {$DDR_HIGH} {
         set i 0
@@ -237,6 +252,20 @@ if {$OWNPHY} {
         append sdc "\ncreate_clock -name sclk -period 10 -waveform {0 5} \[get_nets {u_la/sclk}\]\ncreate_clock -name fclk -period 2.5 -waveform {0 1.25} \[get_nets {u_la/fclk}\]\n"
         append sdc "set_clock_groups -asynchronous -group \[get_clocks {sclk fclk}\] -group \[get_clocks {pclk rx_clk drp_clk sys_clk tck}\]\n"
         append sdc "report_timing -setup -max_paths 30 -max_common_paths 1 -from_clock \[get_clocks {pclk}\] -to_clock \[get_clocks {pclk}\]\nreport_timing -setup -max_paths 30 -max_common_paths 1 -from_clock \[get_clocks {sclk}\] -to_clock \[get_clocks {sclk}\]\n"
+        if {$LA_DDR} {
+            # the DDR3 clocks (ddr3x4_sys.v: fclk / fclk90 405 MHz, dclk = its pclk 101 MHz; CK on fclk); the
+            # LA meets them through LaCore's FIFOs and synchronisers, the vendor registers as quasi-static words
+            append sdc "create_clock -name dfclk -period 2.471 -waveform {0 1.235} \[get_nets {u_la/u_ddr/fclk}\]\n"
+            append sdc "create_clock -name dfclk90 -period 2.471 -waveform {0.618 1.853} \[get_nets {u_la/u_ddr/fclk90}\]\n"
+            append sdc "create_clock -name dclk -period 9.884 -waveform {0 4.942} \[get_nets {u_la/dclk}\]\n"
+            append sdc "set_clock_groups -asynchronous -group \[get_clocks {dfclk dfclk90 dclk}\] -group \[get_clocks {sclk fclk}\] -group \[get_clocks {pclk rx_clk drp_clk sys_clk tck}\]\n"
+            append sdc "set_false_path -from \[get_regs {u_la/u_ddr/dly_* u_la/u_ddr/out_step* u_la/u_ddr/ck_step*}\]\n"
+            # la_s32.v's register read word (rdata_r, from wIndex = setup_buf[47:32]): Usb3Device takes it 3 clocks
+            # after the last setup_buf write at the earliest (DPPEND after the CRC word -> setup_pend -> setup_go)
+            append sdc "set_multicycle_path -from \[get_regs {u_dev/setup_buf*}\] -to \[get_regs {u_la/rdata_r*}\] -setup -end 2\n"
+            append sdc "set_multicycle_path -from \[get_regs {u_dev/setup_buf*}\] -to \[get_regs {u_la/rdata_r*}\] -hold -end 1\n"
+            append sdc "report_timing -setup -max_paths 30 -max_common_paths 1 -from_clock \[get_clocks {dclk}\] -to_clock \[get_clocks {dclk}\]\n"
+        }
     }
     if {$OSC_P9} { set sdc [regsub -line {^create_clock -name sys_clk .*$} $sdc ""]; set sdc [string map [list { -group [get_clocks {sys_clk}]} {}] $sdc] }
     if {$OSC_P9 || $P9_MON} { append sdc "\ncreate_clock -name clk_p9 -period 5 -waveform {0 2.5} \[get_[expr {$P9_DIFF ne "" ? "nets" : "ports"}] {clk_p9}\]\nset_clock_groups -asynchronous -group \[get_clocks {clk_p9}\] -group \[get_clocks {pclk}\] -group \[get_clocks {tck}\]\n" }   ;# the quad life clock (NOARB: dbg_drp_clk is a plain assign of it, kept by that name)

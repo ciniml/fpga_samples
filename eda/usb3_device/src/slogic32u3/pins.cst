@@ -1,0 +1,2 @@
+// SLogic32U3 (GW5AT-LV60UG225C2/I1): no user pins; JTAG (tck/tms/tdi/tdo) are the dedicated configuration pins.
+// top.v is the Tang Console 60K one with `define SLOGIC32U3 (project.tcl): internal oscillator, no UART / USB 2 pins.
