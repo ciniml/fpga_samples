@@ -5,13 +5,13 @@
 //          https://www.boost.org/LICENSE_1_0.txt)
 /**
  * @file la_trig.veryl
- * @brief Hardware trigger: one condition over all 16 channels, checked on
- *        every 800 MS/s sample of the capture (the words of both LaFronts,
+ * @brief Hardware trigger: one condition over all 8 * NG channels, checked on
+ *        every 800 MS/s sample of the capture (the words of all LaFronts,
  *        8 samples per clock, test patterns included), whatever the groups
  *        take from them.
  *
  * The condition: a pattern (the mc channels have the levels vc; channel c
- * = bit c, CH0..15) and an edge on one channel (esel; etype 1 rising, 2
+ * = bit c, CH0..8NG-1) and an edge on one channel (esel; etype 1 rising, 2
  * falling, 3 either, 0 none), at the same sample. (An edge on every channel
  * cost 690 LUTs: a 7-input function per channel and sample; this is about
  * a third of it.)
@@ -29,29 +29,32 @@
  * clock later - when the fronts' counters (o_nout, a clock behind their
  * output) cover exactly the words before it.
  */
-module LaTrig (
+module LaTrig #(
+    param NG : u32 = 2                 , // groups of 8 channels
+    param NC : u32 = 8 * NG            ,
+    param ESW: u32 = if NG >: 2 ? 5 : 4, // edge channel select width
+) (
     i_clk    : input  clock        ,
     i_rst    : input  reset        ,
     i_go     : input  logic        , // a capture starts
-    i_wv     : input  logic        , // i_wa / i_wb hold the next word of the capture
-    i_wa     : input  logic<64>    , // group A word: sample i in [8i+7:8i]
-    i_wb     : input  logic<64>    ,
-    i_nout   : input  logic<32> [2], // samples taken by each group so far
+    i_wv     : input  logic        , // i_w holds the next word of the capture
+    i_w      : input  logic<NG, 64>, // word of group g: sample i in [8i+7:8i]
+    i_nout   : input  logic<NG, 32>, // samples taken by each group so far
     i_en     : input  logic        ,
     i_astop  : input  logic        , // auto stop
-    i_mc     : input  logic<16>    , // pattern: channels
-    i_vc     : input  logic<16>    , //   and their levels
-    i_esel   : input  logic<4>     , // edge channel
+    i_mc     : input  logic<NC>    , // pattern: channels
+    i_vc     : input  logic<NC>    , //   and their levels
+    i_esel   : input  logic<ESW>   , // edge channel
     i_etype  : input  logic<2>     , //   0 none, 1 rising, 2 falling, 3 either
     i_holdoff: input  logic<32>    , // first word that may fire
     i_post   : input  logic<32>    , // words after the trigger word before o_stop
     o_fired  : output logic        ,
     o_pos    : output logic<48>    ,
-    o_cnt    : output logic<32> [2],
+    o_cnt    : output logic<NG, 32>,
     o_stop   : output logic        ,
 ) {
-    var widx : logic<40>; // index of the word in i_wa / i_wb (40 bits: 3 hours)
-    var plast: logic<16>; // the last sample of the word before
+    var widx : logic<40>; // index of the word in i_w (40 bits: 3 hours)
+    var plast: logic<NC>; // the last sample of the word before
     var hit  : logic<8> ; // stage 1: samples of the word that match
     var hidx : logic<40>;
     var fv   : logic    ; // stage 2: a match, at fpos
@@ -61,13 +64,19 @@ module LaTrig (
     var pcnt : logic<32>;
     var pact : logic    ; // counting the post words
 
-    var cs: logic<16> [9]; // cs[0]: the last sample of the word before, cs[i + 1]: sample i
+    var cs: logic<NC> [9]; // cs[0]: the last sample of the word before, cs[i + 1]: sample i
     var e : logic<9>     ; // the edge channel in them
     var m : logic<8>     ;
+    var wl: logic<NC>    ; // the last sample of this word
     always_comb {
         cs[0] = plast;
         for i in 0..8 {
-            cs[i + 1] = {i_wb[i * 8+:8], i_wa[i * 8+:8]};
+            for g in 0..NG {
+                cs[i + 1][g * 8+:8] = i_w[g][i * 8+:8];
+            }
+        }
+        for g in 0..NG {
+            wl[g * 8+:8] = i_w[g][63:56];
         }
         for j in 0..9 {
             e[j] = cs[j][i_esel];
@@ -102,7 +111,7 @@ module LaTrig (
             pcnt    = 0;
             pact    = 0;
             o_fired = 0;
-            o_cnt   = '{0, 0};
+            o_cnt   = 0;
             o_stop  = 0;
         } else {
             o_stop = 0;
@@ -122,7 +131,7 @@ module LaTrig (
                 // (word 0 is history: never fires, and it has no sample before it)
                 hit   = if i_en && widx != 0 && armed ? m : 8'd0;
                 hidx  = widx;
-                plast = {i_wb[63:56], i_wa[63:56]};
+                plast = wl;
                 widx  = widx + 1;
                 if hcnt <= 1 {
                     armed = 1;

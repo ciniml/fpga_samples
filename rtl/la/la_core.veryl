@@ -5,30 +5,34 @@
 //          https://www.boost.org/LICENSE_1_0.txt)
 /**
  * @file la_core.veryl
- * @brief Logic analyzer core: two groups of 8 channels sampled at 800 MS/s
- *        (8 samples per sclk), each LaFront -> LaPacker -> LaAfifo, merged
- *        by LaFramer into one 32-bit AXI4-Stream in the USB clock domain
- *        (uclk), plus the register file and the VREF PWM.
+ * @brief Logic analyzer core: NG (2 or 4) groups of 8 channels sampled at
+ *        800 MS/s (8 samples per sclk), each LaFront -> LaPacker -> LaAfifo,
+ *        merged by LaFramer into one 32-bit AXI4-Stream in the USB clock
+ *        domain (uclk), plus the register file and the VREF PWM.
+ *        Groups A, B, C, D = CH0..7, CH8..15, CH16..23, CH24..31.
  *
  * Registers (uclk; 16-bit writes, 32-bit reads, address = USB wIndex):
  *   0x00 CTRL   W [0] run (0 -> 1 starts a capture, 1 -> 0 stops it),
  *                 [15:8] capture id (in the START / END / TRIG blocks)
- *               R {version 8'h02, 8'h00, 16'h4C41 ("LA")}  (version 2: hardware trigger)
- *   0x01 GROUPS W [0] group A (CH0..7) enable, [1] group B (CH8..15) enable
- *               R status {.., trigger fired [6], sclk alive [5], ovf B [4], ovf A [3], run B [2],
- *                 run A [1], run [0]}
- *   0x02 A_CFG  {ck_sel (8: 0 = own clock input, 1 = the other group's), skew (7:5),
+ *               R {version 8'h02, groups (8'h00 = 2, else NG), 16'h4C41 ("LA")}  (version 2: hardware trigger)
+ *   0x01 GROUPS W [NG-1:0] group enables (bit g = group g)
+ *               R status {.., ovf D/C [10:9], run D/C [8:7] (NG = 4), trigger fired [6], sclk alive [5],
+ *                 ovf B [4], ovf A [3], run B [2], run A [1], run [0]}
+ *   0x02 A_CFG  {ck_sel (8: 0 = own clock input, 1 = the partner group's: A <-> B, C <-> D), skew (7:5),
  *                test (4), cmode (3:2), wlog (1:0)}   (LaFront)
  *   0x03 A_DIVL / 0x04 A_DIVH  internal clock divider, 800 MHz / div (24 bits)
  *   0x05 A_THALF test clock half period in samples
- *   0x0A..0x0D the same for group B
+ *   0x0A..0x0D the same for group B, 0x22..0x25 group C, 0x2A..0x2D group D
  *   0x10 VREF   threshold PWM duty (10 bits, of 1024; ~122 kHz)
  *   0x18 TRIG   [0] enable, [1] auto stop (end the capture `post` words after the trigger word)
- *   0x19 MC / 0x1A VC  trigger pattern: channels / levels, bit c = CH c (LaTrig)
- *   0x1B EDGE   [3:0] edge channel, [5:4] 0 none, 1 rising, 2 falling, 3 either
+ *   0x19 MC / 0x1A VC  trigger pattern: channels / levels, bit c = CH c (LaTrig), CH0..15
+ *   0x1C MC / 0x1D VC  the same for CH16..31 (NG = 4)
+ *   0x1B EDGE   [3:0] edge channel (bit 4 in [6]), [5:4] 0 none, 1 rising, 2 falling, 3 either
  *   0x1E / 0x1F HOLDOFF  low / high 16 bits: first word (10 ns) of the capture that may fire
  *   0x20 / 0x21 POST     low / high 16 bits
- * Reads of 0x02..0x21 return the value written.
+ * Reads of 0x02..0x2D return the value written.
+ * TRIG block: position (2 words), then 32-bit counts of each group (NG words; 0 pad to 64 bits after
+ * the position).
  *
  * A capture starts on both enabled groups in the same sclk (sample positions
  * line up) once both are idle with their FIFOs empty (the previous capture
@@ -36,6 +40,7 @@
  * before setting run.
  */
 module LaCore #(
+    param NG     : u32 = 2   , // groups of 8 channels (2 or 4)
     param FIFO_AW: u32 = 10  , // FIFO depth 2^FIFO_AW beats of 64 bits per group
     param BLK    : u32 = 256 ,
     param TIMEOUT: u32 = 2500, // uclk before a partial block goes out (LaFramer)
@@ -54,93 +59,135 @@ module LaCore #(
     o_active   : output 'u logic    , // run
     i_salive   : input  'u logic    , // the sample clock runs (e.g. its PLL locked)
 
-    i_sclk : input 's clock    ,
-    i_srst : input 's reset    ,
-    i_raw_a: input 's logic<64>, // CH0..7: sample i in [8i+7:8i], channel in bit 0..7
-    i_raw_b: input 's logic<64>, // CH8..15
-    i_ck_a : input 's logic<8> , // clock input of group A, sample i in bit i
-    i_ck_b : input 's logic<8> ,
+    i_sclk: input 's clock        ,
+    i_srst: input 's reset        ,
+    i_raw : input 's logic<NG, 64>, // group g (CH8g..8g+7): sample i in [8i+7:8i], channel in bit 0..7
+    i_ck  : input 's logic<NG, 8> , // clock input of group g, sample i in bit i
 ) {
+    const NC  : u32 = 8 * NG;
+    const ESW : u32 = if NG >: 2 ? 5 : 4;
+    const NEVB: u32 = 1 + NG / 2;
+
     // ---------------------------------------------------------------- registers (uclk)
-    var r_run   : 'u logic        ;
-    var r_capid : 'u logic<8>     ;
-    var r_groups: 'u logic<2>     ;
-    var r_cfg   : 'u logic<9>  [2];
-    var r_div   : 'u logic<24> [2];
-    var r_thalf : 'u logic<16> [2];
-    var r_vref  : 'u logic<10>    ;
-    var r_tctl  : 'u logic<2>     ;
-    var r_tm    : 'u logic<16> [2]; // mc, vc
-    var r_tedge : 'u logic<6>     ;
-    var r_thold : 'u logic<32>    ;
-    var r_tpost : 'u logic<32>    ;
-    var st_s    : 'u logic<4>     ; // {ovf B, ovf A, run B, run A} synchronised
-    var tf_u    : 'u logic        ; // trigger fired, synchronised
+    var r_run   : 'u logic         ;
+    var r_capid : 'u logic<8>      ;
+    var r_groups: 'u logic<NG>     ;
+    var r_cfg   : 'u logic<9>  [NG];
+    var r_div   : 'u logic<24> [NG];
+    var r_thalf : 'u logic<16> [NG];
+    var r_vref  : 'u logic<10>     ;
+    var r_tctl  : 'u logic<2>      ;
+    var r_mc    : 'u logic<32>     ;
+    var r_vc    : 'u logic<32>     ;
+    var r_tedge : 'u logic<7>      ;
+    var r_thold : 'u logic<32>     ;
+    var r_tpost : 'u logic<32>     ;
+    var run_u   : 'u logic<NG>     ; // run / ovf of each group, synchronised
+    var ovf_u   : 'u logic<NG>     ;
+    var tf_u    : 'u logic         ; // trigger fired, synchronised
+    // register base of group g: 0x02 + 8g (A, B), 0x22 + 8(g - 2) (C, D)
+    function gbase (
+        g: input logic<3>,
+    ) -> logic<8> {
+        return if g <: 3'd2 ? 8'h02 + {2'b0, g, 3'b0} : 8'h12 + {2'b0, g, 3'b0};
+    }
     always_ff (i_uclk, i_urst) {
         if_reset {
             r_run    = 0;
             r_capid  = 0;
-            r_groups = 2'b01;
-            r_cfg    = '{9'h00C, 9'h00C};
-            r_div    = '{24'd1, 24'd1};
-            r_thalf  = '{16'd4, 16'd4};
-            r_vref   = 10'd252; // ~1.65 V threshold (3.3 V logic)
-            r_tctl   = 0;
-            r_tm     = '{0, 0};
-            r_tedge  = 0;
-            r_thold  = 0;
-            r_tpost  = 0;
+            r_groups = 1;
+            for g in 0..NG {
+                r_cfg[g]   = 9'h00C;
+                r_div[g]   = 24'd1;
+                r_thalf[g] = 16'd4;
+            }
+            r_vref  = 10'd252; // ~1.65 V threshold (3.3 V logic)
+            r_tctl  = 0;
+            r_mc    = 0;
+            r_vc    = 0;
+            r_tedge = 0;
+            r_thold = 0;
+            r_tpost = 0;
         } else if i_reg_wr {
+            for g in 0..NG {
+                if i_reg_addr == gbase(g as 3) {
+                    r_cfg[g] = i_reg_wdata[8:0];
+                }
+                if i_reg_addr == gbase(g as 3) + 8'd1 {
+                    r_div[g][15:0] = i_reg_wdata;
+                }
+                if i_reg_addr == gbase(g as 3) + 8'd2 {
+                    r_div[g][23:16] = i_reg_wdata[7:0];
+                }
+                if i_reg_addr == gbase(g as 3) + 8'd3 {
+                    r_thalf[g] = i_reg_wdata;
+                }
+            }
             case i_reg_addr {
                 8'h00: {
                     r_run   = i_reg_wdata[0];
                     r_capid = i_reg_wdata[15:8];
                 }
-                8'h01  : r_groups        = i_reg_wdata[1:0];
-                8'h02  : r_cfg[0]        = i_reg_wdata[8:0];
-                8'h03  : r_div[0][15:0]  = i_reg_wdata;
-                8'h04  : r_div[0][23:16] = i_reg_wdata[7:0];
-                8'h05  : r_thalf[0]      = i_reg_wdata;
-                8'h0A  : r_cfg[1]        = i_reg_wdata[8:0];
-                8'h0B  : r_div[1][15:0]  = i_reg_wdata;
-                8'h0C  : r_div[1][23:16] = i_reg_wdata[7:0];
-                8'h0D  : r_thalf[1]      = i_reg_wdata;
-                8'h10  : r_vref          = i_reg_wdata[9:0];
-                8'h18  : r_tctl          = i_reg_wdata[1:0];
-                8'h19  : r_tm[0]         = i_reg_wdata;
-                8'h1A  : r_tm[1]         = i_reg_wdata;
-                8'h1B  : r_tedge         = i_reg_wdata[5:0];
-                8'h1E  : r_thold[15:0]   = i_reg_wdata;
-                8'h1F  : r_thold[31:16]  = i_reg_wdata;
-                8'h20  : r_tpost[15:0]   = i_reg_wdata;
-                8'h21  : r_tpost[31:16]  = i_reg_wdata;
+                8'h01  : r_groups       = i_reg_wdata[NG - 1:0];
+                8'h10  : r_vref         = i_reg_wdata[9:0];
+                8'h18  : r_tctl         = i_reg_wdata[1:0];
+                8'h19  : r_mc[15:0]     = i_reg_wdata;
+                8'h1A  : r_vc[15:0]     = i_reg_wdata;
+                8'h1B  : r_tedge        = i_reg_wdata[6:0];
+                8'h1C  : r_mc[31:16]    = i_reg_wdata;
+                8'h1D  : r_vc[31:16]    = i_reg_wdata;
+                8'h1E  : r_thold[15:0]  = i_reg_wdata;
+                8'h1F  : r_thold[31:16] = i_reg_wdata;
+                8'h20  : r_tpost[15:0]  = i_reg_wdata;
+                8'h21  : r_tpost[31:16] = i_reg_wdata;
                 default: {}
             }
         }
     }
+    var stat: 'u logic<32>;
+    always_comb {
+        stat      = 0;
+        stat[0]   = r_run;
+        stat[2:1] = run_u[1:0];
+        stat[4:3] = ovf_u[1:0];
+        stat[5]   = i_salive;
+        stat[6]   = tf_u;
+        for g in 2..NG {
+            stat[5 + g] = run_u[g];
+            stat[7 + g] = ovf_u[g];
+        }
+    }
     always_comb {
         o_reg_rdata = case i_reg_addr {
-            8'h00  : {8'h02, 8'h00, 16'h4C41},
-            8'h01  : {25'h0, tf_u, i_salive, st_s, r_run},
-            8'h02  : {23'h0, r_cfg[0]},
-            8'h03  : {16'h0, r_div[0][15:0]},
-            8'h04  : {24'h0, r_div[0][23:16]},
-            8'h05  : {16'h0, r_thalf[0]},
-            8'h0A  : {23'h0, r_cfg[1]},
-            8'h0B  : {16'h0, r_div[1][15:0]},
-            8'h0C  : {24'h0, r_div[1][23:16]},
-            8'h0D  : {16'h0, r_thalf[1]},
+            8'h00  : {8'h02, (if NG == 2 ? 8'h00 : NG as 8), 16'h4C41},
+            8'h01  : stat,
             8'h10  : {22'h0, r_vref},
             8'h18  : {30'h0, r_tctl},
-            8'h19  : {16'h0, r_tm[0]},
-            8'h1A  : {16'h0, r_tm[1]},
-            8'h1B  : {26'h0, r_tedge},
+            8'h19  : {16'h0, r_mc[15:0]},
+            8'h1A  : {16'h0, r_vc[15:0]},
+            8'h1B  : {25'h0, r_tedge},
+            8'h1C  : {16'h0, r_mc[31:16]},
+            8'h1D  : {16'h0, r_vc[31:16]},
             8'h1E  : {16'h0, r_thold[15:0]},
             8'h1F  : {16'h0, r_thold[31:16]},
             8'h20  : {16'h0, r_tpost[15:0]},
             8'h21  : {16'h0, r_tpost[31:16]},
             default: 32'h0,
         };
+        for g in 0..NG {
+            if i_reg_addr == gbase(g as 3) {
+                o_reg_rdata = {23'h0, r_cfg[g]};
+            }
+            if i_reg_addr == gbase(g as 3) + 8'd1 {
+                o_reg_rdata = {16'h0, r_div[g][15:0]};
+            }
+            if i_reg_addr == gbase(g as 3) + 8'd2 {
+                o_reg_rdata = {24'h0, r_div[g][23:16]};
+            }
+            if i_reg_addr == gbase(g as 3) + 8'd3 {
+                o_reg_rdata = {16'h0, r_thalf[g]};
+            }
+        }
     }
     assign o_active = r_run;
 
@@ -156,53 +203,57 @@ module LaCore #(
     }
 
     // ---------------------------------------------------------------- to sclk (quasi-static)
-    const CW   : u32       = 1 + 8 + 2 + 2 * (9 + 24 + 16);
-    let   cfg_u: 'u logic<CW> = {
-        r_run, r_capid, r_groups, r_cfg[1], r_div[1], r_thalf[1], r_cfg[0], r_div[0], r_thalf[0]
-    };
     // (the settings are quasi-static: written before run, one register stage; run itself, which starts
     // and stops the capture, through two)
-    var cfg_s : 's logic<CW>;
-    var run_s1: 's logic    ;
-    var run_s : 's logic    ;
+    var s_capid : 's logic<8>      ;
+    var s_groups: 's logic<NG>     ;
+    var s_cfg   : 's logic<9>  [NG];
+    var s_div   : 's logic<24> [NG];
+    var s_thal  : 's logic<16> [NG];
+    var run_s1  : 's logic         ;
+    var run_s   : 's logic         ;
     unsafe (cdc) {
         always_ff (i_sclk, i_srst) {
             if_reset {
-                cfg_s  = 0;
+                s_capid  = 0;
+                s_groups = 0;
+                for g in 0..NG {
+                    s_cfg[g]  = 0;
+                    s_div[g]  = 0;
+                    s_thal[g] = 0;
+                }
                 run_s1 = 0;
                 run_s  = 0;
             } else {
-                cfg_s  = cfg_u;
+                s_capid  = r_capid;
+                s_groups = r_groups;
+                for g in 0..NG {
+                    s_cfg[g]  = r_cfg[g];
+                    s_div[g]  = r_div[g];
+                    s_thal[g] = r_thalf[g];
+                }
                 run_s1 = r_run;
                 run_s  = run_s1;
             }
         }
     }
-    let s_run   : 's logic     = run_s;
-    let s_capid : 's logic<8>  = cfg_s[CW - 2:CW - 9];
-    let s_groups: 's logic<2>  = cfg_s[CW - 10:CW - 11];
-    let s_cfg_b : 's logic<9>  = cfg_s[97:89];
-    let s_div_b : 's logic<24> = cfg_s[88:65];
-    let s_thal_b: 's logic<16> = cfg_s[64:49];
-    let s_cfg_a : 's logic<9>  = cfg_s[48:40];
-    let s_div_a : 's logic<24> = cfg_s[39:16];
-    let s_thal_a: 's logic<16> = cfg_s[15:0];
+    let s_run: 's logic = run_s;
 
     // ---------------------------------------------------------------- capture control (sclk)
     var run_d    : 's logic        ;
     var start_pnd: 's logic        ;
-    var fe_idle  : 's logic<2>     ;
-    var pk_idle  : 's logic<2>     ;
-    var wempty   : 's logic<2>     ;
-    var fe_run   : 's logic<2>     ;
-    var fe_ovf   : 's logic<2>     ;
-    var ready_g  : 's logic<2>     ;
-    var fe_wv    : 's logic<2>     ;
-    var sl_empty : 's logic<2>     ; // the front -> packer slices are empty
-    var fe_word  : 's logic<64> [2];
-    var fe_nout  : 's logic<32> [2];
+    var fe_idle  : 's logic<NG>    ;
+    var pk_idle  : 's logic<NG>    ;
+    var wempty   : 's logic<NG>    ;
+    var fe_run   : 's logic<NG>    ;
+    var fe_ovf   : 's logic<NG>    ;
+    var ready_g  : 's logic<NG>    ;
+    var fe_wv    : 's logic<NG>    ;
+    var sl_empty : 's logic<NG>    ; // the front -> packer slices are empty
+    var fe_word  : 's logic<NG, 64>;
+    var fe_nout  : 's logic<NG, 32>;
     always_comb {
-        for g in 0..2 {
+        for g in 0..NG {
             ready_g[g] = !s_groups[g] || (fe_idle[g] && sl_empty[g] && pk_idle[g] && wempty[g]);
         }
     }
@@ -227,72 +278,47 @@ module LaCore #(
     }
 
     // ---------------------------------------------------------------- groups (sclk -> uclk)
-    var f_tvalid: 's logic<2>              ;
-    var f_tdata : 's logic<64>          [2];
-    var f_tkeep : 's logic<8>           [2];
-    var f_tuser : 's logic<2>           [2];
-    var f_tready: 's logic<2>              ;
-    var p_tvalid: 's logic<2>              ;
-    var p_tdata : 's logic<64>          [2];
-    var p_tuser : 's logic<2>              ;
-    var p_tready: 's logic<2>              ;
-    var q_tvalid: 'u logic<2>              ;
-    var q_tdata : 'u logic<65>          [2];
-    var q_tready: 'u logic<2>              ;
-    var q_level : 'u logic<FIFO_AW + 2> [2];
+    var q_tvalid: 'u logic<NG>              ;
+    var q_tdata : 'u logic<65>          [NG];
+    var q_tready: 'u logic<NG>              ;
+    var q_level : 'u logic<FIFO_AW + 2> [NG];
 
-    inst u_fe_a: LaFront #(
-        PRBS17: 1'b0,
-    ) (
-        i_clk   : i_sclk                         ,
-        i_rst   : i_srst                         ,
-        i_raw   : i_raw_a                        ,
-        i_ck    : if s_cfg_a[8] ? i_ck_b : i_ck_a,
-        i_cfg   : s_cfg_a                        ,
-        i_div   : s_div_a                        ,
-        i_thalf : s_thal_a                       ,
-        i_capid : s_capid                        ,
-        i_go    : go && s_groups[0],
-        i_stop  : stop                           ,
-        o_tvalid: f_tvalid[0]                    ,
-        o_tdata : f_tdata[0]                     ,
-        o_tkeep : f_tkeep[0]                     ,
-        o_tuser : f_tuser[0]                     ,
-        i_tready: f_tready[0]                    ,
-        o_idle  : fe_idle[0]                     ,
-        o_run   : fe_run[0]                      ,
-        o_ovf   : fe_ovf[0]                      ,
-        o_wv    : fe_wv[0]                       ,
-        o_wdata : fe_word[0]                     ,
-        o_nout  : fe_nout[0]                     ,
-    );
-    inst u_fe_b: LaFront #(
-        PRBS17: 1'b1,
-    ) (
-        i_clk   : i_sclk                         ,
-        i_rst   : i_srst                         ,
-        i_raw   : i_raw_b                        ,
-        i_ck    : if s_cfg_b[8] ? i_ck_a : i_ck_b,
-        i_cfg   : s_cfg_b                        ,
-        i_div   : s_div_b                        ,
-        i_thalf : s_thal_b                       ,
-        i_capid : s_capid                        ,
-        i_go    : go && s_groups[1],
-        i_stop  : stop                           ,
-        o_tvalid: f_tvalid[1]                    ,
-        o_tdata : f_tdata[1]                     ,
-        o_tkeep : f_tkeep[1]                     ,
-        o_tuser : f_tuser[1]                     ,
-        i_tready: f_tready[1]                    ,
-        o_idle  : fe_idle[1]                     ,
-        o_run   : fe_run[1]                      ,
-        o_ovf   : fe_ovf[1]                      ,
-        o_wv    : fe_wv[1]                       ,
-        o_wdata : fe_word[1]                     ,
-        o_nout  : fe_nout[1]                     ,
-    );
-
-    for g in 0..2 :g_grp {
+    for g in 0..NG :g_grp {
+        var f_tvalid: 's logic    ;
+        var f_tdata : 's logic<64>;
+        var f_tkeep : 's logic<8> ;
+        var f_tuser : 's logic<2> ;
+        var f_tready: 's logic    ;
+        var p_tvalid: 's logic    ;
+        var p_tdata : 's logic<64>;
+        var p_tuser : 's logic    ;
+        var p_tready: 's logic    ;
+        inst u_fe: LaFront #(
+            PRBS17: g % 2 == 1,
+            TINV  : g >= 2,
+        ) (
+            i_clk   : i_sclk                                ,
+            i_rst   : i_srst                                ,
+            i_raw   : i_raw[g]                              ,
+            i_ck    : if s_cfg[g][8] ? i_ck[g ^ 1] : i_ck[g],
+            i_cfg   : s_cfg[g]                              ,
+            i_div   : s_div[g]                              ,
+            i_thalf : s_thal[g]                             ,
+            i_capid : s_capid                               ,
+            i_go    : go && s_groups[g],
+            i_stop  : stop                                  ,
+            o_tvalid: f_tvalid                              ,
+            o_tdata : f_tdata                               ,
+            o_tkeep : f_tkeep                               ,
+            o_tuser : f_tuser                               ,
+            i_tready: f_tready                              ,
+            o_idle  : fe_idle[g]                            ,
+            o_run   : fe_run[g]                             ,
+            o_ovf   : fe_ovf[g]                             ,
+            o_wv    : fe_wv[g]                              ,
+            o_wdata : fe_word[g]                            ,
+            o_nout  : fe_nout[g]                            ,
+        );
         // a register slice from the front to the packer: the packer's ready (its output register and the
         // FIFO) does not reach the front's output registers in the same clock
         var l_tvalid: 's logic    ;
@@ -301,16 +327,16 @@ module LaCore #(
         inst u_sl: LaSlice #(
             W: 74,
         ) (
-            i_clk   : i_sclk                              ,
-            i_rst   : i_srst                              ,
-            s_tvalid: f_tvalid[g]                         ,
-            s_tdata : {f_tuser[g], f_tkeep[g], f_tdata[g]},
-            s_tready: f_tready[g]                         ,
-            m_tvalid: l_tvalid                            ,
-            m_tdata : l_tdata                             ,
-            m_tready: l_tready                            ,
+            i_clk   : i_sclk                     ,
+            i_rst   : i_srst                     ,
+            s_tvalid: f_tvalid                   ,
+            s_tdata : {f_tuser, f_tkeep, f_tdata},
+            s_tready: f_tready                   ,
+            m_tvalid: l_tvalid                   ,
+            m_tdata : l_tdata                    ,
+            m_tready: l_tready                   ,
         );
-        assign sl_empty[g] = !l_tvalid && f_tready[g];
+        assign sl_empty[g] = !l_tvalid && f_tready;
         inst u_pk: LaPacker (
             i_clk       : i_sclk        ,
             i_rst       : i_srst        ,
@@ -319,10 +345,10 @@ module LaCore #(
             i_tkeep     : l_tdata[71:64],
             i_tuser     : l_tdata[73:72],
             o_tready    : l_tready      ,
-            o_tvalid    : p_tvalid[g]   ,
-            o_tdata     : p_tdata[g]    ,
-            o_tuser     : p_tuser[g]    ,
-            i_tready    : p_tready[g]   ,
+            o_tvalid    : p_tvalid      ,
+            o_tdata     : p_tdata       ,
+            o_tuser     : p_tuser       ,
+            i_tready    : p_tready      ,
             i_fifo_empty: wempty[g]     ,
             o_idle      : pk_idle[g]    ,
         );
@@ -330,67 +356,88 @@ module LaCore #(
             DW: 65     ,
             AW: FIFO_AW,
         ) (
-            i_wclk  : i_sclk                  ,
-            i_wrst  : i_srst                  ,
-            s_tvalid: p_tvalid[g]             ,
-            s_tdata : {p_tuser[g], p_tdata[g]},
-            s_tready: p_tready[g]             ,
-            o_wempty: wempty[g]               ,
-            i_rclk  : i_uclk                  ,
-            i_rrst  : i_urst                  ,
-            m_tvalid: q_tvalid[g]             ,
-            m_tdata : q_tdata[g]              ,
-            m_tready: q_tready[g]             ,
-            o_rlevel: q_level[g]              ,
+            i_wclk  : i_sclk            ,
+            i_wrst  : i_srst            ,
+            s_tvalid: p_tvalid          ,
+            s_tdata : {p_tuser, p_tdata},
+            s_tready: p_tready          ,
+            o_wempty: wempty[g]         ,
+            i_rclk  : i_uclk            ,
+            i_rrst  : i_urst            ,
+            m_tvalid: q_tvalid[g]       ,
+            m_tdata : q_tdata[g]        ,
+            m_tready: q_tready[g]       ,
+            o_rlevel: q_level[g]        ,
         );
     }
 
-    var st_s1: 'u logic<4>;
+    var run_u1: 'u logic<NG>;
+    var ovf_u1: 'u logic<NG>;
     unsafe (cdc) {
         always_ff (i_uclk, i_urst) {
             if_reset {
-                st_s1 = 0;
-                st_s  = 0;
+                run_u1 = 0;
+                ovf_u1 = 0;
+                run_u  = 0;
+                ovf_u  = 0;
             } else {
-                st_s1 = {fe_ovf, fe_run};
-                st_s  = st_s1;
+                run_u1 = fe_run;
+                ovf_u1 = fe_ovf;
+                run_u  = run_u1;
+                ovf_u  = ovf_u1;
             }
         }
     }
 
     // ---------------------------------------------------------------- hardware trigger (sclk)
     // (its configuration is quasi-static like the rest: written before run, taken as it is)
-    var tcfg_s: 's logic<2 + 32 + 6 + 64>;
+    var t_en   : 's logic     ;
+    var t_astop: 's logic     ;
+    var t_mc   : 's logic<NC> ;
+    var t_vc   : 's logic<NC> ;
+    var t_esel : 's logic<ESW>;
+    var t_etype: 's logic<2>  ;
+    var t_hold : 's logic<32> ;
+    var t_post : 's logic<32> ;
+    let r_esel5: 'u logic<5>   = {r_tedge[6], r_tedge[3:0]};
     unsafe (cdc) {
-        assign tcfg_s = {r_tctl, r_tm[0], r_tm[1], r_tedge, r_thold, r_tpost};
+        assign t_en    = r_tctl[0];
+        assign t_astop = r_tctl[1];
+        assign t_mc    = r_mc[NC - 1:0];
+        assign t_vc    = r_vc[NC - 1:0];
+        assign t_esel  = r_esel5[ESW - 1:0];
+        assign t_etype = r_tedge[5:4];
+        assign t_hold  = r_thold;
+        assign t_post  = r_tpost;
     }
     var t_fired: 's logic        ;
     var t_pos  : 's logic<48>    ;
-    var t_cnt  : 's logic<32> [2];
-    inst u_trig: LaTrig (
-        i_clk    : i_sclk        ,
-        i_rst    : i_srst        ,
-        i_go     : go            ,
-        i_wv     : |fe_wv        ,
-        i_wa     : fe_word[0]    ,
-        i_wb     : fe_word[1]    ,
-        i_nout   : fe_nout       ,
-        i_en     : tcfg_s[102]   ,
-        i_astop  : tcfg_s[103]   ,
-        i_mc     : tcfg_s[101:86],
-        i_vc     : tcfg_s[85:70] ,
-        i_esel   : tcfg_s[67:64] ,
-        i_etype  : tcfg_s[69:68] ,
-        i_holdoff: tcfg_s[63:32] ,
-        i_post   : tcfg_s[31:0]  ,
-        o_fired  : t_fired       ,
-        o_pos    : t_pos         ,
-        o_cnt    : t_cnt         ,
-        o_stop   : t_stop        ,
+    var t_cnt  : 's logic<NG, 32>;
+    inst u_trig: LaTrig #(
+        NG: NG,
+    ) (
+        i_clk    : i_sclk ,
+        i_rst    : i_srst ,
+        i_go     : go     ,
+        i_wv     : |fe_wv ,
+        i_w      : fe_word,
+        i_nout   : fe_nout,
+        i_en     : t_en   ,
+        i_astop  : t_astop,
+        i_mc     : t_mc   ,
+        i_vc     : t_vc   ,
+        i_esel   : t_esel ,
+        i_etype  : t_etype,
+        i_holdoff: t_hold ,
+        i_post   : t_post ,
+        o_fired  : t_fired,
+        o_pos    : t_pos  ,
+        o_cnt    : t_cnt  ,
+        o_stop   : t_stop ,
     );
     // to uclk: the fired flag synchronised; the position and counts are stable while it is set
-    var tf_u1: 'u logic     ;
-    var ev_u : 'u logic<128>;
+    var tf_u1: 'u logic           ;
+    var ev_u : 'u logic<NEVB * 64>;
     unsafe (cdc) {
         always_ff (i_uclk, i_urst) {
             if_reset {
@@ -401,28 +448,37 @@ module LaCore #(
                 tf_u  = tf_u1;
             }
         }
-        assign ev_u = {t_cnt[1], t_cnt[0], 16'h0, t_pos};
+        assign ev_u = {t_cnt, 16'h0, t_pos};
     }
 
     // ---------------------------------------------------------------- framer (uclk)
+    var fr_tdata: 'u logic<NG, 64>;
+    var fr_tuser: 'u logic<NG>    ;
+    always_comb {
+        for g in 0..NG {
+            fr_tdata[g] = q_tdata[g][63:0];
+            fr_tuser[g] = q_tdata[g][64];
+        }
+    }
     inst u_framer: LaFramer #(
+        NG     : NG         ,
         BLK    : BLK        ,
         TIMEOUT: TIMEOUT    ,
         LW     : FIFO_AW + 2,
     ) (
-        i_clk    : i_uclk                               ,
-        i_rst    : i_urst                               ,
-        i_tvalid : q_tvalid                             ,
-        i_tdata  : '{q_tdata[0][63:0], q_tdata[1][63:0]},
-        i_tuser  : {q_tdata[1][64], q_tdata[0][64]},
-        o_tready : q_tready                             ,
-        i_level  : q_level                              ,
-        i_ev     : tf_u                                 ,
-        i_ev_data: ev_u                                 ,
-        i_capid  : r_capid                              ,
-        o_tvalid : o_tvalid                             ,
-        o_tdata  : o_tdata                              ,
-        o_tlast  : o_tlast                              ,
-        i_tready : i_tready                             ,
+        i_clk    : i_uclk  ,
+        i_rst    : i_urst  ,
+        i_tvalid : q_tvalid,
+        i_tdata  : fr_tdata,
+        i_tuser  : fr_tuser,
+        o_tready : q_tready,
+        i_level  : q_level ,
+        i_ev     : tf_u    ,
+        i_ev_data: ev_u    ,
+        i_capid  : r_capid ,
+        o_tvalid : o_tvalid,
+        o_tdata  : o_tdata ,
+        o_tlast  : o_tlast ,
+        i_tready : i_tready,
     );
 }

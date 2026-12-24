@@ -18,3 +18,32 @@ python3 ../slogic16u3_usb3/host/usb3_status.py --cable ftdi --serial <BL616 seri
 - IDE 1.9.12.03 (1.9.12.04 has a SerDes CSR generation bug per Sipeed).
 - Makefile variables (`REF`, `LANE`, `FORCE_*`, `LTSSM_*`, `CSR_FILE`, `TAG`, ...) are the diagnostic variants used
   during the bring-up; see the comments in `Makefile` and `project.tcl`.
+
+## SLogic32U3 (`TARGET=slogic32u3`)
+
+The same design on the Sipeed SLogic32U3 (GW5AT-LV60UG225C2/I1), loaded into SRAM over its JTAG header
+(an RPi Pico with rust-dap as the CMSIS-DAP probe; `eda/slogic16u3_probe/host/slogic_probe.py --target slogic32u3
+--freq 2e5 --any-device load <fs>`). Status over JTAG with `usb3_status.py --cable dap --any-device --osc-hz 52.79e6`.
+
+```
+make TARGET=slogic32u3 OWNPHY=1 LANE=3          # USB 3.0 device: 1209:0001, PRBS IN 374 MB/s, 0 errors (2026-12-24)
+make TARGET=slogic32u3 OWNPHY=1 LANE=3 LA=1     # the 32-channel logic analyzer (below)
+```
+
+- USB 3.0 SuperSpeed on Q0 Lane 3 (RX polarity inverted on the board, corrected by the PHY), reference = the
+  board's 200 MHz oscillator on Q0 REFCLK1 (QPLL0 x25/1, `REF_MHZ` default 200), our PHY (`OWNPHY=1`).
+- **CSR 0x808760 must be 0x00015010** (project.tcl applies it to every slogic32u3 CSR; `S32_REFSEL=0` turns it off).
+  With Sipeed's Tang Console value 0x00015410 the quad's reference (CMU0 ck_ref) counts 193.6..196.9 MHz instead
+  of 200, the QPLL runs 1.5..2.5 % slow and wanders, and the host never takes our TS1/TS2. Found with live register
+  writes over JTAG (`../slogic16u3_usb3/host/usb3_drp.py --cable dap`, JTAG_FREQ=2e5 ANY_DEVICE=1).
+- The internal oscillator (~52.8 MHz) is the status clock; the TCK pad reads as a constant in the fabric on this
+  board, so the status block samples GW_JTAG's tck_o (`JTAG_TCK_O`, default here).
+- `LA=1`: `src/slogic32u3/la_s32.v` + `rtl/la` LaCore with NG = 4 (groups A..D = CH0..31, 8 channels each),
+  IDES8 at 800 MS/s from a 400 MHz PLL on pclk, CH0..31 as SSTL33_I against the bank VREFs (E5 / B13 / G13 / H11),
+  threshold PWM on F15 (inverted on the board: driven inverted, register 0x10 = threshold ~6.6 V x duty). The
+  clock input of each group is its own CH7 (CH7 / 15 / 23 / 31). Host: `../slogic16u3_la/host/la_stream.c`
+  (`-a`..`-d`, `-T`). 2026-12-24: pclk 124.2 MHz (-0.05 ns on one USB setup path), sclk 112.8 MHz, logic 31 %;
+  `la_stream -T` 24 of 24 PASS (100 MS/s x 32 ch, 200 x 16, 400 x 8, 800 x 4: 400.6 MB/s), the Pico's 125 kHz PWM on
+  CH24..31 reads period 6400 samples at 800 MS/s and duty (k + 1) / 9 on CH24 + k.
+- Diagnostics used in the bring-up (`FMEAS`, `CLK_HUNT`, `SSC_MON`, `REFMON`, `P9_*`, `GPIO_REF`, `DRV_PINS`,
+  `DDR_HIGH`, `FFE`, `REF_MHZ` pPfN entries): see `Makefile` / `project.tcl`.

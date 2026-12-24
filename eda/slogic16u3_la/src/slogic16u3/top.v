@@ -229,7 +229,7 @@ module top (
         .i_reg_wr(reg_wr), .i_reg_addr(reg_addr), .i_reg_wdata(reg_wdata), .o_reg_rdata(reg_rdata),
         .o_tvalid(la_tvalid), .o_tdata(la_tdata), .o_tlast(la_tlast), .i_tready(la_tready),
         .o_pwm(la_pwm), .o_active(la_active), .i_salive(slock_s[2]),
-        .i_sclk(sclk), .i_srst(srst), .i_raw_a(raw_a), .i_raw_b(raw_b), .i_ck_a(ck_a), .i_ck_b(ck_b));
+        .i_sclk(sclk), .i_srst(srst), .i_raw({raw_b, raw_a}), .i_ck({ck_b, ck_a}));
     assign vref_pwm = la_pwm;
     assign led_r = la_active;
 

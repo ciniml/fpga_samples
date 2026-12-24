@@ -4,7 +4,9 @@
 // LaCore end to end: registers -> capture -> host stream, checked sample by sample against a model
 // of the test patterns (PRBS15 / PRBS17 with the test clock) and of pin patterns driven here.
 `timescale 1ns/1ps
-module la_core_test_body #(parameter RUN = 0) ();
+// NG = 4: groups C / D too (test patterns: PRBS15 / PRBS17 inverted), the 2-group cases first, then 4-group ones.
+module la_core_test_body #(parameter RUN = 0, parameter NG = 2) ();
+    localparam NEVB = 1 + NG / 2;
     logic uclk = 0, sclk = 0, urst = 1, srst = 1;
     always #4 uclk = ~uclk;           // 125 MHz
     always #5 sclk = ~sclk;           // 100 MHz
@@ -12,13 +14,16 @@ module la_core_test_body #(parameter RUN = 0) ();
     logic reg_wr = 0; logic [7:0] reg_addr = 0; logic [15:0] reg_wdata = 0; logic [31:0] reg_rdata;
     logic tvalid, tlast, tready = 0; logic [31:0] tdata;
     logic pwm, active;
-    logic [63:0] raw_a = 0, raw_b = 0; logic [7:0] ck_a = 0, ck_b = 0;
+    logic [63:0] raw[4]; logic [7:0] ck[4];
+    initial for (int g = 0; g < 4; g++) begin raw[g] = 0; ck[g] = 0; end
+    logic [NG-1:0][63:0] raw_p; logic [NG-1:0][7:0] ck_p;
+    always_comb for (int g = 0; g < NG; g++) begin raw_p[g] = raw[g]; ck_p[g] = ck[g]; end
 
-    LaCore #(.FIFO_AW(6), .BLK(16), .TIMEOUT(300)) dut (
+    LaCore #(.NG(NG), .FIFO_AW(6), .BLK(16), .TIMEOUT(300)) dut (
         .i_uclk(uclk), .i_urst(urst), .i_reg_wr(reg_wr), .i_reg_addr(reg_addr), .i_reg_wdata(reg_wdata),
         .o_reg_rdata(reg_rdata), .o_tvalid(tvalid), .o_tdata(tdata), .o_tlast(tlast), .i_tready(tready),
         .o_pwm(pwm), .o_active(active), .i_salive(1'b1),
-        .i_sclk(sclk), .i_srst(srst), .i_raw_a(raw_a), .i_raw_b(raw_b), .i_ck_a(ck_a), .i_ck_b(ck_b));
+        .i_sclk(sclk), .i_srst(srst), .i_raw(raw_p), .i_ck(ck_p));
 
     int errors = 0;
     string stage = "";
@@ -47,17 +52,18 @@ module la_core_test_body #(parameter RUN = 0) ();
     end
 
     // ---------------------------------------------------------------- pin patterns (sclk)
-    // pin mode: every sample of a group is a running counter (CH0..7 = counter bits); the clock
-    // input of each group is a square wave of half period ck_half (low first) on the same counter
+    // pin mode: every sample of group g is a running counter times pmul[g] (CH = counter bits); the
+    // clock input of each group is a square wave of half period ck_half (low first) on the same counter
     int unsigned pin_k = 0;
-    int ck_half_a = 8, ck_half_b = 4;   // (at most one used edge per word)
+    int ck_half[4] = '{8, 4, 16, 8};    // (at most one used edge per word)
+    int pmul[4] = '{1, 3, 5, 7}, pinv[4] = '{1, 171, 205, 183};   // and their inverses mod 256
     always @(posedge sclk) begin
         for (int i = 0; i < 8; i++) begin
             int unsigned k = pin_k + i;
-            raw_a[i*8 +: 8] <= 8'(k);
-            raw_b[i*8 +: 8] <= 8'(k * 3);
-            ck_a[i] <= (k / ck_half_a) & 1;
-            ck_b[i] <= (k / ck_half_b) & 1;
+            for (int g = 0; g < 4; g++) begin
+                raw[g][i*8 +: 8] <= 8'(k * pmul[g]);
+                ck[g][i] <= (k / ck_half[g]) & 1;
+            end
         end
         pin_k <= pin_k + 8;
     end
@@ -93,19 +99,20 @@ module la_core_test_body #(parameter RUN = 0) ();
 
     // ---------------------------------------------------------------- stream parsing
     // (module-level state: Verilator takes only plain variables as ref arguments)
-    logic [31:0] sw[2][$];
-    int s_started[2], s_ended[2], s_nseq[2], s_seqerr[2];
-    logic [63:0] s_sbeat[2], s_ebeat[2];
-    int s_ntrig; longint s_tpos; longint s_tcnt[2];
+    logic [31:0] sw[4][$];
+    int s_started[4], s_ended[4], s_nseq[4], s_seqerr[4];
+    logic [63:0] s_sbeat[4], s_ebeat[4];
+    int s_ntrig; longint s_tpos; longint s_tcnt[4];
     function automatic void parse(input int capid);
         int i = 0;
-        for (int g = 0; g < 2; g++) begin
+        for (int g = 0; g < 4; g++) begin
             sw[g].delete(); s_started[g] = 0; s_ended[g] = 0; s_nseq[g] = 0; s_seqerr[g] = 0; s_sbeat[g] = 0; s_ebeat[g] = 0;
+            s_tcnt[g] = -1;
         end
-        s_ntrig = 0; s_tpos = -1; s_tcnt[0] = -1; s_tcnt[1] = -1;
+        s_ntrig = 0; s_tpos = -1;
         while (i < rxq.size()) begin
-            logic [31:0] h = rxq[i]; int ty = h[31:28], s = h[26], len = h[15:0];
-            if (h[27] || h[25:24] != 0 || i + len >= rxq.size() + 1) begin
+            logic [31:0] h = rxq[i]; int ty = h[31:28], s = h[27:26], len = h[15:0];
+            if (s >= NG || h[25:24] != 0 || i + len >= rxq.size() + 1) begin
                 fail($sformatf("bad header %08x at %0d of %0d", h, i, rxq.size())); return;
             end
             if (ty == 4 || ty == 5) begin
@@ -120,10 +127,10 @@ module la_core_test_body #(parameter RUN = 0) ();
                 s_nseq[s]++;
                 for (int k = 1; k <= len; k++) sw[s].push_back(rxq[i + k]);
             end else if (ty == 6) begin
-                if (len != 4 || s != 0) fail($sformatf("TRIG header %08x", h));
+                if (len != 2 * NEVB || s != 0) fail($sformatf("TRIG header %08x", h));
                 if (h[23:16] != capid) fail($sformatf("TRIG capture id %0d", h[23:16]));
                 s_ntrig++; s_tpos = {rxq[i+2], rxq[i+1]} & 48'hFFFF_FFFF_FFFF;
-                s_tcnt[0] = rxq[i+3]; s_tcnt[1] = rxq[i+4];
+                for (int g = 0; g < NG; g++) s_tcnt[g] = rxq[i+3+g];
             end else fail($sformatf("header type %0d", ty));
             i += len + 1;
         end
@@ -139,7 +146,7 @@ module la_core_test_body #(parameter RUN = 0) ();
     //   mode 0: test patterns, 1: pin counter pattern
     task automatic check_stream(input int g, input cfg_t c, input int mode, input int exp_ovf);
         // (edge clocks: data from sample 8 on, i.e. edges from 8 + skew)
-        longint cnt, nw, kpos = 8 + (c.cmode != 0 ? c.skew : 0); int W = 1 << c.wlog, half, step = g ? 3 : 1;
+        longint cnt, nw, kpos = 8 + (c.cmode != 0 ? c.skew : 0); int W = 1 << c.wlog, half, step = pmul[g];
         if (s_started[g] != 1 || s_ended[g] != 1) begin
             fail($sformatf("group %0d: %0d START %0d END", g, s_started[g], s_ended[g]));
             for (int i = (rxq.size() > 12 ? rxq.size() - 12 : 0); i < rxq.size(); i++) $display("      rx[%0d] %08x", i, rxq[i]);
@@ -153,7 +160,7 @@ module la_core_test_body #(parameter RUN = 0) ();
         nw = ((((cnt + 7) / 8) * 8 * W) + 63) / 64 * 2;
         if (sw[g].size() != nw) fail($sformatf("group %0d: %0d samples but %0d words (expected %0d)", g, cnt, sw[g].size(), nw));
         if (cnt < 16 && exp_ovf == 0) fail($sformatf("group %0d: only %0d samples", g, cnt));
-        half = c.test ? c.thalf : ((c.ck_sel ? !g : g) ? ck_half_b : ck_half_a);
+        half = c.test ? c.thalf : ck_half[c.ck_sel ? g ^ 1 : g];
         begin
             int bad = 0, prev = 0;
             longint dk = (c.cmode == 0) ? c.div : (c.cmode == 3 ? half : 2 * half);
@@ -161,7 +168,7 @@ module la_core_test_body #(parameter RUN = 0) ();
                 longint k = next_pos(c, half, kpos, j);
                 int got = get_sample(g, j, c.wlog), exp;
                 if (mode == 0) begin
-                    exp = (g == 0 ? tab15[k % 32767] : tab17[k % 131071]) & ((1 << W) - 1);
+                    exp = tpat(g, k) & ((1 << W) - 1);
                     if (got != exp) begin bad++; fail($sformatf("group %0d sample %0d (pos %0d): %02x, expected %02x", g, j, k, got, exp)); end
                 end else begin
                     // pin counter (8 channels): consecutive samples step by the sample distance
@@ -172,7 +179,7 @@ module la_core_test_body #(parameter RUN = 0) ();
                     prev = got;
                     if (c.cmode != 0) begin
                         // taken `skew` samples before a clock edge: (counter + skew) is an edge position
-                        int pos = (g ? (got * 171) & 255 : got) + c.skew;   // 171 = 3^-1 mod 256
+                        int pos = ((got * pinv[g]) & 255) + c.skew;
                         int lv = (pos / half) & 1, lp = ((pos - 1) / half) & 1;
                         // (only below the counter wrap, where the clock phase follows the 8-bit value: 256 % (2 half) may be nonzero)
                         if (pin_wrap_ok(half) && pos >= half && pos < 256 &&
@@ -187,18 +194,29 @@ module la_core_test_body #(parameter RUN = 0) ();
         end
     endtask
     function automatic int pin_wrap_ok(int half); return (256 % (2 * half)) == 0; endfunction
+    // the test pattern byte of group g at position k: A / C PRBS15, B / D PRBS17, C / D inverted
+    function automatic byte unsigned tpat(input int g, input longint k);
+        return (g % 2 ? tab17[k % 131071] : tab15[k % 32767]) ^ (g >= 2 ? 8'hFF : 8'h00);
+    endfunction
 
     // one capture: configure, run `clocks` sclk, stop, read everything out, check
     task automatic capture(input string name, input int groups, input cfg_t ca, input cfg_t cb, input int clocks,
                            input int mode, input int ovf_a = 0, input int ovf_b = 0, input int capid = 5,
                            input int expect_trig = 0);
+        cfg_t c[4]; int ovf[4];
+        c[0] = ca; c[1] = cb; c[2] = ca; c[3] = cb; ovf[0] = ovf_a; ovf[1] = ovf_b; ovf[2] = 0; ovf[3] = 0;
+        capture_n(name, groups, c, clocks, mode, ovf, capid, expect_trig);
+    endtask
+    function automatic int gbase(int g); return g < 2 ? 2 + 8 * g : 8'h22 + 8 * (g - 2); endfunction
+    task automatic capture_n(input string name, input int groups, input cfg_t c[4], input int clocks,
+                             input int mode, input int ovf[4], input int capid = 5, input int expect_trig = 0);
         stage = name;
         rxq.delete();
         wr(8'h01, 16'(groups));
-        wr(8'h02, 16'({ca.ck_sel[0], ca.skew[2:0], ca.test[0], ca.cmode[1:0], ca.wlog[1:0]}));
-        wr(8'h03, ca.div[15:0]); wr(8'h04, 16'(ca.div[23:16])); wr(8'h05, 16'(ca.thalf));
-        wr(8'h0A, 16'({cb.ck_sel[0], cb.skew[2:0], cb.test[0], cb.cmode[1:0], cb.wlog[1:0]}));
-        wr(8'h0B, cb.div[15:0]); wr(8'h0C, 16'(cb.div[23:16])); wr(8'h0D, 16'(cb.thalf));
+        for (int g = 0; g < NG; g++) begin
+            wr(8'(gbase(g)), 16'({c[g].ck_sel[0], c[g].skew[2:0], c[g].test[0], c[g].cmode[1:0], c[g].wlog[1:0]}));
+            wr(8'(gbase(g) + 1), c[g].div[15:0]); wr(8'(gbase(g) + 2), 16'(c[g].div[23:16])); wr(8'(gbase(g) + 3), 16'(c[g].thalf));
+        end
         repeat (4) @(posedge uclk);
         wr(8'h00, 16'(capid << 8) | 16'h1);
         repeat (clocks) @(posedge sclk);
@@ -221,27 +239,29 @@ module la_core_test_body #(parameter RUN = 0) ();
         ncap++;
         parse(capid);
         $display("    state: fe %0d/%0d pk %0d/%0d wempty %b level %0d/%0d qv %b framer %0d tmo %0d/%0d",
-                 dut.u_fe_a.state, dut.u_fe_b.state, dut.g_grp[0].u_pk.state, dut.g_grp[1].u_pk.state,
+                 dut.g_grp[0].u_fe.state, dut.g_grp[1].u_fe.state, dut.g_grp[0].u_pk.state, dut.g_grp[1].u_pk.state,
                  dut.wempty, dut.q_level[0], dut.q_level[1], dut.q_tvalid, dut.u_framer.state, dut.u_framer.tmo[0], dut.u_framer.tmo[1]);
-        for (int g = 0; g < 2; g++) begin
-            if (groups & (1 << g)) check_stream(g, g ? cb : ca, mode, g ? ovf_b : ovf_a);
+        for (int g = 0; g < NG; g++) begin
+            if (groups & (1 << g)) check_stream(g, c[g], mode, ovf[g]);
             else if (s_started[g] || sw[g].size()) fail($sformatf("group %0d disabled but sent data", g));
         end
         if (!expect_trig && s_ntrig) fail($sformatf("unexpected TRIG block (pos %0d)", s_tpos));
-        $display("  %-28s A %0d samples, B %0d samples, %0d words, errors so far %0d", name,
-                 s_ebeat[0][47:0], s_ebeat[1][47:0], rxq.size(), errors);
+        $display("  %-28s A %0d, B %0d, C %0d, D %0d samples, %0d words, errors so far %0d", name,
+                 s_ebeat[0][47:0], s_ebeat[1][47:0], s_ebeat[2][47:0], s_ebeat[3][47:0], rxq.size(), errors);
     endtask
 
     // ---------------------------------------------------------------- hardware trigger
     // condition as LaTrig takes it; the 16-bit sample at position k of the test patterns
-    typedef struct { logic [15:0] mc, vc; int esel, etype, holdoff, post, astop; } trig_t;
-    function automatic logic [15:0] tsample(input longint k);
-        return {tab17[k % 131071], tab15[k % 32767]};
+    typedef struct { logic [31:0] mc, vc; int esel, etype, holdoff, post, astop; } trig_t;
+    function automatic logic [31:0] tsample(input longint k);
+        logic [31:0] v = 0;
+        for (int g = 0; g < NG; g++) v[g*8 +: 8] = tpat(g, k);
+        return v;
     endfunction
     function automatic longint trig_expect(input trig_t t, input longint limit);
         longint k0 = 8 * (t.holdoff > 1 ? t.holdoff : 1);
         for (longint k = k0; k < limit; k++) begin
-            logic [15:0] c = tsample(k), p = tsample(k - 1);
+            logic [31:0] c = tsample(k), p = tsample(k - 1);
             logic ec = c[t.esel], ep = p[t.esel];
             if (((c ^ t.vc) & t.mc) == 0 &&
                 (t.etype == 0 || (t.etype[0] && !ep && ec) || (t.etype[1] && ep && !ec))) return k;
@@ -250,7 +270,8 @@ module la_core_test_body #(parameter RUN = 0) ();
     endfunction
     task automatic trig_cfg(input int en, input trig_t t);
         wr(8'h18, 16'({t.astop[0], en[0]}));
-        wr(8'h19, t.mc); wr(8'h1A, t.vc); wr(8'h1B, 16'({t.etype[1:0], t.esel[3:0]}));
+        wr(8'h19, t.mc[15:0]); wr(8'h1A, t.vc[15:0]); wr(8'h1B, 16'({t.esel[4], t.etype[1:0], t.esel[3:0]}));
+        if (NG > 2) begin wr(8'h1C, t.mc[31:16]); wr(8'h1D, t.vc[31:16]); end
         wr(8'h1E, 16'(t.holdoff)); wr(8'h1F, 16'(t.holdoff >> 16));
         wr(8'h20, 16'(t.post)); wr(8'h21, 16'(t.post >> 16));
     endtask
@@ -263,18 +284,26 @@ module la_core_test_body #(parameter RUN = 0) ();
     endfunction
     // a capture of test patterns (both groups) with the trigger: position and counts
     task automatic trig_capture(input string name, input trig_t t, input cfg_t a, input cfg_t b, input int clocks);
+        cfg_t c[4]; c[0] = a; c[1] = b; c[2] = a; c[3] = b;
+        trig_capture_n(name, t, 3, c, clocks);
+    endtask
+    task automatic trig_capture_n(input string name, input trig_t t, input int groups, input cfg_t cc[4], input int clocks);
         longint exp = trig_expect(t, longint'(clocks) * 8);
+        int z[4] = '{0, 0, 0, 0};
+        cfg_t a = cc[0], b = cc[1];
         trig_cfg(1, t);
-        capture(name, 3, a, b, clocks, 0, 0, 0, 7, 1);
+        capture_n(name, groups, cc, clocks, 0, z, 7, 1);
         if (exp < 0) begin
             if (s_ntrig) fail($sformatf("TRIG at %0d, expected none", s_tpos));
         end else if (s_ntrig != 1) fail($sformatf("%0d TRIG blocks, expected one at %0d", s_ntrig, exp));
         else begin
             longint w = exp / 8;
-            longint ca = cnt_before(a, w), cb = cnt_before(b, w);
             if (s_tpos != exp) fail($sformatf("TRIG at %0d, expected %0d", s_tpos, exp));
-            if (s_tcnt[0] != ca || s_tcnt[1] != cb)
-                fail($sformatf("TRIG counts %0d / %0d, expected %0d / %0d", s_tcnt[0], s_tcnt[1], ca, cb));
+            // (a disabled group's count is left over from an earlier capture: not checked)
+            for (int g = 0; g < NG; g++) if (groups & (1 << g)) begin
+                longint e = cnt_before(cc[g], w);
+                if (s_tcnt[g] != e) fail($sformatf("TRIG count of group %0d: %0d, expected %0d", g, s_tcnt[g], e));
+            end
             if (t.astop) begin
                 // ends post words after the trigger word (plus the pipeline): A's samples stop there
                 longint last = 8 + (s_ebeat[0][47:0] - 1) * a.div, stopw = w + t.post + 1;
@@ -292,7 +321,7 @@ module la_core_test_body #(parameter RUN = 0) ();
         repeat (5) @(posedge uclk); urst = 0;
         repeat (5) @(posedge sclk); srst = 0;
         repeat (5) @(posedge uclk);
-        stage = "id"; rd(8'h00, v); if (v != 32'h02004C41) fail($sformatf("id %08x", v));
+        stage = "id"; rd(8'h00, v); if (v != (NG == 2 ? 32'h02004C41 : 32'h02004C41 | (NG << 16))) fail($sformatf("id %08x", v));
 
         // test patterns, internal clock
         a = '{cmode: 0, wlog: 2, skew: 0, test: 1, div: 1, thalf: 4, ck_sel: 0};
@@ -361,6 +390,40 @@ module la_core_test_body #(parameter RUN = 0) ();
         t = '{mc: 16'h0000, vc: 16'h0000, esel: 8, etype: 1, holdoff: 40, post: 0, astop: 0};
         trig_capture("trig, edge clocks", t, a, b, 400);
 
+        if (NG == 4) begin
+            cfg_t c[4]; int z[4] = '{0, 0, 0, 0}, o[4];
+            // four groups, test patterns: 4 x 2ch 400 MS/s, mixed widths and rates
+            for (int g = 0; g < 4; g++) c[g] = '{cmode: 0, wlog: 1, skew: 0, test: 1, div: 2, thalf: 4, ck_sel: 0};
+            capture_n("ABCD 2ch div2", 15, c, 300, 0, z);
+            c[0].wlog = 0; c[0].div = 4; c[1].wlog = 3; c[1].div = 16; c[2].wlog = 2; c[2].div = 8; c[3].wlog = 3; c[3].div = 9;
+            capture_n("ABCD mixed", 15, c, 600, 0, z, 11);
+            c[2] = '{cmode: 0, wlog: 3, skew: 0, test: 1, div: 2, thalf: 4, ck_sel: 0};
+            capture_n("C only 8ch div2", 4, c, 300, 0, z);
+            c[3] = '{cmode: 0, wlog: 2, skew: 0, test: 1, div: 1, thalf: 4, ck_sel: 0};
+            capture_n("D only 4ch div1", 8, c, 300, 0, z);
+            capture_n("B + D", 10, c, 300, 0, z);
+            // test clocks on C / D
+            c[2] = '{cmode: 1, wlog: 3, skew: 2, test: 1, div: 1, thalf: 4, ck_sel: 0};
+            c[3] = '{cmode: 3, wlog: 2, skew: 5, test: 1, div: 1, thalf: 8, ck_sel: 0};
+            capture_n("C rise 100M / D both 50M", 12, c, 400, 0, z);
+            // pins: every group, C on its own clock, D on C's
+            ready_pct = 70;
+            c[0] = '{cmode: 0, wlog: 3, skew: 0, test: 0, div: 8, thalf: 1, ck_sel: 0};
+            c[1] = '{cmode: 0, wlog: 3, skew: 0, test: 0, div: 16, thalf: 1, ck_sel: 0};
+            c[2] = '{cmode: 1, wlog: 3, skew: 2, test: 0, div: 1, thalf: 1, ck_sel: 0};
+            c[3] = '{cmode: 2, wlog: 3, skew: 1, test: 0, div: 1, thalf: 1, ck_sel: 1};
+            capture_n("pins ABCD / C rise / D on C fall", 15, c, 400, 1, z);
+            ready_pct = 100;
+            // trigger over CH16..31
+            for (int g = 0; g < 4; g++) c[g] = '{cmode: 0, wlog: 1, skew: 0, test: 1, div: 4, thalf: 4, ck_sel: 0};
+            c[3].div = 2;
+            t = '{mc: 32'h0081_0000, vc: 32'h0001_0000, esel: 27, etype: 1, holdoff: 10, post: 0, astop: 0};
+            trig_capture_n("trig CH27 rise, CH16 1, CH23 0", t, 15, c, 400);
+            t = '{mc: 32'h8000_0001, vc: 32'h8000_0000, esel: 18, etype: 2, holdoff: 0, post: 0, astop: 0};
+            trig_capture_n("trig CH18 fall, CH31 1, CH0 0", t, 15, c, 400);
+            t = '{mc: 32'h0000_0000, vc: 32'h0000_0000, esel: 31, etype: 3, holdoff: 25, post: 20, astop: 1};
+            trig_capture_n("trig CH31 either + auto stop", t, 13, c, 2000);
+        end
         if (errors == 0) begin $display("la_core: PASS"); $finish; end
         else $fatal(1, "la_core: FAIL (%0d errors)", errors);
     end

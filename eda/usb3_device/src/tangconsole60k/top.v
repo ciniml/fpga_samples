@@ -29,6 +29,10 @@ module top (
 `ifdef DDR_HIGH
     , output wire [23:0] ddr_hi   // the 24 bank 8/9 balls the factory firmware holds high (DDR3 address / command?)
 `endif
+`ifdef SLOGIC_LA
+    , input wire [31:0] la_ch     // LA CH0..31 (SSTL33_I against the bank VREFs E5 / B13 / G13 / H11, project.tcl LA=1)
+    , output wire vref_pwm        // F15: threshold PWM -> (inverted on the board) RC -> the bank VREFs
+`endif
 `ifdef P9_DIFF
     , input wire clk_p9_p, input wire clk_p9_n   // P9 / N9 (GCLKT_15 / GCLKC_15) as a differential input
 `elsif P9_IN
@@ -481,6 +485,7 @@ module top (
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
     wire epw_valid, epw_ready; wire [31:0] epw_data;
+    wire reg_wr; wire [7:0] reg_addr; wire [15:0] reg_wdata; wire [31:0] reg_rdata;   // vendor requests 0x03 / 0x04 (SLOGIC_LA)
 
 `ifdef GEN2_PHY
     // pclk is 156.25 MHz at Rate 1 (the LTSSM's microsecond base)
@@ -603,8 +608,13 @@ module top (
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
         .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata), .o_dpp_data64(),
         .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(dbg_event), .o_dbg_strobe(dbg_strobe), .o_dbg_state(dbg_state),
+`ifdef SLOGIC_LA
+        .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h04}),
+        .o_reg_wr(reg_wr), .o_reg_addr(reg_addr), .o_reg_wdata(reg_wdata), .i_reg_rdata(reg_rdata),
+`else
         .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h03}),
         .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),
+`endif
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
         .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
@@ -687,12 +697,25 @@ module top (
         if (prbs_mode && !prbs_mode_d) begin prbs_s <= 15'h7FFF; prbs_w <= prbs15_word(15'h7FFF); end
         else if (prbs_mode && epw_ready) begin prbs_s <= prbs15_adv32(prbs_s); prbs_w <= prbs15_word(prbs15_adv32(prbs_s)); end
     end
+`ifdef SLOGIC_LA
+    // EP1 IN word input: the logic analyzer stream, or the PRBS source while the vendor register is 1
+    wire la_dw_valid; wire [31:0] la_dw_data; wire la_dw_ready = epw_ready && !prbs_mode;
+    assign epw_valid   = prbs_mode ? prbs_mode_d : la_dw_valid;
+    assign epw_data    = prbs_mode ? prbs_w : la_dw_data;
+`else
     assign epw_valid   = prbs_mode && prbs_mode_d;   // (not in the clock that restarts it)
     assign epw_data    = prbs_w;
+`endif
     assign ep_tx_valid = prbs_mode ? 1'b0 : ep_rx_valid;
     assign ep_tx_data  = ep_rx_data;
     assign ep_rx_ready = prbs_mode ? 1'b1 : ep_tx_ready;
 
+`ifdef SLOGIC_LA
+    // ---------------------------------------------------------------- logic analyzer (src/slogic32u3/la_s32.v)
+    la_s32 u_la (.pclk(pclk), .prst(prst), .la_ch(la_ch), .vref_pwm(vref_pwm),
+        .reg_wr(reg_wr), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata),
+        .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready), .active(), .s_lock(), .srst());
+`endif
     // ---------------------------------------------------------------- statistics (pclk)
     reg [15:0] cnt_u0 = 16'd0, cnt_hp = 16'd0, cnt_reset = 16'd0, cnt_dpp_err = 16'd0, cnt_physt = 16'd0;
     reg [31:0] cnt_bytes = 32'd0;

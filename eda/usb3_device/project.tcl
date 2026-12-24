@@ -101,6 +101,14 @@ if {[info exists ::env(EI_RAW)] && $::env(EI_RAW) ne ""} { append defs "`define 
 if {[info exists ::env(FORCE_LFPS)] && $::env(FORCE_LFPS) eq "1"} { append defs "`define FORCE_LFPS\n" }
 if {[info exists ::env(LFPS_BURST)] && $::env(LFPS_BURST) eq "1"} { append defs "`define LFPS_BURST\n" }
 if {[info exists ::env(FD_PD)] && $::env(FD_PD) ne ""} { append defs "`define FD_PD 2'd$::env(FD_PD)\n" }
+# LA=1 (SLogic32U3): the logic analyzer (src/slogic32u3/la_s32.v + rtl/la), CH0..31 as SSTL33_I against the bank VREFs
+set LA [expr {$TARGET eq "slogic32u3" && [info exists ::env(LA)] && $::env(LA) eq "1"}]
+if {$LA} {
+    if {$FMEAS} { error "LA=1 uses CH0 / CH24 / F15 as FMEAS does: not together" }
+    append defs "`define SLOGIC_LA\n"
+    if {[info exists ::env(LA_TIMEOUT)] && $::env(LA_TIMEOUT) ne ""} { append defs "`define LA_TIMEOUT $::env(LA_TIMEOUT)\n" }
+    set_option -use_mspi_as_gpio 1   ;# G13 (bank 4 VREF) and G14 (CH15) are MSPI D01 / D02
+}
 set GPIO_REF [expr {$TARGET eq "slogic32u3" && [info exists ::env(GPIO_REF)] && $::env(GPIO_REF) eq "1"}]
 if {$GPIO_REF} { append defs "`define GPIO_REF\n"; if {!$OSC_P9 && !$P9_MON} { append defs "`define P9_IN\n" } }
 set fh [open defines_gen.v w]; puts -nonewline $fh $defs; close $fh
@@ -164,8 +172,26 @@ if {$OWNPHY} {
 }
 set GW_JTAG_V [file normalize [file join [file dirname [info nameofexecutable]] .. data ipcores gw_jtag.v]]
 add_file -type verilog $GW_JTAG_V
+if {$LA} {
+    add_file -type verilog [file normalize ${SRC_DIR}/la_s32.v]
+    add_file -type verilog [file normalize ${SRC_DIR}/../../../slogic16u3_la/src/slogic16u3/pll_la400.v]
+    foreach f {la_pkg la_afifo la_front la_packer la_framer la_trig la_slice la_core} { add_file -type verilog [file normalize ${RTL_DIR}/la/${f}.sv] }
+}
 if {$TARGET eq "slogic32u3"} {
     set fh [open [file normalize pins_extra.cst] w]
+    if {$LA} {
+        # LA channel balls and banks from the pin probe's list (eda/slogic16u3_probe/src/slogic32u3/pins.csv)
+        array set vref {1 E5 2 B13 4 G13 5 H11}
+        foreach b [array names vref] { puts $fh "USE_VREF_DRIVER vref_b$b $vref($b);" }
+        set pf [open [file normalize ${SRC_DIR}/../../../slogic16u3_probe/src/slogic32u3/pins.csv] r]; set n 0
+        foreach line [split [read $pf] "\n"] {
+            if {![regexp {^([A-Z][0-9]+),CH([0-9]+),la,.*bank([0-9]+)} $line -> ball ch bank]} continue
+            puts $fh "IO_LOC \"la_ch\[$ch\]\" $ball;\nIO_PORT \"la_ch\[$ch\]\" IO_TYPE=SSTL33_I VREF=vref_b$bank;"; incr n
+        }
+        close $pf
+        if {$n != 32} { error "LA: $n channel rows in pins.csv (32 expected)" }
+        puts $fh "IO_LOC \"vref_pwm\" F15;\nIO_PORT \"vref_pwm\" IO_TYPE=LVCMOS33 DRIVE=8;"
+    }
     if {$DDR_HIGH} {
         set i 0
         foreach b {K8 K10 L6 L7 L8 M9 M10 M11 N1 N2 N7 N9 N10 N11 N12 P1 P2 P11 P13 R2 R10 R12 R13 R14} {
@@ -205,6 +231,12 @@ if {$OWNPHY} {
     if {[info exists ::env(REFMON)] && $::env(REFMON) eq "rx"} {
         # the receive clock net is renamed by the monitor assignment: left unconstrained in this diagnostic build
         set sdc [regsub -line {^create_clock -name rx_clk .*$} $sdc ""]; set sdc [string map [list { -group [get_clocks {rx_clk}]} {}] $sdc]
+    }
+    if {$LA} {
+        # LaCore: sclk 100 MHz / fclk 400 MHz from pclk's PLL; they meet pclk only through LaCore's FIFOs and synchronisers
+        append sdc "\ncreate_clock -name sclk -period 10 -waveform {0 5} \[get_nets {u_la/sclk}\]\ncreate_clock -name fclk -period 2.5 -waveform {0 1.25} \[get_nets {u_la/fclk}\]\n"
+        append sdc "set_clock_groups -asynchronous -group \[get_clocks {sclk fclk}\] -group \[get_clocks {pclk rx_clk drp_clk sys_clk tck}\]\n"
+        append sdc "report_timing -setup -max_paths 30 -max_common_paths 1 -from_clock \[get_clocks {pclk}\] -to_clock \[get_clocks {pclk}\]\nreport_timing -setup -max_paths 30 -max_common_paths 1 -from_clock \[get_clocks {sclk}\] -to_clock \[get_clocks {sclk}\]\n"
     }
     if {$OSC_P9} { set sdc [regsub -line {^create_clock -name sys_clk .*$} $sdc ""]; set sdc [string map [list { -group [get_clocks {sys_clk}]} {}] $sdc] }
     if {$OSC_P9 || $P9_MON} { append sdc "\ncreate_clock -name clk_p9 -period 5 -waveform {0 2.5} \[get_[expr {$P9_DIFF ne "" ? "nets" : "ports"}] {clk_p9}\]\nset_clock_groups -asynchronous -group \[get_clocks {clk_p9}\] -group \[get_clocks {pclk}\] -group \[get_clocks {tck}\]\n" }   ;# the quad life clock (NOARB: dbg_drp_clk is a plain assign of it, kept by that name)

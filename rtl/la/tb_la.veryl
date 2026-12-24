@@ -15,3 +15,10 @@ module la_core_test;
     la_core_test_body #(.RUN(1)) body();
 endmodule
 }}}
+
+#[test(la_core_test4)]
+embed (inline) sv{{{
+module la_core_test4;
+    la_core_test_body #(.RUN(1), .NG(4)) body();
+endmodule
+}}}
