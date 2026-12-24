@@ -106,10 +106,14 @@ fn get_cpu_id() -> u32 {
     }
 }
 
+/// Status code in cpu_io_out[23:0]. Bits 27:24 are the Type-C board
+/// GPIOs (typec_gpio: EN, POL, VBUS_EN, AMSEL) and are kept: clobbering
+/// them after video-on cut VBUS on the pmod_dp TypeC board (2026-12-25).
 fn write_system_out(value: u32) {
     unsafe {
         if let Some(system) = SYSTEM.as_mut() {
-            system.out.write(|w| w.bits(value));
+            let keep = system.out.read().bits() & (0xF << 24);
+            system.out.write(|w| w.bits((value & !(0xF << 24)) | keep));
         }
     }
 }
@@ -590,29 +594,10 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     vid.set_rate(6, 1, 1);
     vid.setup_and_enable(&cfg);
     println!("[SRC] video on");
-    // Keep-alive experiment: both prior runs died within the first
-    // ~1 s AUX-quiet gap after video-on while surviving any span of
-    // 50 ms-spaced polling (VBUS solid throughout). Hammer for ~10 s
-    // at 50 ms; print every 20th sample, changes, and timeouts.
-    #[cfg(feature = "typec")]
-    {
-        let mut pv = [0u8; 6];
-        for i in 0..200u32 {
-            for _ in 0..450_000 {
-                unsafe { core::arch::asm!("nop") };
-            }
-            let mut st = [0u8; 6];
-            match dpcd::read_block(aux, dpcd::SINK_COUNT, &mut st) {
-                Ok(_) => {
-                    if st != pv || i % 20 == 0 {
-                        println!("[SRC] V{} {:02X?}", i, st);
-                    }
-                    pv = st;
-                }
-                Err(e) => println!("[SRC] V{} {:?}", i, e),
-            }
-        }
-    }
+    // (The 2026-08 keep-alive experiment, ~27 s of 50 ms DPCD polls
+    // right after video-on, is gone: it never ran the PD engine, and on
+    // the pmod_dp TypeC board the glasses went silent on AUX and CC
+    // ~20 s into it. The monitor loop below polls both every 100 ms.)
 
     // Encode iteration counts in upper bits of cpu_io_out and signal done.
     let v = 0x0000_0001
