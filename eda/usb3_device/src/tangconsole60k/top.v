@@ -4,6 +4,65 @@
 // Ported from eda/slogic16u3_usb3 (the configuration proven on the SLogic16U3): same PHY handling,
 // EP1 loopback / PRBS source, JTAG ER1 status + ER2 PIPE trace for the host scripts, plus a UART status line.
 `default_nettype none
+`ifdef SLOGIC32U3
+// SLogic32U3 (GW5AT-LV60UG225C2/I1, TARGET=slogic32u3): no fabric clock pin is known yet, so the status /
+// JTAG clock is the internal oscillator (~51.7 MHz on the GW5AT-15 with FREQ_DIV 4); no UART, no USB 2 pins.
+module top (
+    input  wire tck_pad_i,     // JTAG (8-pin connector)
+    input  wire tms_pad_i,
+    input  wire tdi_pad_i,
+    output wire tdo_pad_o
+`ifdef DBG_PINS
+    , output wire [3:0] dbg_o  // SLogic32U3 LA port 2 CH16..CH19 (H15 J15 H12 J14): read back with JTAG SAMPLE
+`endif
+`ifdef CLK_HUNT
+    , input wire [4:0] ch_p, input wire [4:0] ch_n   // GCLK pairs H5/H6 K5/J5 K4/K3 M5/L5 N8/M8 (TLVDS_IBUF): where is the 200 MHz oscillator?
+    , input wire clk_p9h                             // P9 (single-ended)
+`endif
+`ifdef FMEAS
+    , input wire [1:0] fm_in      // CH0 (E8) / CH24 (K13): the Pico's crystal-timed 125 kHz ID PWM (rust-dap slogic-pwm-id)
+    , output wire vth_pwm         // F15: threshold PWM, duty 3/4 -> about 1.65 V (VREF ~0.8 V on the divided input)
+`endif
+`ifdef DRV_PINS
+    , output wire [2:0] drv_o     // G11 / F11 / G15 (bank 3): G11 is driven high by the factory app (DRV_PINS=<G11><F11><G15>)
+`endif
+`ifdef DDR_HIGH
+    , output wire [23:0] ddr_hi   // the 24 bank 8/9 balls the factory firmware holds high (DDR3 address / command?)
+`endif
+`ifdef P9_DIFF
+    , input wire clk_p9_p, input wire clk_p9_n   // P9 / N9 (GCLKT_15 / GCLKC_15) as a differential input
+`elsif P9_IN
+    , input wire clk_p9        // P9 (GCLKT_15): toggles in every build, the board's oscillator?
+`endif
+);
+    wire sys_clk;
+`ifdef DRV_PINS
+    assign drv_o = `DRV_PINS;
+`endif
+`ifdef FMEAS
+    reg [7:0] vth_cnt = 8'd0;
+    always @(posedge sys_clk) vth_cnt <= vth_cnt + 8'd1;
+    assign vth_pwm = vth_cnt < 8'd192;
+`endif
+`ifdef DDR_HIGH
+    assign ddr_hi = {24{1'b1}};
+`endif
+`ifdef P9_DIFF
+    wire clk_p9;
+    TLVDS_IBUF u_p9 (.I(clk_p9_p), .IB(clk_p9_n), .O(clk_p9));
+`endif
+`ifdef OSC_P9
+    reg [1:0] p9_div = 2'd0;
+    always @(posedge clk_p9) p9_div <= p9_div + 2'd1;
+    assign sys_clk = p9_div[1];
+`else
+    OSCA #(.FREQ_DIV(4)) u_osc (.OSCOUT(sys_clk), .OSCEN(1'b1));
+`endif
+    wire uart_tx;
+    wire uart_rx = 1'b1;
+    wire usb_dp = 1'b0, usb_dm = 1'b0;
+    wire osc = sys_clk;
+`else
 module top (
     input  wire sys_clk,       // 50 MHz
     input  wire tck_pad_i,     // JTAG (BL616 debugger): GW_JTAG ER1/ER2 status and trace
@@ -16,11 +75,20 @@ module top (
     input  wire usb_dm         // an unused pin would get Gowin's default weak pull-up and fight the pull-downs
 );
     wire osc = sys_clk;   // status / JTAG clock (50 MHz; the SLogic used its ~51.7 MHz oscillator)
+`endif
 
     // ---------------------------------------------------------------- reset
     reg [7:0] rst_cnt = 0;
     wire rst = rst_cnt != 8'hFF;
     always @(posedge sys_clk) if (rst) rst_cnt <= rst_cnt + 1;
+`ifdef DBG_PINS
+    // {pclk / 2^25, phy_resetn, !rst, sys_clk / 2^24}: is the fabric running at all?
+    reg [24:0] dbg_osc_cnt = 25'd0, dbg_pclk_cnt = 25'd0;
+    always @(posedge sys_clk) dbg_osc_cnt <= dbg_osc_cnt + 25'd1;
+    always @(posedge pclk) dbg_pclk_cnt <= dbg_pclk_cnt + 25'd1;
+    wire [3:0] jtag_seen;
+    assign dbg_o = jtag_seen;   // {ER1 shift, en1 && sdc, en1, TCK edge} seen (osc / pclk / reset were alive, 2026-12-24)
+`endif
 
     // MS5351: programmed by the BL616 (its console: Ctrl+X Ctrl+C, `pll_clk`), not from the FPGA.
     // Defaults: CLK0/CLK1 125 MHz (CLK1 inverted) = SerDes REFCLK1, CLK2 27 MHz.
@@ -191,12 +259,31 @@ module top (
     // UPAR diagnostics (TAG=upar build): life clock / DRP clock frequency and PHY<->quad register traffic
     wire dbg_life_clk, dbg_drp_clk; wire [8:0] dbg_upar;
     reg [3:0] ldiv = 4'd0 /* synthesis syn_preserve=1 */; always @(posedge dbg_life_clk) ldiv <= ldiv + 4'd1;
-    reg [3:0] ddiv = 4'd0 /* synthesis syn_preserve=1 */; always @(posedge dbg_drp_clk) ddiv <= ddiv + 4'd1;
+    reg [3:0] ddiv = 4'd0 /* synthesis syn_preserve=1 */;
+`ifdef RX_MON
+    always @(posedge pclk) ddiv <= ddiv + 4'd1;     // RX_MON: pclk in the drp_clk counter, both counters gated (below)
+`elsif P9_MON
+    always @(posedge clk_p9) ddiv <= ddiv + 4'd1;   // SLogic32U3: P9's frequency in the drp_clk counter
+`else
+    always @(posedge dbg_drp_clk) ddiv <= ddiv + 4'd1;
+`endif
     reg [2:0] lds = 3'd0, dds = 3'd0; reg [17:0] lgate = 18'd0; reg [15:0] ln = 16'd0 /* synthesis syn_preserve=1 */, lf = 16'd0, dn = 16'd0 /* synthesis syn_preserve=1 */, df = 16'd0;
+`ifdef RX_MON
+    reg rxm_p = 1'b0;
+    reg [2:0] rxm_s = 3'd0;   // rxm_p: below, after ltssm_state
+    always @(posedge osc) rxm_s <= {rxm_s[1:0], rxm_p};
+`endif
     always @(posedge osc) begin
         lds <= {lds[1:0], ldiv[3]}; dds <= {dds[1:0], ddiv[3]}; lgate <= lgate + 18'd1;
+`ifdef RX_MON
+        // one-shot: both counts run only while the lane follows the partner (Polling.Active / Configuration with
+        // valid data) and stop when the receive clock count reaches 65535: df / lf = pclk / (partner's bit rate / 40)
+        lf <= ln; df <= dn;
+        if (!(&ln) && rxm_s[2]) begin if (lds[1] && !lds[2]) ln <= ln + 16'd1; if (dds[1] && !dds[2]) dn <= dn + 16'd1; end
+`else
         if (&lgate) begin lf <= ln; ln <= 16'd0; df <= dn; dn <= 16'd0; end
         else begin if (lds[1] && !lds[2]) ln <= ln + 16'd1; if (dds[1] && !dds[2]) dn <= dn + 16'd1; end
+`endif
     end
     reg [7:0] c_wren = 8'd0, c_rden = 8'd0, c_ready = 8'd0, c_rdvld = 8'd0;
     always @(posedge dbg_drp_clk) begin
@@ -328,6 +415,9 @@ module top (
     reg  [23:0] xdrp_addr = 24'd0; reg [31:0] xdrp_wdata = 32'd0;
 `endif
     SerDes_Top u_serdes (
+`ifdef GPIO_REF
+        .gpio_ref(clk_p9),
+`endif
 `ifdef QUAD_XDRP
         .XDRP_i(xdrp_i), .XDRP_o(xdrp_o),
 `endif
@@ -385,6 +475,9 @@ module top (
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
     wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser; wire [7:0] g2_dbg_link; wire [10:0] g2_dbg_lc;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
+`ifdef RX_MON
+    always @(posedge pclk) rxm_p <= (ltssm_state == 5'd8 || ltssm_state == 5'd9) && rx_valid;
+`endif
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
     wire epw_valid, epw_ready; wire [31:0] epw_data;
@@ -656,16 +749,90 @@ module top (
         if (u0_entry) begin lc_log <= 80'd0; lc_n <= 4'd0; end
         else if (g2_dbg_parser[3] && lc_n != 4'd8) begin lc_log[lc_n * 10 +: 10] <= g2_dbg_lc[9:0]; lc_n <= lc_n + 4'd1; end
 `endif
+`ifdef FMEAS
+    // FMEAS: rising edges of CH0 / CH24 in 2^24 pclk cycles; pclk = 125 kHz * 2^24 / count (Pico PWM, crystal-timed)
+    reg [2:0] fm0_s = 3'd0, fm8_s = 3'd0; reg [23:0] fm_gate = 24'd0;
+    reg [15:0] fm0_n = 16'd0, fm8_n = 16'd0, fm0_f = 16'd0, fm8_f = 16'd0;
+    always @(posedge pclk) begin
+        fm0_s <= {fm0_s[1:0], fm_in[0]}; fm8_s <= {fm8_s[1:0], fm_in[1]}; fm_gate <= fm_gate + 24'd1;
+        if (&fm_gate) begin fm0_f <= fm0_n; fm8_f <= fm8_n; fm0_n <= 16'd0; fm8_n <= 16'd0; end
+        else begin if (fm0_s[1] && !fm0_s[2]) fm0_n <= fm0_n + 16'd1; if (fm8_s[1] && !fm8_s[2]) fm8_n <= fm8_n + 16'd1; end
+    end
+`endif
+`ifdef SSC_MON
+    // SSC_MON: pclk cycles per 256 oscillator cycles (~4.85 us), min / max over 65536 windows (~0.32 s), to see a
+    // frequency modulation (spread spectrum) of the reference
+    reg [7:0] sm_div = 8'd0; always @(posedge osc) sm_div <= sm_div + 8'd1;
+    reg [2:0] sm_s = 3'd0; reg [11:0] sm_n = 12'd0; reg [15:0] sm_w = 16'd0;
+    reg [2:0] st_s = 3'd0; reg [11:0] st_n = 12'd0, st_cnt = 12'd0; reg [15:0] st_seq = 16'd0; reg st_ev = 1'b0;
+    reg [11:0] sm_min = 12'hFFF, sm_max = 12'd0, sm_minf = 12'd0, sm_maxf = 12'd0; reg sm_first = 1'b1;
+`ifdef SSC_P9
+    always @(posedge clk_p9) begin   // control: P9 (crystal-derived 60 MHz) counted the same way
+`else
+    always @(posedge pclk) begin
+`endif
+        sm_s <= {sm_s[1:0], sm_div[7]};
+        st_s <= {st_s[1:0], sm_div[5]};    // trace windows: 32 oscillator cycles
+        st_ev <= st_s[1] != st_s[2];
+        if (st_s[1] != st_s[2]) begin st_cnt <= st_n; st_n <= 12'd1; st_seq <= st_seq + 16'd1; end else st_n <= st_n + 12'd1;
+        if (sm_s[1] != sm_s[2]) begin
+            sm_n <= 12'd1; sm_w <= sm_w + 16'd1;
+            if (!sm_first) begin
+                if (&sm_w) begin sm_minf <= sm_min; sm_maxf <= sm_max; sm_min <= 12'hFFF; sm_max <= 12'd0; end
+                else begin if (sm_n < sm_min) sm_min <= sm_n; if (sm_n > sm_max) sm_max <= sm_n; end
+            end
+            sm_first <= 1'b0;
+        end else sm_n <= sm_n + 12'd1;
+    end
+`endif
+`ifdef CLK_HUNT
+    // frequencies against the Pico PWM on CH24 (125 kHz, crystal): each clock / 64 counted in the oscillator domain
+    // for 2048 PWM periods (16.384 ms): f = count * 64 / 16.384 ms = count * 3906.25 Hz
+    wire [6:0] hc_clk; reg [5:0] hc_div [0:6];
+    genvar gi;
+    generate for (gi = 0; gi < 5; gi = gi + 1) begin : g_hunt
+`ifdef CLK_HUNT_REF
+        if (gi == 0) begin : g_ref assign hc_clk[0] = dbg_life_clk; end   // REFMON: the quad's reference clock output in slot 0
+        else
+`endif
+        TLVDS_IBUF u_ib (.I(ch_p[gi]), .IB(ch_n[gi]), .O(hc_clk[gi]));
+    end endgenerate
+    assign hc_clk[5] = clk_p9h; assign hc_clk[6] = pclk;
+    generate for (gi = 0; gi < 7; gi = gi + 1) begin : g_hdiv
+        initial hc_div[gi] = 6'd0;
+        always @(posedge hc_clk[gi]) hc_div[gi] <= hc_div[gi] + 6'd1;
+    end endgenerate
+    reg [2:0] hc_s [0:6]; reg [15:0] hc_n [0:6]; reg [15:0] hc_f [0:6];
+    reg [2:0] hg_s = 3'd0; reg [10:0] hg_n = 11'd0;
+    integer hi;
+    always @(posedge osc) begin
+        hg_s <= {hg_s[1:0], fm_in[1]};
+        if (hg_s[1] && !hg_s[2]) hg_n <= hg_n + 11'd1;
+        for (hi = 0; hi < 7; hi = hi + 1) begin
+            hc_s[hi] <= {hc_s[hi][1:0], hc_div[hi][5]};
+            if (hg_s[1] && !hg_s[2] && &hg_n) begin hc_f[hi] <= hc_n[hi]; hc_n[hi] <= 16'd0; end
+            else if (hc_s[hi][1] && !hc_s[hi][2]) hc_n[hi] <= hc_n[hi] + 16'd1;
+        end
+    end
+`endif
     reg [307:0] snap = 308'd0;
     wire [307:0] live = {
-`ifdef LFPS_DIAG
+`ifdef SSC_MON
+        4'd0, sm_maxf, 4'd0, sm_minf,                           // [351:320] (SSC_MON: max / min pclk per 256 osc, half-window: per 128)
+`elsif CLK_HUNT
+        hc_f[6], hc_f[5],                                       // [351:320] (CLK_HUNT: pclk / P9)
+`elsif FMEAS
+        fm8_f, fm0_f,                                           // [351:320] (FMEAS: CH24 / CH0 edges per 2^24 pclk)
+`elsif LFPS_DIAG
         ed_eih, ed_ei,                                          // [351:320] (LFPS diag: quad rxelecidle_o high / PHY RxElecIdle low cycles)
 `elsif UPAR_DIAG
         df, lf,                                                 // [351:320] (upar diag: drp / life clock freq)
 `else
         cnt_bytes,                                              // [351:320]
 `endif
-`ifdef GEN2_PHY
+`ifdef CLK_HUNT
+        hc_f[4], hc_f[3], hc_f[2], hc_f[1], hc_f[0],            // [319:240] (CLK_HUNT: the five GCLK pairs)
+`elsif GEN2_PHY
         lc_log,                                                 // [319:240] (GEN2: the first 8 link commands after the latest U0 entry)
 `else
         st_trace,                                               // [319:240]
@@ -786,6 +953,11 @@ module top (
     reg [4:0] st_prev_t = 5'd0;
     always @(posedge pclk) st_prev_t <= ltssm_state;
     wire t_ev3 = ltssm_state == 5'd10 && st_prev_t != 5'd10;   // Polling.Idle entry (511 before / 511 after)
+`elsif SLOGIC32U3
+    // SLogic32U3 bring-up: mode 3 = Polling.Active -> Polling.Configuration (256 words before, 767 after)
+    reg [4:0] st_prev_t = 5'd0;
+    always @(posedge pclk) st_prev_t <= ltssm_state;
+    wire t_ev3 = st_prev_t != 5'd9 && ltssm_state == 5'd9;
 `else
     wire t_ev3 = dbg_event;
 `endif
@@ -818,7 +990,11 @@ module top (
 `ifdef GEN2_PHY
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd511 : tmode_p == 2'd2 ? 10'd767 : 10'd511;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
 `else
+`ifdef SLOGIC32U3
+    wire [9:0] t_post = tmode_p == 2'd0 || tmode_p == 2'd3 ? 10'd767 : 10'd255;
+`else
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
+`endif
 `endif
     reg  [75:0] tbuf [0:1023];
     reg  [69:0] tbuf_tx [0:1023];   // GEN2: {TxDataValid, TxStartBlock, TxSyncHead, TxData[63:0]} logged alongside
@@ -836,10 +1012,20 @@ module top (
             if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
             if (!ttrig && t_ev) ttrig <= 1'b1;   // (the trigger is a one-clock event, not tied to a logged entry)
 `else
+`ifdef SSC_MON
+            // SSC_MON: one entry per 32-oscillator-cycle window, tx_data = {window number, 4'd0, pclk cycles in it}
+            if (st_ev) begin
+                tbuf[twp] <= {3'd0, 1'b1, 4'd0, 32'd0, 4'd0, st_seq, 4'd0, st_cnt};
+                twp <= twp + 10'd1;
+                if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
+                else ttrig <= 1'b1;
+            end
+`else
             tbuf[twp] <= {rx_status, rx_valid, rx_k, rx_data, tx_k, tx_data};
             twp <= twp + 10'd1;
             if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
             else if (t_ev) ttrig <= 1'b1;
+`endif
 `endif
         end
     end
@@ -928,7 +1114,11 @@ module top (
     wire [191:0] cap2 = {20'd0, hfrz, hwrap, tmode_p, hwp, tq, tq_idx, twp, tfull, ttrig, 16'h5B33};
 
     jtag_status #(.L(432), .L2(192)) u_jtag (.tck_pad_i(tck_pad_i), .tms_pad_i(tms_pad_i), .tdi_pad_i(tdi_pad_i),
-        .tdo_pad_o(tdo_pad_o), .osc(osc), .cap(cap), .cap2(cap2), .o_w2(w2), .o_w2_data(w2_data));
+        .tdo_pad_o(tdo_pad_o), .osc(osc), .cap(cap), .cap2(cap2), .o_w2(w2), .o_w2_data(w2_data)
+`ifdef DBG_PINS
+        , .o_seen(jtag_seen)
+`endif
+    );
 
 
     // ---------------------------------------------------------------- UART status line once per second

@@ -23,7 +23,7 @@ class Args:
     sim = None
     cable = 'dap'
     serial = None
-    freq = 1e6
+    freq = float(os.environ.get('JTAG_FREQ', '1e6'))   # SLogic32U3 on the rust-dap probe: JTAG_FREQ=2e5
     any_device = False
 
 
@@ -83,6 +83,7 @@ def main():
     ap.add_argument('--lfps', action='store_true', help='decode the Tang Console LFPS diagnostic build (LFPS_DIAG=1)')
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
     ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: decode the LFPS receive diagnostics in the packet counters')
+    ap.add_argument('--any-device', action='store_true', help='skip the GW5AT-15 IDCODE check (SLogic32U3: GW5AT-60 on the rust-dap probe)')
     ap.add_argument('--host', action='store_true', help='Console HOST=1 build (Gen1 downstream port): state 19 = WarmReset')
     a = ap.parse_args()
     if a.host:
@@ -90,7 +91,7 @@ def main():
     ap_serial = a.serial
     Args.cable = a.cable
     Args.serial = a.serial
-    Args.any_device = a.cable == 'ftdi'   # the Console is a GW5AT-60
+    Args.any_device = a.cable == 'ftdi' or a.any_device   # the Console is a GW5AT-60
     OSC_HZ = a.osc_hz
     j = sp.open_jtag(Args())
     s = read(j)

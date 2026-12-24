@@ -12,6 +12,49 @@ export LANE
 # NOARB=1 with it (quad_drp_mux instead of the upar arbiter; the JTAG register channel then reaches the quad). LANE=0 / 1
 # (ip_ln0 / ip_ln1: derived CSR + serdes.v, no encrypted IP) need OWNPHY=1.
 OWNPHY ?=
+# REFCLK=0: select the quad's REFCLK0 instead of REFCLK1 in the CSR (project.tcl; SLogic32U3 reference-clock search)
+REFCLK ?=
+export REFCLK
+# OSC_P9=1 (SLogic32U3): status / JTAG clock from P9 / 4
+OSC_P9 ?=
+export OSC_P9
+# DBG_PINS=1 (SLogic32U3): fabric liveness on LA port 2 CH16..19 (top.v)
+DBG_PINS ?=
+# FMEAS=1 (SLogic32U3): pclk measured against the Pico PWM on CH0 / CH8
+FMEAS ?=
+export FMEAS
+CLK_HUNT ?=
+export CLK_HUNT
+SSC_MON ?=
+export SSC_MON
+DRV_PINS ?=
+export DRV_PINS
+GPIO_REF ?=
+export GPIO_REF
+GPIO_SEL ?=
+export GPIO_SEL
+export DBG_PINS
+# REFMON=0 / 1: the status word measures the quad's CMU0 / CMU1 reference clock (project.tcl, usb3_status.py --upar)
+REFMON ?=
+export REFMON
+# P9_MON=1 (SLogic32U3): P9's frequency in the status word's drp_clk counter
+P9_MON ?=
+export P9_MON
+# P9_DIFF=<IO_TYPE> (SLogic32U3): P9 / N9 as a differential input
+P9_DIFF ?=
+export P9_DIFF
+# DDR_HIGH=1 (SLogic32U3): the 24 bank 8/9 'ddr' balls driven high as by the factory firmware
+DDR_HIGH ?=
+export DDR_HIGH
+# TX_INV=1: our PHY transmits with inverted polarity (OWNPHY=1)
+TX_INV ?=
+export TX_INV
+# REF_MHZ: reference clock the CSR is set for (project.tcl; SLogic32U3 default 195.3125)
+REF_MHZ ?=
+export REF_MHZ
+# FFE: TX FFE hex value written on entering P0 (own PHY; default 805)
+FFE ?=
+export FFE
 NOARB ?=
 DET_ALWAYS ?=
 export OWNPHY NOARB DET_ALWAYS
@@ -43,7 +86,7 @@ ROUTE_OPT ?=
 PNR_EXTRA ?=
 TAG ?=
 export PLACE_OPT ROUTE_OPT PNR_EXTRA
-BUILD_SUFFIX := $(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 0 1,$(LANE)),_ln$(LANE))$(if $(filter 1,$(OWNPHY)),_own)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
+BUILD_SUFFIX := $(if $(filter 1,$(GPIO_REF)),_gref$(GPIO_SEL))$(if $(DRV_PINS),_drv$(DRV_PINS))$(if $(filter 1,$(SSC_MON)),_ssc)$(if $(filter 1,$(CLK_HUNT)),_hunt)$(if $(filter 1,$(FMEAS)),_fm)$(if $(FFE),_ffe$(FFE))$(if $(REF_MHZ),_ref$(REF_MHZ))$(if $(filter 1,$(TX_INV)),_txi)$(if $(filter 1,$(DDR_HIGH)),_dh)$(if $(P9_DIFF),_p9d)$(if $(filter 1,$(P9_MON)),_p9m)$(if $(REFMON),_rm$(REFMON))$(if $(filter 1,$(DBG_PINS)),_dbg)$(if $(filter 1,$(OSC_P9)),_p9)$(if $(filter 0,$(REFCLK)),_rc0)$(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 0 1,$(LANE)),_ln$(LANE))$(if $(filter 1,$(OWNPHY)),_own)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
 
 USB3_VERYL_SV := $(addprefix ../../rtl/usb3/,usb3_pkg.sv usb3_crc_pkg.sv usb3_scrambler.sv usb3_rx_fifo.sv usb3_rx_parser.sv usb3_tx_framer.sv usb3_ltssm.sv usb3_link.sv usb3_top.sv usb3_descriptor_rom.sv usb3_device.sv usb3_host.sv)
 

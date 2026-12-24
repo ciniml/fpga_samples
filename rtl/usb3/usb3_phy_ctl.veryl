@@ -100,6 +100,7 @@ module Usb3PhyDrp #(
     param WAIT_CLKS: u32 = 300, // receiver detection time (~5.4 us at the ~56 MHz DRP clock)
     param LANE     : u32 = 0  , // quad lane 0..3: PMA registers at 0x8002xx + 0x200 * LANE, PCS at 0x8082xx + 0x100 * LANE
     param DET_ALWAYS: bit = 0 , // diagnostic: report a receiver whatever the quad's rxdet_result says
+    param FFE_P0    : logic<32> = 32'h00000805, // TX FFE written on entering P0 (PCS 0x808238: [11:8] ffe_c1, [3:0] ffe_cm as the IDE's CSR tool has them)
 ) (
     i_clk       : input  clock    ,
     i_rst       : input  reset    ,
@@ -151,7 +152,7 @@ module Usb3PhyDrp #(
             {SQ_POSTDET, 3'd0}: {OP_W, A_PCS0, 32'h00000000},
             {SQ_POSTDET, 3'd1}: {OP_W, A_PCS1, 32'h00000000},
             {SQ_POSTDET, 3'd2}: {OP_W, A_PCS1, 32'h00000110},
-            {SQ_P0, 3'd0}     : {OP_W, A_PCS0, 32'h00000805},
+            {SQ_P0, 3'd0}     : {OP_W, A_PCS0, FFE_P0},
             {SQ_P0, 3'd1}     : {OP_W, A_PCS1, 32'h00000000},
             {SQ_P0, 3'd2}     : {OP_W, A_PCS1, 32'h00000110},
             default           : {OP_END, 24'h0, 32'h0},

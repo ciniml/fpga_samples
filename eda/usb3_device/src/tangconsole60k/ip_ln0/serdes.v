@@ -21,7 +21,7 @@ output [5:0] dbg_astat;
 output [12:0] dbg_lane_stat;
 
 output USB3_0_PHY_Top_pclk;
-output [95:64] USB3_0_PHY_Top_PipeRxData;
+output [31:0] USB3_0_PHY_Top_PipeRxData;
 output [3:0] USB3_0_PHY_Top_PipeRxDataK;
 output USB3_0_PHY_Top_PipeRxDataValid;
 output USB3_0_PHY_Top_RxElecIdle;
@@ -30,7 +30,7 @@ output USB3_0_PHY_Top_PhyStatus;
 output USB3_0_PHY_Top_PowerPresent;
 input USB3_0_PHY_Top_ref_clk;
 input USB3_0_PHY_Top_phy_resetn;
-input [95:64] USB3_0_PHY_Top_PipeTxData;
+input [31:0] USB3_0_PHY_Top_PipeTxData;
 input [3:0] USB3_0_PHY_Top_PipeTxDataK;
 input USB3_0_PHY_Top_TxDetectRx_loopback;
 input USB3_0_PHY_Top_TxElecIdle;
@@ -198,12 +198,12 @@ wire q0_ckn_mipi_0;
 wire upar_rst;
 wire upar_wren_s;
 wire [71:48] upar_addr_s;
-wire [95:64] upar_wrdata_s;
+wire [31:0] upar_wrdata_s;
 wire upar_rden_s;
 wire [23:16] upar_strb_s;
 wire upar_bus_width_s;
 wire csr_tdo;
-wire [95:64] upar_rddata_s;
+wire [31:0] upar_rddata_s;
 wire upar_rdvld_s;
 wire upar_ready_s;
 wire spi_miso;
@@ -211,7 +211,7 @@ wire ahb_clk_o;
 wire [95:0] upar_arbiter_wrap_SerDes_Top_inst_drp_addr_i;
 wire [3:0] upar_arbiter_wrap_SerDes_Top_inst_drp_wren_i;
 wire [127:0] upar_arbiter_wrap_SerDes_Top_inst_drp_wrdata_i;
-wire [95:64] upar_arbiter_wrap_SerDes_Top_inst_drp_strb_i;
+wire [31:0] upar_arbiter_wrap_SerDes_Top_inst_drp_strb_i;
 wire [3:0] upar_arbiter_wrap_SerDes_Top_inst_drp_rden_i;
 wire [3:0] upar_arbiter_wrap_SerDes_Top_inst_drp_clk_o;
 wire [3:0] upar_arbiter_wrap_SerDes_Top_inst_drp_ready_o;
@@ -580,7 +580,7 @@ GTR12_UPARA gtr12_upar_inst (
 
 USB3_0_PHY_Top USB3_0_PHY_Top_inst (
     .pclk(USB3_0_PHY_Top_pclk),
-    .PipeRxData(USB3_0_PHY_Top_PipeRxData[95:64]),
+    .PipeRxData(USB3_0_PHY_Top_PipeRxData[31:0]),
     .PipeRxDataK(USB3_0_PHY_Top_PipeRxDataK[3:0]),
     .PipeRxDataValid(USB3_0_PHY_Top_PipeRxDataValid),
     .RxElecIdle(USB3_0_PHY_Top_RxElecIdle),
@@ -602,7 +602,7 @@ USB3_0_PHY_Top USB3_0_PHY_Top_inst (
     .serdes_rxfifo_rd_en_o(q0_lane0_rx_if_fifo_rden),
     .ref_clk(USB3_0_PHY_Top_ref_clk),
     .phy_resetn(USB3_0_PHY_Top_phy_resetn),
-    .PipeTxData(USB3_0_PHY_Top_PipeTxData[95:64]),
+    .PipeTxData(USB3_0_PHY_Top_PipeTxData[31:0]),
     .PipeTxDataK(USB3_0_PHY_Top_PipeTxDataK[3:0]),
     .TxDetectRx_loopback(USB3_0_PHY_Top_TxDetectRx_loopback),
     .TxElecIdle(USB3_0_PHY_Top_TxElecIdle),

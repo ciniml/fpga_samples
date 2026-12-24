@@ -19,7 +19,8 @@ module jtag_status #(
     input  wire [L-1:0] cap,
     input  wire [L2-1:0] cap2,
     output reg          o_w2 = 1'b0,
-    output reg  [30:0]  o_w2_data = 31'd0
+    output reg  [30:0]  o_w2_data = 31'd0,
+    output reg  [3:0]   o_seen = 4'd0     // sticky {ER1 shift, en1 && sdc, en1, TCK edge} (liveness debug)
 );
     wire tck_c, tms_c, tdi_c, tdo_c;
     IBUF u_tck (.I(tck_pad_i), .O(tck_c));
@@ -42,9 +43,17 @@ module jtag_status #(
     reg [2:0] tck_s = 3'd0, sdc_s = 3'd0, en1_s = 3'd0;
     reg [1:0] tdi_s = 2'd0;
     reg       in_scan = 1'b0;
+    // TCK as data through a kept inverter: on the SLogic32U3 (usb3_device, 2026-12-24) the pad net tck_c became
+    // one of the eight primary clocks (it feeds GW_JTAG) and the oversampling flops read it as a constant
+    wire tck_n /* synthesis syn_keep=1 */;
+`ifdef JTAG_TCK_O
+    assign tck_n = ~jtck;     // GW_JTAG's tck_o instead of the pad
+`else
+    assign tck_n = ~tck_c;
+`endif
     wire tck_rise = tck_s[1] && !tck_s[2];
     always @(posedge osc) begin
-        tck_s <= {tck_s[1:0], tck_c};
+        tck_s <= {tck_s[1:0], ~tck_n};
         tdi_s <= {tdi_s[0], tdi_c};
         sdc_s <= {sdc_s[1:0], sdc};
         en1_s <= {en1_s[1:0], en1};
@@ -57,6 +66,13 @@ module jtag_status #(
                 in_scan <= 1'b0;
             end
         end
+    end
+    // liveness debug: TCK rises seen by osc (bit 9) and rises while en1 && sdc (bits 9, 3)
+    reg [9:0] n_rise = 10'd0, n_rs = 10'd0;
+    always @(posedge osc) begin
+        if (tck_rise) n_rise <= n_rise + 10'd1;
+        if (tck_rise && en1_s[2] && sdc_s[2]) n_rs <= n_rs + 10'd1;
+        o_seen <= {n_rs[3], n_rise[3], n_rise[0], tck_s[2]};
     end
     assign tdo_er1 = sr[0];
 

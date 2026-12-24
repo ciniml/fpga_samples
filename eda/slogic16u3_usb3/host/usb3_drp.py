@@ -60,7 +60,7 @@ def main():
     a = ap.parse_args()
 
     class Args:
-        sim = None; freq = 1e6; cable = a.cable; serial = a.serial; any_device = a.cable == 'ftdi'
+        sim = None; freq = float(os.environ.get('JTAG_FREQ', '1e6')); cable = a.cable; serial = a.serial; any_device = a.cable == 'ftdi' or os.environ.get('ANY_DEVICE') == '1'
     j = sp.open_jtag(Args())
     off = ut.find_off(j)
     for addr, val in a.write or []:

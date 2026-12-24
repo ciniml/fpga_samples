@@ -97,7 +97,12 @@ module usb3_softphy #(
     wire drive, lfps;
     Usb3PhyTx u_tx (.i_clk(pclk), .i_rst(prst), .i_data(PipeTxData), .i_k(PipeTxDataK), .i_elecidle(TxElecIdle),
         .i_detectrx(TxDetectRx_loopback), .i_power_down(PowerDown), .o_txdata(txd), .o_drive(drive), .o_lfps(lfps));
+`ifdef OWNPHY_TX_INV
+    // transmit polarity inverted in the fabric (SLogic32U3: the board swaps the lane 3 TX pair, 2026-12-24)
+    assign serdes_txdata_o = {40'd0, ~txd};
+`else
     assign serdes_txdata_o = {40'd0, txd};
+`endif
     assign serdes_fabric_tx_vld_o = !prst;
 
     // ---- receive (rclk)
@@ -118,7 +123,11 @@ module usb3_softphy #(
     Usb3PhyCtl u_ctl (.i_clk(pclk), .i_rst(prst), .i_power_down(PowerDown), .i_elecidle(TxElecIdle),
         .i_detectrx(TxDetectRx_loopback), .i_sig(serdes_rxelecidle_i), .i_rx_good(rv && rword[38:36] != 3'd4 && rword[38:36] != 3'd7), .i_det_done(det_done), .i_det_res(det_res),
         .o_det_req(det_req), .o_phy_status(phy_status), .o_det_status(det_status), .o_rx_elecidle(RxElecIdle));
-    Usb3PhyDrp #(.LANE(LANE), .DET_ALWAYS(DET_ALWAYS)) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req),
+    Usb3PhyDrp #(.LANE(LANE), .DET_ALWAYS(DET_ALWAYS)
+`ifdef OWNPHY_FFE
+        , .FFE_P0(`OWNPHY_FFE)
+`endif
+    ) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req),
         .i_rxdet(serdes_rxdet_result_i), .o_det_done(det_done), .o_det_res(det_res), .o_rd_last(),
         .o_wren(serdes_upar_wren_o), .o_rden(serdes_upar_rden_o), .o_addr(serdes_upar_addr_o),
         .o_wrdata(serdes_upar_wrdata_o), .o_strb(serdes_upar_strb_o),
