@@ -176,10 +176,13 @@ impl<'a> TypeC<'a> {
         match self.state {
             TcState::Detached => {
                 // Probe both CC pins for Rd.
-                let c1 = self.phy.measure_cc(Cc::Cc1).unwrap_or(0);
-                let c2 = self.phy.measure_cc(Cc::Cc2).unwrap_or(0);
-                if c1 != 0 || c2 != 0 {
-                    self.cc = if c1 >= c2 { Cc::Cc1 } else { Cc::Cc2 };
+                // BC_LVL under our default-current Rp: 0 = Ra (or short),
+                // 1..2 = Rd, 3 = open (the pin floats up to VDD). Only Rd
+                // means a sink is attached.
+                let c1 = rd_present(self.phy.measure_cc(Cc::Cc1).unwrap_or(0));
+                let c2 = rd_present(self.phy.measure_cc(Cc::Cc2).unwrap_or(0));
+                if c1 || c2 {
+                    self.cc = if c1 { Cc::Cc1 } else { Cc::Cc2 };
                     self.settle = 0;
                     self.state = TcState::AttachWait;
                 }
@@ -192,7 +195,7 @@ impl<'a> TypeC<'a> {
                     return None;
                 }
                 let lvl = self.phy.measure_cc(self.cc).unwrap_or(0);
-                if lvl == 0 {
+                if !rd_present(lvl) {
                     self.state = TcState::Detached;
                     return None;
                 }
@@ -383,4 +386,10 @@ impl<'a> TypeC<'a> {
             TcState::Failed => None,
         }
     }
+}
+
+/// FUSB302B BC_LVL (STATUS0[1:0]) with the default-current Rp: a sink's Rd
+/// reads 1 (200-660 mV) or 2; an open pin reads 3 and Ra reads 0.
+fn rd_present(bc_lvl: u8) -> bool {
+    bc_lvl == 1 || bc_lvl == 2
 }
