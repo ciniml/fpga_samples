@@ -82,6 +82,9 @@ class Dev:
             if time.time() - t0 > timeout:
                 raise IOError('sequencer did not finish')
 
+    def set_wl(self, wdly, dqs_pat):
+        self.w2(7, wdly | (1 << 4) | ((dqs_pat & 0xFF) << 8))
+
     def set_write(self, pat, wdly):
         """pat[p] = 8 beats (bit b = beat b) for DQ/DM pin IN[4 + p]"""
         v = 0
@@ -166,6 +169,19 @@ class Seq:
         self.des(150)
         return self.p
 
+    def wl(self, odt=False):
+        """write leveling: DQS bursts only (no command); the capture covers them"""
+        if odt:
+            self.base[ODT] = 1
+        self.des(100)
+        d = self.ck(True)
+        self.p.append(entry(d, 0, trig=True, wr=True))
+        self.des(60)
+        d = self.ck(True)
+        self.p.append(entry(d, 0, trig=False, wr=True))
+        self.des(60)
+        return self.p
+
     def read(self, hi=(), rd2=False, odt=False):
         if odt:                                                     # ODT high from here on (Rtt_Nom test)
             self.base[ODT] = 1
@@ -248,6 +264,11 @@ def main():
     s.add_argument('--readonly', action='store_true', help='no WRITE: compare what is stored with the seed pattern')
     s.add_argument('--dm', default='0,0', help='DM0,DM1 beat masks (hex; a 1 masks that beat)')
     s.add_argument('--show', action='store_true')
+    s = sub.add_parser('wl', help='write leveling: MR1 = BA0 + each A7 candidate, DQS bursts, which DQ the DRAM drives')
+    s.add_argument('--rst', default='K8')
+    s.add_argument('--cand', default='N9,L8,R13,R12,R14')
+    s.add_argument('--dqs', default='3c,f0,c0,0f', help='DQS patterns (hex, bit 0 first)')
+    s.add_argument('--odt', action='store_true', help='ODT high during the bursts')
     s = sub.add_parser('scan-mr0')
     s.add_argument('--rst', default='L9')
     s.add_argument('--base', default='', help='balls always high in MR0 besides the scanned one')
@@ -291,6 +312,16 @@ def main():
                 f'{b}:{"--" if got[b] is None else format(got[b], "02x")}/{pat[p]:02x}' for p, b in enumerate(IN[4:])))
             if a.show:
                 show(res, c1=30)
+    elif a.cmd == 'wl':
+        for x in [None] + a.cand.split(','):
+            for dp in a.dqs.split(','):
+                d.set_wl(2, int(dp, 16))
+                q = Seq(a.rst)
+                q.init(['L10'], [['N2'] + (x.split('+') if x else [])])
+                d.run(q.wl(a.odt))
+                res = analyse(d.capture())
+                dq = ' '.join(f'{b}:{sum(res[b][0]) * 100 // len(res[b][0]):3d}' for b in IN[4:])
+                print(f'{x or "-":4s} dqs {dp}: R3 tr {len(res["R3"][1]):2d}  high% {dq}')
     elif a.cmd == 'scan-mr0':
         base = [b for b in a.base.split(',') if b]
         for x in [None] + ADDR:

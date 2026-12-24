@@ -17,7 +17,8 @@
 //   op 4: run entries 0 .. arg[5:0]
 //   op 5: capture read index <= arg[6:0]
 //   op 6: write pattern word arg[27:24] (0..5) <= arg[23:0]: 144 bits, bit p*8+b = DQ/DM pin p (d_io[4+p]), beat b
-//   op 7: write delay <= arg[3:0]
+//   op 7: write delay <= arg[3:0], DQS only (DQ / DM stay Hi-Z: write leveling) <= arg[4],
+//         DQS pattern of the data cycles <= arg[15:8] (0 = the default 00001111, bit 0 first)
 // An entry is {count[18:0], wr, trig, pins[26:0]}: the pins are driven for count + 1 sclk cycles; an entry
 // with trig set starts a 128-cycle capture at its first cycle, one with wr starts a BL8 write burst: from
 // wdly sclk cycles after the entry's first cycle, one cycle of preamble (DQS low), four data cycles (DQS
@@ -79,6 +80,8 @@ module top (
     reg        start_t = 1'b0;
     reg [143:0] wpat = 144'd0;
     reg [3:0]   wdly = 4'd4;
+    reg         dqs_only = 1'b0;
+    reg [7:0]   dqs_pat = 8'd0;
     always @(posedge osc) if (w2) begin
         case (w2d[30:28])
         3'd1: wptr <= w2d[5:0];
@@ -94,7 +97,7 @@ module top (
               3'd4: wpat[119:96]  <= w2d[23:0];
               default: wpat[143:120] <= w2d[23:0];
               endcase
-        3'd7: wdly <= w2d[3:0];
+        3'd7: begin wdly <= w2d[3:0]; dqs_only <= w2d[4]; dqs_pat <= w2d[15:8]; end
         default: ;
         endcase
     end
@@ -150,7 +153,7 @@ module top (
             if (w_t == wdly + 4'd6) w_on <= 1'b0;
         end
         w_oe  <= w_on && w_t >= wdly && w_t <= wdly + 4'd5;
-        w_dqs <= (w_on && ph >= 4'd1 && ph <= 4'd4) ? 8'b11110000 : 8'b00000000;   // bit 0 first: low, then high
+        w_dqs <= (w_on && ph >= 4'd1 && ph <= 4'd4) ? (dqs_pat != 8'd0 ? dqs_pat : 8'b11110000) : 8'b00000000;   // bit 0 first
         for (wp = 0; wp < 18; wp = wp + 1) begin
             // bits 0..1: previous odd beat, 2..5: even beat 2k, 6..7: odd beat 2k+1 (k = ph - 1)
             case (ph)
@@ -180,8 +183,9 @@ module top (
     generate for (c = 0; c < 22; c = c + 1) begin : g_dq
         wire [7:0] dser = c == 0 || c == 2 ? w_dqs : c == 1 || c == 3 ? ~w_dqs : w_dq[c < 4 ? 0 : c - 4];
         wire so, st, din;
+        wire oe_c = w_oe && (c < 4 || !dqs_only);
         OSER8 u_ser (.D0(dser[0]), .D1(dser[1]), .D2(dser[2]), .D3(dser[3]), .D4(dser[4]), .D5(dser[5]), .D6(dser[6]), .D7(dser[7]),
-            .TX0(!w_oe), .TX1(!w_oe), .TX2(!w_oe), .TX3(!w_oe), .PCLK(sclk), .FCLK(fclk), .RESET(srst), .Q0(so), .Q1(st));
+            .TX0(!oe_c), .TX1(!oe_c), .TX2(!oe_c), .TX3(!oe_c), .PCLK(sclk), .FCLK(fclk), .RESET(srst), .Q0(so), .Q1(st));
         IOBUF u_io (.IO(d_io[c]), .I(so), .OEN(st), .O(din));
         IDES8 u_ides (.D(din), .FCLK(fclk), .PCLK(sclk), .CALIB(1'b0), .RESET(srst),
             .Q0(q[c][0]), .Q1(q[c][1]), .Q2(q[c][2]), .Q3(q[c][3]), .Q4(q[c][4]), .Q5(q[c][5]), .Q6(q[c][6]), .Q7(q[c][7]));

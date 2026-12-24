@@ -1,0 +1,851 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+//
+// Ddr3x4Ctrl: DDR3 SDRAM controller for one x16 device at a 1:4 clock
+// ratio (pclk = CK / 4), DLL on, no Gowin IP. Written for the SLogic32U3
+// (GW5AT-60, K4B2G1646F, CK ~405 MHz = DDR3-800 data rate); the PHY is
+// Ddr3x4PhyGw5a, the test bench uses test/ddr3x4_model.sv.
+//
+// Bandwidth: one BL8 burst (16 bytes) per pclk is the full data rate of the
+// bus, and a stream of sequential requests runs at that rate:
+//   - column commands (RD / WR) go in CK 0 of a pclk, row commands (ACT /
+//     PRE / REF / MRS / ZQCL) in CK 2, so both can be issued every pclk;
+//   - every bank keeps its row open; a 4-entry request queue is scanned for
+//     the first request whose row is not open, and its PRE / ACT is issued
+//     in the row slot while the column commands of the requests before it
+//     keep the data bus busy;
+//   - a burst in the last column of a row closes the bank by itself (auto
+//     precharge), so a sequential stream (which moves to the next bank at
+//     the end of a 2 KiB row) only ever needs an ACT ahead of time.
+//   What is left is the refresh (tRFC every tREFI, about 2 %) and the
+//   read / write turnaround.
+//
+// User port (pclk domain, no clock crossing inside)
+//   i_req_valid / o_req_ready: one 16-byte burst; beat b = bytes 2b, 2b+1 =
+//   i_req_wdata[16b +: 16], i_req_wmask[2b +: 2] = 1 masks those bytes (DM).
+//   i_req_addr is the burst address (byte address / 16):
+//     col = {addr[COL_BITS-4:0], 3'b000}, bank = the next BANK_BITS, row =
+//     the top ROW_BITS: consecutive 2 KiB rows rotate over the banks.
+//   Requests are carried out in order. o_rd_valid / o_rd_data return the
+//   reads in order, a fixed time after the command (no back pressure).
+//   i_mrs_valid / o_mrs_ready: a mode register write {i_mrs_ba, i_mrs_a}.
+//   It waits until the queue has drained, closes all banks and issues the
+//   MRS; new requests wait for it. MR3 with A2 set enters the MPR mode:
+//   reads are then issued without ACT (all banks stay closed) and return
+//   the MPR pattern; writes must not be sent. MR3 with A2 clear leaves it.
+//
+// Run-time configuration (quasi-static, pclk domain)
+//   i_rd_lat        pclk cycles from the RD command to taking the beats
+//   i_rd_sel[5i+:5] per DQ bit i: slot of beat 0 in the 24-slot window
+//                   (0..16); beat b of bit i is window slot sel_i + b
+//   i_wr_dq_ofs     DQ / DM position of the write data, 2 = nominal (slots)
+//   i_wr_dqs_ofs    DQS position, 2 = nominal
+//   i_odt_en        drive ODT high around the writes (RTT_NOM of MR1)
+//   i_tweak         bring-up: [0] the last column without auto precharge (an
+//                   explicit PRE closes the row), [1] 1 pclk more on every
+//                   bank timer (ACT / PRE / auto precharge)
+//   The read capture does not use DQS: the PHY samples DQ once per slot
+//   (IODELAY per bit sets the sampling point), the controller keeps the
+//   last 3 pclk of samples per bit and picks the beats with i_rd_sel.
+//
+// PHY-side vectors (pclk domain, one pclk = 4 CK = 8 slots of half a CK)
+//   o_cs_n[c] ... o_a[14c +: 14]   command of CK c (c = 0..3)
+//   o_dq_out[16s +: 16]            DQ during slot s; o_dq_oe[s/2]
+//   o_dm_out[2s +: 2]              {DMU, DML} during slot s
+//   o_dqs_out[s]                   DQS (both bytes) during slot s; o_dqs_oe[s/2]
+//   i_dq_in[16s +: 16]             DQ sampled at slot s
+//   Slot timing, as the PHY makes it: the command of CK c is driven in slots
+//   2c and 2c + 1, and the CK rising edge that samples it is half a slot
+//   after the start of slot 2c + CK_ODD (CK and DQS come from a clock 90
+//   degrees after the one of the commands and DQ). A DQS value in slot j
+//   is on the pin from the middle of slot j to the middle of slot j + 1,
+//   so a DQS edge at the start of DQS slot j is in the middle of DQ slot j.
+//   Write: WR in CK 0 of pclk P -> the first DQS rising edge is CWL CK
+//   after the command edge, DQS slot J0 = CK_ODD + 2 CWL from slot 0 of P;
+//   beat b is DQ slot J0 + b, DQS is high in DQS slots J0 + b for even b,
+//   driven low in J0 - 2, J0 - 1 (preamble) and J0 + 7 (postamble).
+pub module Ddr3x4Ctrl #(
+    // pclk period in ps (pclk = CK / 4). 9884 ps = 101.2 MHz, CK 404.7 MHz.
+    param PCLK_PS: u32 = 9884,
+    param CL     : u32 = 7   , // CAS latency (MR0 must match)
+    param CWL    : u32 = 6   , // CAS write latency (MR2 must match)
+    param WR_MR  : u32 = 10  , // write recovery programmed in MR0 (CK), for the auto precharge
+    param CK_ODD : u32 = 1   , // the CK rising edge is in slot 2c + CK_ODD (PHY pattern)
+    // 2T command timing: RAS# / CAS# / WE# / BA / A held for two CK (CK 0-1 for
+    // the column command, CK 2-3 for the row command), CS# low in the second
+    // one only, so the command takes effect one CK later (the write data
+    // follows: J0 + 2). For a command bus whose eye is narrower than a CK.
+    param CMD_2T: u32 = 0,
+    // Device geometry (K4B2G1646F: 2 Gbit x16 = 14 row, 10 col, 3 bank bits).
+    param ROW_BITS : u32 = 14,
+    param COL_BITS : u32 = 10,
+    param BANK_BITS: u32 = 3 ,
+    // Mode registers of the init. On the SLogic32U3 the order of the
+    // address lines A8 / A9 / A11 / A13 is not known, so they are all 1 in
+    // MR0 (A8 = DLL reset, A11:9 = 101 = WR 10, A13 is ignored) and all 0
+    // elsewhere. MR0: CL 7 (A6:4 = 011), BL8. MR1: DLL on, RZQ/7 drive
+    // (A1), RTT_NOM RZQ/4 (A2, only with i_odt_en). MR2: CWL 6 (A5:3 = 001).
+    param MR0: logic<14> = 14'h2B30,
+    param MR1: logic<14> = 14'h0006,
+    param MR2: logic<14> = 14'h0008,
+    param MR3: logic<14> = 14'h0000,
+    // Timing in ps (DDR3-1066 / 1600 figures, conservative; 2 Gbit tRFC)
+    param T_RESET_PS: u32 = 200_000_000, // RESET# low (200 us)
+    param T_CKE_PS  : u32 = 500_000_000, // RESET# high -> CKE high (500 us)
+    param T_RCD_PS  : u32 = 13_750     ,
+    param T_RP_PS   : u32 = 13_750     ,
+    param T_RAS_PS  : u32 = 37_500     ,
+    param T_RC_PS   : u32 = 52_500     ,
+    param T_WR_PS   : u32 = 15_000     ,
+    param T_WTR_PS  : u32 = 7_500      ,
+    param T_RTP_PS  : u32 = 7_500      ,
+    param T_RFC_PS  : u32 = 160_000    ,
+    param T_REFI_PS : u32 = 7_800_000  ,
+    // extra pclk between a read and a write (bus turnaround with the flight time)
+    param RD2WR_EXTRA: u32 = 1                                  ,
+    // extra pclk from a column command with auto precharge to the next ACT of its bank. At the
+    // minimum (RD + AP -> ACT 10 CK, WR + AP -> ACT 26 CK at 405 MHz) the K4B2G1646F of the SLogic32U3
+    // lost beats 3..7 of the auto precharge burst when the bank was re-opened at once (the logic
+    // analyzer's write and read rings meeting in a bank); 1 pclk more passes
+    param AP_EXTRA   : u32 = 1                                  ,
+    const ADDR_BITS  : u32 = ROW_BITS + BANK_BITS + COL_BITS - 3, // burst address
+    const NB         : u32 = 1 << BANK_BITS                     ,
+) (
+    i_clk: input clock,
+    i_rst: input logic, // synchronous, active high
+
+    // ---- user port ----
+    i_req_valid: input  logic           ,
+    o_req_ready: output logic           ,
+    i_req_we   : input  logic           ,
+    i_req_addr : input  logic<ADDR_BITS>,
+    i_req_wdata: input  logic<128>      ,
+    i_req_wmask: input  logic<16>       ,
+    o_rd_valid : output logic           ,
+    o_rd_data  : output logic<128>      ,
+    i_mrs_valid: input  logic           ,
+    o_mrs_ready: output logic           ,
+    i_mrs_ba   : input  logic<3>        ,
+    i_mrs_a    : input  logic<14>       ,
+
+    // ---- configuration (quasi-static) ----
+    i_rd_lat    : input logic<5> ,
+    i_rd_sel    : input logic<80>,
+    i_wr_dq_ofs : input logic<3> ,
+    i_wr_dqs_ofs: input logic<3> ,
+    i_odt_en    : input logic    ,
+    i_tweak     : input logic<2> , // (bring-up) [0] no auto precharge, [1] one more pclk on the bank timers
+
+    // ---- status ----
+    o_init_done: output logic    ,
+    o_mpr_mode : output logic    ,
+    o_ref_count: output logic<16>,
+
+    // ---- PHY (vectors) ----
+    o_reset_n: output logic     ,
+    o_cke    : output logic     ,
+    o_odt    : output logic     ,
+    o_cs_n   : output logic<4>  ,
+    o_ras_n  : output logic<4>  ,
+    o_cas_n  : output logic<4>  ,
+    o_we_n   : output logic<4>  ,
+    o_ba     : output logic<12> ,
+    o_a      : output logic<56> ,
+    o_dq_out : output logic<128>,
+    o_dq_oe  : output logic<4>  ,
+    o_dm_out : output logic<16> ,
+    o_dqs_out: output logic<8>  ,
+    o_dqs_oe : output logic<4>  ,
+    i_dq_in  : input  logic<128>,
+) {
+    // ------------------------------------------------------------------
+    // Timing in CK, then in pclk between the two command slots
+    // ------------------------------------------------------------------
+    const CK_PS  : u32 = PCLK_PS / 4;
+    const RCD_CK : u32 = (T_RCD_PS + CK_PS - 1) / CK_PS;
+    const RP_CK  : u32 = (T_RP_PS + CK_PS - 1) / CK_PS;
+    const RAS_CK : u32 = (T_RAS_PS + CK_PS - 1) / CK_PS;
+    const RC_CK  : u32 = (T_RC_PS + CK_PS - 1) / CK_PS;
+    const WR_CK  : u32 = (T_WR_PS + CK_PS - 1) / CK_PS;
+    const WTR_CK0: u32 = (T_WTR_PS + CK_PS - 1) / CK_PS;
+    const WTR_CK : u32 = if WTR_CK0 >: 4 ? WTR_CK0 : 4;
+    const RTP_CK0: u32 = (T_RTP_PS + CK_PS - 1) / CK_PS;
+    const RTP_CK : u32 = if RTP_CK0 >: 4 ? RTP_CK0 : 4;
+    const RFC_CK : u32 = (T_RFC_PS + CK_PS - 1) / CK_PS;
+
+    // column commands are in CK 0, row commands in CK 2 of a pclk
+    const C_RCD    : u32 = (RCD_CK + 2 + 3) / 4; // ACT -> RD / WR
+    const C_RAS    : u32 = (RAS_CK + 3) / 4; // ACT -> PRE
+    const C_RC     : u32 = (RC_CK + 3) / 4; // ACT -> ACT (same bank)
+    const C_RP     : u32 = (RP_CK + 3) / 4; // PRE -> ACT / REF / MRS
+    const C_WR2PRE : u32 = (CWL + 4 + WR_CK - 2 + 3) / 4; // WR -> PRE
+    const C_RD2PRE : u32 = (RTP_CK - 2 + 3) / 4; // RD -> PRE
+    const C_WRA2ACT: u32 = (CWL + 4 + WR_MR + RP_CK - 2 + 3) / 4 + AP_EXTRA; // WR + AP -> ACT
+    const C_RDA2ACT: u32 = (RTP_CK + RP_CK - 2 + 3) / 4 + AP_EXTRA; // RD + AP -> ACT
+    const C_WR2RD  : u32 = (CWL + 4 + WTR_CK + 3) / 4; // WR -> RD
+    const C_RD2WR  : u32 = (CL + 6 - CWL + 3) / 4 + RD2WR_EXTRA; // RD -> WR (RL + BL/2 + 2 - WL)
+    const C_RD2MRS : u32 = (CL + 5 - 2 + 3) / 4; // RD -> MRS (MPR exit)
+    const C_RFC    : u32 = (RFC_CK + 3) / 4; // REF -> ACT / REF
+    const C_ACTG   : u32 = 2; // ACT -> ACT (any bank): 8 CK covers tRRD and tFAW
+    const C_MOD    : u32 = 4; // MRS -> other commands (tMOD 12 CK)
+    const C_REFI   : u32 = T_REFI_PS / PCLK_PS;
+    const C_RESET  : u32 = T_RESET_PS / PCLK_PS + 1;
+    const C_CKE    : u32 = T_CKE_PS / PCLK_PS + 1;
+    const C_XPR    : u32 = (T_RFC_PS + 10_000 + PCLK_PS - 1) / PCLK_PS + 1;
+    const C_ZQ     : u32 = 130; // tZQinit / tDLLK = 512 CK
+
+    // write data position: DQS slot J0 nominal, offsets 0..7 around 2
+    const J0  : u32 = CK_ODD + 2 * CWL + 2 * CMD_2T;
+    const WPOS: u32 = J0 - 2;
+
+    // {cs_n, ras_n, cas_n, we_n}
+    const CMD_MRS: logic<4> = 4'b0000;
+    const CMD_REF: logic<4> = 4'b0001;
+    const CMD_PRE: logic<4> = 4'b0010;
+    const CMD_ACT: logic<4> = 4'b0011;
+    const CMD_WR : logic<4> = 4'b0100;
+    const CMD_RD : logic<4> = 4'b0101;
+    const CMD_ZQ : logic<4> = 4'b0110;
+    const CMD_NOP: logic<4> = 4'b0111;
+    const CMD_DES: logic<4> = 4'b1111;
+
+    const QD    : u32       = 4;
+    const CB    : u32       = COL_BITS - 3;
+    const A10   : logic<14> = 14'h0400;
+    const COLMAX: logic<CB> = '1;
+
+    function sat_dec (
+        c: input logic<5>,
+    ) -> logic<5> {
+        return if c == 5'd0 ? 5'd0 : c - 5'd1;
+    }
+    // the command is allowed again n cycles from now
+    function at_least (
+        c: input logic<5>,
+        n: input u32     ,
+    ) -> logic<5> {
+        var d: logic<5>;
+        d = sat_dec(c);
+        return if d >: (n - 1) as 5 ? d : (n - 1) as 5;
+    }
+
+    // ------------------------------------------------------------------
+    // State
+    // ------------------------------------------------------------------
+    enum State: logic<4> {
+        PWRUP,
+        RST_WAIT,
+        CKE_WAIT,
+        MR2,
+        MR3,
+        MR1,
+        MR0,
+        ZQ,
+        ZQ_WAIT,
+        RUN,
+    }
+    var state    : State    ;
+    var timer    : logic<17>;
+    var init_done: logic    ;
+    var mpr_mode : logic    ;
+
+    // request queue (entry 0 = head)
+    var q_cnt  : logic<3>             ;
+    var q_we   : logic            [QD];
+    var q_bank : logic<BANK_BITS> [QD];
+    var q_row  : logic<ROW_BITS>  [QD];
+    var q_col  : logic<CB>        [QD];
+    var q_wdata: logic<128>       [QD];
+    var q_wmask: logic<16>        [QD];
+
+    // banks
+    var b_open: logic<NB>           ;
+    var b_row : logic<ROW_BITS> [NB];
+    var c_act : logic<5>        [NB]; // until ACT allowed
+    var c_pre : logic<5>        [NB]; // until PRE allowed
+    var c_col : logic<5>        [NB]; // until RD / WR allowed (tRCD)
+    var c_rd  : logic<5>            ;
+    var c_wr  : logic<5>            ;
+    var c_actg: logic<5>            ;
+    var c_mod : logic<5>            ;
+    var c_mrs : logic<5>            ;
+
+    // refresh
+    var ref_cnt  : logic<16>;
+    var ref_due  : logic    ;
+    var ref_count: logic<16>;
+
+    // MRS request
+    var mrs_pend: logic    ;
+    var mrs_ba  : logic<3> ;
+    var mrs_a   : logic<14>;
+
+    assign o_init_done = init_done;
+    assign o_mpr_mode  = mpr_mode;
+    assign o_ref_count = ref_count;
+    assign o_req_ready = init_done && q_cnt <: QD as 3 && !mrs_pend;
+    assign o_mrs_ready = init_done && !mrs_pend;
+
+    // ------------------------------------------------------------------
+    // Scheduling (from the registered state)
+    // ------------------------------------------------------------------
+    // q_hit[k]: the row of entry k is open (registered, kept up to date by
+    // the ACT / PRE / auto-precharge events). Row commands are chosen in two
+    // steps: stage A picks the first request whose row is not open (n_*,
+    // registered), stage B checks that bank's counters and issues PRE / ACT.
+    var q_hit     : logic<QD>       ;
+    var need_v    : logic           ;
+    var need_k    : logic<2>        ;
+    var need_bank : logic<BANK_BITS>;
+    var need_row  : logic<ROW_BITS> ;
+    var blk_pre   : logic           ;
+    var n_v       : logic           ;
+    var n_bank    : logic<BANK_BITS>;
+    var n_row     : logic<ROW_BITS> ;
+    var n_blk     : logic           ;
+    var row_hold  : logic           ; // a row command last cycle: n_* may be stale
+    var any_open  : logic           ;
+    var all_pre_ok: logic           ;
+    var all_act_ok: logic           ;
+    always_comb {
+        need_v    = 1'b0;
+        need_k    = 2'd0;
+        need_bank = 0;
+        need_row  = 0;
+        for k in 0..QD {
+            if !need_v && k <: q_cnt && !q_hit[k] {
+                need_v    = 1'b1;
+                need_k    = k as 2;
+                need_bank = q_bank[k];
+                need_row  = q_row[k];
+            }
+        }
+        // an earlier request still needs the open row of that bank
+        blk_pre = 1'b0;
+        for j in 0..QD {
+            if j <: need_k && q_bank[j] == need_bank {
+                blk_pre = 1'b1;
+            }
+        }
+        any_open   = |b_open;
+        all_pre_ok = 1'b1;
+        all_act_ok = 1'b1;
+        for b in 0..NB {
+            // a closed bank may still be in its auto precharge: PREA waits for it
+            if b_open[b] && c_pre[b] != 5'd0 || !b_open[b] && c_act[b] != 5'd0 {
+                all_pre_ok = 1'b0;
+            }
+            if c_act[b] != 5'd0 {
+                all_act_ok = 1'b0;
+            }
+        }
+    }
+
+    let head_bank: logic<BANK_BITS> = q_bank[0];
+    let col_go   : logic            = init_done && q_cnt != 3'd0 && c_mod == 5'd0 && !(ref_due && !mpr_mode)
+        && (if mpr_mode ?
+            (!q_we[0] && c_rd == 5'd0)
+        :
+            (q_hit[0] && c_col[head_bank] == 5'd0 && (if q_we[0] ? c_wr == 5'd0 : c_rd == 5'd0))
+        );
+    let col_ap   : logic            = !mpr_mode && q_col[0] == COLMAX && !i_tweak[0];
+    let tk       : logic<5>         = if i_tweak[1] ? 5'd1 : 5'd0;
+    let push     : logic            = o_req_ready && i_req_valid;
+    let q_wpos   : logic<3>         = q_cnt - (if col_go ? 3'd1 : 3'd0);
+
+    // row slot decision (RUN state)
+    enum RowOp: logic<3> {
+        NONE,
+        PREA,
+        REF,
+        MRS,
+        PRE,
+        ACT,
+    }
+    var row_op: RowOp;
+    always_comb {
+        row_op = RowOp::NONE;
+        if state == State::RUN && c_mod == 5'd0 {
+            if ref_due && !mpr_mode {
+                if any_open {
+                    if all_pre_ok {
+                        row_op = RowOp::PREA;
+                    }
+                } else if all_act_ok {
+                    row_op = RowOp::REF;
+                }
+            } else if mrs_pend && q_cnt == 3'd0 {
+                if any_open {
+                    if all_pre_ok {
+                        row_op = RowOp::PREA;
+                    }
+                } else if all_act_ok && c_mrs == 5'd0 {
+                    row_op = RowOp::MRS;
+                }
+            } else if n_v && !mpr_mode && !row_hold {
+                if b_open[n_bank] {
+                    if !n_blk && c_pre[n_bank] == 5'd0 {
+                        row_op = RowOp::PRE;
+                    }
+                } else if c_act[n_bank] == 5'd0 && c_actg == 5'd0 {
+                    row_op = RowOp::ACT;
+                }
+            }
+        }
+    }
+
+    // q_hit after this cycle's events (before the queue shift), and for a new entry
+    let ev_act : logic            = row_op == RowOp::ACT;
+    let ev_pre : logic            = row_op == RowOp::PRE;
+    let ev_prea: logic            = row_op == RowOp::PREA;
+    let ev_ap  : logic            = col_go && col_ap;
+    let in_bank: logic<BANK_BITS> = i_req_addr[CB+:BANK_BITS];
+    let in_row : logic<ROW_BITS>  = i_req_addr[CB + BANK_BITS+:ROW_BITS];
+    var upd_hit: logic<QD>       ;
+    var new_hit: logic           ;
+    always_comb {
+        for j in 0..QD {
+            upd_hit[j] = q_hit[j];
+            if ev_prea || ev_ap && q_bank[j] == head_bank || ev_pre && q_bank[j] == n_bank {
+                upd_hit[j] = 1'b0;
+            }
+            if ev_act && q_bank[j] == n_bank {
+                upd_hit[j] = q_row[j] == n_row;
+            }
+        }
+        new_hit = b_open[in_bank] && b_row[in_bank] == in_row;
+        if ev_prea || ev_ap && in_bank == head_bank || ev_pre && in_bank == n_bank {
+            new_hit = 1'b0;
+        }
+        if ev_act && in_bank == n_bank {
+            new_hit = in_row == n_row;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Command registers (one column + one row command per pclk)
+    // ------------------------------------------------------------------
+    var col_cmd: logic<4> ;
+    var col_ba : logic<3> ;
+    var col_a  : logic<14>;
+    var row_cmd: logic<4> ;
+    var row_ba : logic<3> ;
+    var row_a  : logic<14>;
+    if CMD_2T != 0 :g_2t {
+        assign o_cs_n  = {row_cmd[3], CMD_DES[3], col_cmd[3], CMD_DES[3]};
+        assign o_ras_n = {row_cmd[2], row_cmd[2], col_cmd[2], col_cmd[2]};
+        assign o_cas_n = {row_cmd[1], row_cmd[1], col_cmd[1], col_cmd[1]};
+        assign o_we_n  = {row_cmd[0], row_cmd[0], col_cmd[0], col_cmd[0]};
+        assign o_ba    = {row_ba, row_ba, col_ba, col_ba};
+        assign o_a     = {row_a, row_a, col_a, col_a};
+    } else :g_1t {
+        assign o_cs_n  = {CMD_DES[3], row_cmd[3], CMD_DES[3], col_cmd[3]};
+        assign o_ras_n = {CMD_DES[2], row_cmd[2], CMD_DES[2], col_cmd[2]};
+        assign o_cas_n = {CMD_DES[1], row_cmd[1], CMD_DES[1], col_cmd[1]};
+        assign o_we_n  = {CMD_DES[0], row_cmd[0], CMD_DES[0], col_cmd[0]};
+        assign o_ba    = {3'd0, row_ba, 3'd0, col_ba};
+        assign o_a     = {14'd0, row_a, 14'd0, col_a};
+    }
+
+    var wr_issue: logic     ;
+    var wr_data : logic<128>;
+    var wr_mask : logic<16> ;
+    var rd_issue: logic     ;
+
+    always_ff {
+        if i_rst {
+            state     = State::PWRUP;
+            timer     = 17'd0;
+            init_done = 1'b0;
+            mpr_mode  = 1'b0;
+            o_reset_n = 1'b0;
+            o_cke     = 1'b0;
+            q_cnt     = 3'd0;
+            q_hit     = 0;
+            n_v       = 1'b0;
+            n_bank    = 0;
+            n_row     = 0;
+            n_blk     = 1'b0;
+            row_hold  = 1'b0;
+            b_open    = 0;
+            for b in 0..NB {
+                c_act[b] = 5'd0;
+                c_pre[b] = 5'd0;
+                c_col[b] = 5'd0;
+            }
+            c_rd      = 5'd0;
+            c_wr      = 5'd0;
+            c_actg    = 5'd0;
+            c_mod     = 5'd0;
+            c_mrs     = 5'd0;
+            ref_cnt   = 16'd0;
+            ref_due   = 1'b0;
+            ref_count = 16'd0;
+            mrs_pend  = 1'b0;
+            mrs_ba    = 3'd0;
+            mrs_a     = 14'd0;
+            col_cmd   = CMD_DES;
+            col_ba    = 3'd0;
+            col_a     = 14'd0;
+            row_cmd   = CMD_DES;
+            row_ba    = 3'd0;
+            row_a     = 14'd0;
+            wr_issue  = 1'b0;
+            rd_issue  = 1'b0;
+        } else {
+            col_cmd  = CMD_DES;
+            row_cmd  = if o_cke ? CMD_DES : CMD_NOP;
+            wr_issue = 1'b0;
+            rd_issue = 1'b0;
+            for b in 0..NB {
+                c_act[b] = sat_dec(c_act[b]);
+                c_pre[b] = sat_dec(c_pre[b]);
+                c_col[b] = sat_dec(c_col[b]);
+            }
+            c_rd   = sat_dec(c_rd);
+            c_wr   = sat_dec(c_wr);
+            c_actg = sat_dec(c_actg);
+            c_mod  = sat_dec(c_mod);
+            c_mrs  = sat_dec(c_mrs);
+            if timer != 17'd0 {
+                timer = timer - 17'd1;
+            }
+
+            // ---- queue: pop (column command) and push ----
+            n_v      = need_v;
+            n_bank   = need_bank;
+            n_row    = need_row;
+            n_blk    = blk_pre;
+            row_hold = row_op != RowOp::NONE;
+            q_hit    = upd_hit;
+            if col_go {
+                for k in 0..QD - 1 {
+                    q_hit[k]   = upd_hit[k + 1];
+                    q_we[k]    = q_we[k + 1];
+                    q_bank[k]  = q_bank[k + 1];
+                    q_row[k]   = q_row[k + 1];
+                    q_col[k]   = q_col[k + 1];
+                    q_wdata[k] = q_wdata[k + 1];
+                    q_wmask[k] = q_wmask[k + 1];
+                }
+            }
+            if push {
+                for k in 0..QD {
+                    if k == q_wpos {
+                        q_hit[k]   = new_hit;
+                        q_we[k]    = i_req_we;
+                        q_col[k]   = i_req_addr[CB - 1:0];
+                        q_bank[k]  = i_req_addr[CB+:BANK_BITS];
+                        q_row[k]   = i_req_addr[CB + BANK_BITS+:ROW_BITS];
+                        q_wdata[k] = i_req_wdata;
+                        q_wmask[k] = i_req_wmask;
+                    }
+                }
+            }
+            q_cnt = q_wpos + (if push ? 3'd1 : 3'd0);
+
+            if o_mrs_ready && i_mrs_valid {
+                mrs_pend = 1'b1;
+                mrs_ba   = i_mrs_ba;
+                mrs_a    = i_mrs_a;
+            }
+
+            // ---- refresh interval ----
+            if state == State::RUN {
+                if ref_cnt >= (C_REFI - 1) as 16 {
+                    ref_cnt = 16'd0;
+                    ref_due = 1'b1;
+                } else {
+                    ref_cnt = ref_cnt + 16'd1;
+                }
+            }
+
+            // ---- column command ----
+            if col_go {
+                col_ba = head_bank as 3;
+                col_a  = ({q_col[0], 3'b000} as 14) | (if col_ap ? A10 : 14'd0);
+                if q_we[0] {
+                    col_cmd  = CMD_WR;
+                    wr_issue = 1'b1;
+                    wr_data  = q_wdata[0];
+                    wr_mask  = q_wmask[0];
+                    c_wr     = at_least(c_wr, 1);
+                    c_rd     = at_least(c_rd, C_WR2RD);
+                    if col_ap {
+                        b_open[head_bank] = 1'b0;
+                        c_act[head_bank]  = at_least(c_act[head_bank], C_WRA2ACT as 5 + tk);
+                    } else {
+                        c_pre[head_bank] = at_least(c_pre[head_bank], C_WR2PRE as 5 + tk);
+                    }
+                } else {
+                    col_cmd  = CMD_RD;
+                    rd_issue = 1'b1;
+                    c_rd     = at_least(c_rd, 1);
+                    c_wr     = at_least(c_wr, C_RD2WR);
+                    c_mrs    = at_least(c_mrs, C_RD2MRS);
+                    if col_ap {
+                        b_open[head_bank] = 1'b0;
+                        c_act[head_bank]  = at_least(c_act[head_bank], C_RDA2ACT as 5 + tk);
+                    } else if !mpr_mode {
+                        c_pre[head_bank] = at_least(c_pre[head_bank], C_RD2PRE as 5 + tk);
+                    }
+                }
+            }
+
+            // ---- row command / init ----
+            case state {
+                State::PWRUP: {
+                    o_reset_n = 1'b0;
+                    o_cke     = 1'b0;
+                    timer     = C_RESET as 17;
+                    state     = State::RST_WAIT;
+                }
+                State::RST_WAIT: {
+                    if timer == 17'd0 {
+                        o_reset_n = 1'b1;
+                        timer     = C_CKE as 17;
+                        state     = State::CKE_WAIT;
+                    }
+                }
+                State::CKE_WAIT: {
+                    if timer == 17'd0 {
+                        if !o_cke {
+                            o_cke = 1'b1;
+                            timer = C_XPR as 17;
+                        } else {
+                            state = State::MR2;
+                        }
+                    }
+                }
+                State::MR2: {
+                    row_cmd = CMD_MRS;
+                    row_ba  = 3'd2;
+                    row_a   = MR2;
+                    state   = State::MR3;
+                }
+                State::MR3: {
+                    row_cmd = CMD_MRS;
+                    row_ba  = 3'd3;
+                    row_a   = MR3;
+                    state   = State::MR1;
+                }
+                State::MR1: {
+                    row_cmd = CMD_MRS;
+                    row_ba  = 3'd1;
+                    row_a   = MR1;
+                    state   = State::MR0;
+                }
+                State::MR0: {
+                    row_cmd = CMD_MRS;
+                    row_ba  = 3'd0;
+                    row_a   = MR0;
+                    timer   = C_MOD as 17;
+                    state   = State::ZQ;
+                }
+                State::ZQ: {
+                    if timer == 17'd0 {
+                        row_cmd = CMD_ZQ;
+                        row_ba  = 3'd0;
+                        row_a   = A10; // ZQCL
+                        timer   = C_ZQ as 17;
+                        state   = State::ZQ_WAIT;
+                    }
+                }
+                State::ZQ_WAIT: {
+                    if timer == 17'd0 {
+                        init_done = 1'b1;
+                        state     = State::RUN;
+                    }
+                }
+                State::RUN: {
+                    case row_op {
+                        RowOp::PREA: {
+                            row_cmd = CMD_PRE;
+                            row_a   = A10;
+                            for b in 0..NB {
+                                if b_open[b] {
+                                    c_act[b] = at_least(c_act[b], C_RP as 5 + tk);
+                                }
+                            }
+                            b_open = 0;
+                        }
+                        RowOp::REF: {
+                            row_cmd   = CMD_REF;
+                            ref_due   = 1'b0;
+                            ref_count = ref_count + 16'd1;
+                            for b in 0..NB {
+                                c_act[b] = at_least(c_act[b], C_RFC);
+                            }
+                        }
+                        RowOp::MRS: {
+                            row_cmd  = CMD_MRS;
+                            row_ba   = mrs_ba;
+                            row_a    = mrs_a;
+                            mrs_pend = 1'b0;
+                            mpr_mode = mrs_ba == 3'd3 && mrs_a[2];
+                            c_mod    = at_least(c_mod, C_MOD);
+                        }
+                        RowOp::PRE: {
+                            row_cmd        = CMD_PRE;
+                            row_ba         = n_bank as 3;
+                            row_a          = 14'd0;
+                            b_open[n_bank] = 1'b0;
+                            c_act[n_bank]  = at_least(c_act[n_bank], C_RP as 5 + tk);
+                        }
+                        RowOp::ACT: {
+                            row_cmd        = CMD_ACT;
+                            row_ba         = n_bank as 3;
+                            row_a          = n_row as 14;
+                            b_open[n_bank] = 1'b1;
+                            b_row[n_bank]  = n_row;
+                            c_act[n_bank]  = at_least(c_act[n_bank], C_RC as 5 + tk);
+                            c_pre[n_bank]  = at_least(c_pre[n_bank], C_RAS as 5 + tk);
+                            c_col[n_bank]  = at_least(c_col[n_bank], C_RCD as 5 + tk);
+                            c_actg         = at_least(c_actg, C_ACTG);
+                        }
+                        default: {}
+                    }
+                }
+                default: {
+                    state = State::PWRUP;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Write data: stage a = the write whose command is on the PHY port this
+    // cycle (a = 0) or a cycles ago. The vectors are registered, so slot s
+    // built from stage a is slot 8 (a + 1) + s counted from slot 0 of that
+    // write's pclk.
+    // ------------------------------------------------------------------
+    const NST     : u32                      = 4;
+    var   wp_valid: logic<NST - 1>          ;
+    var   wp_data : logic<128>     [NST - 1];
+    var   wp_mask : logic<16>      [NST - 1];
+    var   st_valid: logic<NST>              ;
+    var   st_data : logic<128>     [NST]    ;
+    var   st_mask : logic<16>      [NST]    ;
+    always_comb {
+        st_valid   = {wp_valid, wr_issue};
+        st_data[0] = wr_data;
+        st_mask[0] = wr_mask;
+        for a in 1..NST {
+            st_data[a] = wp_data[a - 1];
+            st_mask[a] = wp_mask[a - 1];
+        }
+    }
+    let pos_dq : logic<6> = WPOS as 6 + {3'd0, i_wr_dq_ofs};
+    let pos_dqs: logic<6> = WPOS as 6 + {3'd0, i_wr_dqs_ofs};
+
+    var dq_n    : logic<128>;
+    var dq_oe_n : logic<4>  ;
+    var dm_n    : logic<16> ;
+    var dqs_n   : logic<8>  ;
+    var dqs_oe_n: logic<4>  ;
+    always_comb {
+        dq_n     = 128'd0;
+        dq_oe_n  = 4'd0;
+        dm_n     = 16'd0;
+        dqs_n    = 8'd0;
+        dqs_oe_n = 4'd0;
+        for a in 0..NST {
+            for s in 0..8 {
+                var t : logic<6>;
+                var rq: logic<6>;
+                var rs: logic<6>;
+                t  = (8 * (a + 1) + s) as 6;
+                rq = t - pos_dq;
+                rs = t - pos_dqs;
+                if st_valid[a] {
+                    if t >= pos_dq && rq <: 6'd8 {
+                        dq_n[16 * s+:16] = st_data[a][16 * rq[2:0]+:16];
+                        dm_n[2 * s+:2]   = st_mask[a][2 * rq[2:0]+:2];
+                    }
+                    if t + 6'd1 >= pos_dq && t <= pos_dq + 6'd8 {
+                        dq_oe_n[s / 2] = 1'b1;
+                    }
+                    if t >= pos_dqs && rs <: 6'd8 && !rs[0] {
+                        dqs_n[s] = 1'b1;
+                    }
+                    if t + 6'd2 >= pos_dqs && t <: pos_dqs + 6'd8 {
+                        dqs_oe_n[s / 2] = 1'b1;
+                    }
+                }
+            }
+        }
+    }
+
+    always_ff {
+        if i_rst {
+            wp_valid  = 0;
+            o_dq_out  = 128'd0;
+            o_dq_oe   = 4'd0;
+            o_dm_out  = 16'd0;
+            o_dqs_out = 8'd0;
+            o_dqs_oe  = 4'd0;
+            o_odt     = 1'b0;
+        } else {
+            wp_valid  = {wp_valid[NST - 3:0], wr_issue};
+            o_dq_out  = dq_n;
+            o_dq_oe   = dq_oe_n;
+            o_dm_out  = dm_n;
+            o_dqs_out = dqs_n;
+            o_dqs_oe  = dqs_oe_n;
+            // ODT with the WR command and 3 pclk after it (ODTH8, the burst)
+            o_odt = i_odt_en && (col_go && q_we[0] || wr_issue || |wp_valid[NST - 3:0]);
+        }
+    }
+    always_ff {
+        wp_data[0] = wr_data;
+        wp_mask[0] = wr_mask;
+        for a in 1..NST - 1 {
+            wp_data[a] = wp_data[a - 1];
+            wp_mask[a] = wp_mask[a - 1];
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Read capture: 24-slot window per DQ bit (index 0 = oldest; the newest
+    // pclk lands in 16..23), beats taken i_rd_lat cycles after the command.
+    // ------------------------------------------------------------------
+    var hist: logic<24> [16];
+    always_ff {
+        if i_rst {
+            for i in 0..16 {
+                hist[i] = 24'd0;
+            }
+        } else {
+            for i in 0..16 {
+                for s in 0..8 {
+                    hist[i][16 + s] = i_dq_in[16 * s + i];
+                }
+                hist[i][15:0] = hist[i][23:8];
+            }
+        }
+    }
+    var rd_beats: logic<128>;
+    always_comb {
+        for i in 0..16 {
+            for b in 0..8 {
+                var idx                 : logic<5>;
+                idx                  = i_rd_sel[5 * i+:5] + b as 5;
+                rd_beats[16 * b + i] = hist[i][idx];
+            }
+        }
+    }
+    var rd_pipe: logic<32>;
+    always_ff {
+        if i_rst {
+            rd_pipe    = 32'd0;
+            o_rd_valid = 1'b0;
+        } else {
+            rd_pipe    = {rd_pipe[30:0], rd_issue};
+            o_rd_valid = rd_pipe[i_rd_lat - 5'd1];
+        }
+        o_rd_data = rd_beats;
+    }
+}
