@@ -2,12 +2,16 @@
 
 A JTAG-loaded command sequencer on the DDR3 address / command balls of the Sipeed SLogic32U3
 (GW5AT-LV60UG225C2/I1, Samsung K4B2G1646F x16) and an 8x oversampling capture of DQ / DQS, used to find
-the DDR3 pin assignment that the factory SAMPLE statistics could not pin down. DQ / DQS are inputs only.
+the DDR3 pin assignment that the factory SAMPLE statistics could not pin down. All outputs go through
+OSER8; DQ / DQS / DM are driven only during a BL8 write burst.
 
     make GW_SH=~/gowin/1.9.12/IDE/bin/gw_sh
     python3 ../slogic16u3_probe/host/slogic_probe.py --target slogic32u3 --freq 2e5 --any-device load build/slogic32u3/impl/pnr/slogic32u3_ddr3.fs
     python3 host/ddr3_probe.py read --mr0 L10 --show        # init (MR0 CL5), ACT, READ, capture
     python3 host/ddr3_probe.py scan-mr0                      # each address ball alone in MR0
+    python3 host/ddr3_probe.py wr --wdly 2 --seed 3          # write a random BL8 burst, read it back
+    python3 host/ddr3_probe.py wr --wdly 2 --seed 3 --readonly   # read only: is it still there?
+    python3 host/ddr3_probe.py wr --wdly 2 --seed 4 --dm 0f,f0   # DM0 masks beats 0..3, DM1 beats 4..7
 
 CK is ~101 MHz from the internal oscillator through a PLL (P9 does not toggle without the factory
 bitstream). DLL-on below its range, but reads answer (CL 5 => DQS at ~8 capture cycles).
@@ -35,3 +39,8 @@ bitstream). DLL-on below its range, but reads answer (CL 5 => DQS at ~8 capture 
 The order inside A7..A13 only matters for MR0 WR / DLL reset, MR1 Rtt_Nom A9 / write leveling, and
 MR2 Rtt_WR; a controller can leave those bits 0. Which byte lane is DQ0..7 is not known (MPR shows the
 same pattern on both).
+
+Write / read (2026-12-24, CK 101 MHz, CL 5 / CWL 5, Rtt off): write delay 2 (sclk cycles from the WRITE
+entry to the preamble, the sequencer's pipeline included) is the only one in 0..15 that reads back; with
+it six random BL8 bursts all read back 16/16 DQ, the data is still there after a reset + init (read
+only), and DM0 = M3 / DM1 = R5 mask exactly their lane's beats (the masked beats keep the old data).

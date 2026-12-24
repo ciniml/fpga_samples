@@ -82,6 +82,15 @@ class Dev:
             if time.time() - t0 > timeout:
                 raise IOError('sequencer did not finish')
 
+    def set_write(self, pat, wdly):
+        """pat[p] = 8 beats (bit b = beat b) for DQ/DM pin IN[4 + p]"""
+        v = 0
+        for p, x in enumerate(pat):
+            v |= (x & 0xFF) << (p * 8)
+        for w in range(6):
+            self.w2(6, (w << 24) | ((v >> (24 * w)) & 0xFFFFFF))
+        self.w2(7, wdly)
+
     def capture(self):
         rows = []
         for i in range(NCAP):
@@ -93,12 +102,12 @@ class Dev:
         return rows
 
 
-def entry(pins, count=0, trig=False):
+def entry(pins, count=0, trig=False, wr=False):
     v = 0
     for i, b in enumerate(OUT):
         if pins.get(b, 0):
             v |= 1 << i
-    return v | (int(trig) << 27) | ((count & 0xFFFFF) << 28)
+    return v | (int(trig) << 27) | (int(wr) << 28) | ((count & 0x7FFFF) << 29)
 
 
 class Seq:
@@ -117,12 +126,12 @@ class Seq:
     def des(self, n, trig=False):
         self.p.append(entry(self.ck(True), n - 1, trig))
 
-    def cmd(self, cs, ras, cas, we, hi=(), trig=False, odt=None):
+    def cmd(self, cs, ras, cas, we, hi=(), trig=False, odt=None, wr=False):
         d = self.ck(True)
         d.update({CS: cs, RAS: ras, CAS: cas, WE: we, ODT: self.base.get(ODT, 0) if odt is None else odt})
         for b in hi:
             d[b] = 1
-        self.p.append(entry(d, 0, trig))
+        self.p.append(entry(d, 0, trig, wr))
 
     def init(self, mr0_hi, mr_extra=()):
         d = dict(self.base)
@@ -147,6 +156,15 @@ class Seq:
         d[ball] = 0
         self.p.append(entry(d, 2000 - 1))                           # 20 us low
         self.des(2000)
+
+    def write_read(self, gap=20):
+        self.cmd(0, 0, 1, 1)                                        # ACT bank 0 row 0
+        self.des(8)
+        self.cmd(0, 1, 0, 0, wr=True)                               # WRITE bank 0 col 0 (BL8)
+        self.des(gap)
+        self.cmd(0, 1, 0, 1, trig=True)                             # READ it back
+        self.des(150)
+        return self.p
 
     def read(self, hi=(), rd2=False, odt=False):
         if odt:                                                     # ODT high from here on (Rtt_Nom test)
@@ -173,6 +191,22 @@ def analyse(rows):
         tr = [i for i in range(1, len(bits)) if bits[i] != bits[i - 1]]
         res[b] = (bits, tr)
     return res
+
+
+def beats(res, start=None):
+    """read data per DQ/DM pin: 8 beats sampled 2 samples after each DQS0 / DQS1 edge (edge aligned)"""
+    out = {}
+    for lane, dqs, pins in ((0, 'R3', IN[4:13]), (1, 'R8', IN[13:22])):
+        tr = res[dqs][1]
+        if len(tr) < 8:
+            for b in pins:
+                out[b] = None
+            continue
+        e = tr[:8]
+        for b in pins:
+            bits = res[b][0]
+            out[b] = sum(bits[t + 2] << k for k, t in enumerate(e))
+    return out
 
 
 def show(res, pins=None, c0=0, c1=40):
@@ -207,6 +241,13 @@ def main():
     s.add_argument('--rd2', action='store_true', help='second READ 41 cycles later, no ACT in between')
     s.add_argument('--show', action='store_true')
     s.add_argument('--c1', type=int, default=40)
+    s = sub.add_parser('wr', help='write a BL8 pattern and read it back, for each write delay')
+    s.add_argument('--wdly', default='0-15')
+    s.add_argument('--rst', default='K8')
+    s.add_argument('--seed', type=int, default=1)
+    s.add_argument('--readonly', action='store_true', help='no WRITE: compare what is stored with the seed pattern')
+    s.add_argument('--dm', default='0,0', help='DM0,DM1 beat masks (hex; a 1 masks that beat)')
+    s.add_argument('--show', action='store_true')
     s = sub.add_parser('scan-mr0')
     s.add_argument('--rst', default='L9')
     s.add_argument('--base', default='', help='balls always high in MR0 besides the scanned one')
@@ -226,6 +267,30 @@ def main():
         print(summary(res))
         if a.show:
             show(res, c1=a.c1)
+    elif a.cmd == 'wr':
+        import random
+        rnd = random.Random(a.seed)
+        pat = [0 if b in ('M3', 'R5') else rnd.randrange(256) for b in IN[4:]]
+        dm0, dm1 = (int(x, 16) for x in a.dm.split(','))
+        pat[IN[4:].index('M3')], pat[IN[4:].index('R5')] = dm0, dm1
+        lo, hi = (int(x) for x in a.wdly.split('-')) if '-' in a.wdly else (int(a.wdly),) * 2
+        for wd in range(lo, hi + 1):
+            d.set_write(pat, wd)
+            q = Seq(a.rst)
+            q.init(['L10'])
+            d.run(q.read() if a.readonly else q.write_read())
+            res = analyse(d.capture())
+            got = beats(res)
+            ok = sum(1 for p, b in enumerate(IN[4:]) if b not in ('M3', 'R5') and got[b] == pat[p])
+            if dm0 or dm1:
+                lanes = {b: (dm0 if p < 9 else dm1) for p, b in enumerate(IN[4:])}
+                ok = sum(1 for p, b in enumerate(IN[4:]) if b not in ('M3', 'R5') and got[b] is not None
+                         and (got[b] & ~lanes[b] & 0xFF) == (pat[p] & ~lanes[b] & 0xFF))
+                print('(DM: comparing the unmasked beats only)')
+            print(f'wdly {wd:2d}: {ok}/16 DQ match  ' + ' '.join(
+                f'{b}:{"--" if got[b] is None else format(got[b], "02x")}/{pat[p]:02x}' for p, b in enumerate(IN[4:])))
+            if a.show:
+                show(res, c1=30)
     elif a.cmd == 'scan-mr0':
         base = [b for b in a.base.split(',') if b]
         for x in [None] + ADDR:
