@@ -949,7 +949,7 @@ def cmd_map_bsr(j, args):
     full = (1 << length) - 1
     try:
         for p in e.pins:
-            if p['class'] not in DRIVABLE or not check_drive(e, p, args):
+            if p['class'] not in DRIVABLE or (args.balls and p['ball'] not in args.balls.split(',')) or not check_drive(e, p, args):
                 continue
             i = p['index']
             # several Hi-Z / low / high rounds; a cell counts only if it behaves the same in
@@ -990,6 +990,7 @@ def main():
     ap.add_argument('--target', choices=sorted(TARGETS), default='slogic16u3',
                     help='board: pins.csv (src/<target>/), expected IDCODE and build directory names')
     ap.add_argument('--mspi', action='store_true', help="include the pins.csv 'mspi' rows (MSPI_GPIO=1 builds)")
+    ap.add_argument('--ddr', action='store_true', help="the 'ddr' rows are drivable (DDR_DRIVE=1 builds)")
     ap.add_argument('--any-device', action='store_true', help='skip the IDCODE check')
     ap.add_argument('--sim', help='simulation command instead of hardware (e.g. "vvp -n sim/tb.vvp")')
     ap.add_argument('--vref', action='append', default=[], metavar='BALL',
@@ -1049,10 +1050,14 @@ def main():
     s.add_argument('-o', default='bsrmap.json')
     s.add_argument('--rounds', type=int, default=3)
     s.add_argument('--force', action='store_true')
+    s.add_argument('--balls', help='comma-separated balls to map (default: every drivable pin)')
     args = ap.parse_args()
     global TARGET, PINS_CSV, MSPI
     TARGET = args.target
     MSPI = args.mspi
+    if args.ddr:
+        global DRIVABLE
+        DRIVABLE = DRIVABLE + ('ddr',)
     PINS_CSV = os.path.join(HERE, '..', 'src', TARGET, 'pins.csv')
     VREF_BALLS.update(b.upper() for b in args.vref)
 

@@ -640,5 +640,359 @@
   "oe_like": [
    414
   ]
+ },
+ "B13": {
+  "name": "VREF2",
+  "follow": [
+   139
+  ],
+  "inverted": [],
+  "oe_like": [
+   138
+  ]
+ },
+ "E5": {
+  "name": "VREF1",
+  "follow": [
+   263
+  ],
+  "inverted": [],
+  "oe_like": [
+   262
+  ]
+ },
+ "F11": {
+  "name": "IOR15A",
+  "follow": [
+   107
+  ],
+  "inverted": [],
+  "oe_like": [
+   106
+  ]
+ },
+ "G15": {
+  "name": "IOR17B",
+  "follow": [
+   101
+  ],
+  "inverted": [],
+  "oe_like": [
+   100
+  ]
+ },
+ "H11": {
+  "name": "VREF5",
+  "follow": [
+   63
+  ],
+  "inverted": [],
+  "oe_like": [
+   62
+  ]
+ },
+ "K8": {
+  "name": "IOB75B",
+  "follow": [
+   499
+  ],
+  "inverted": [],
+  "oe_like": [
+   498
+  ]
+ },
+ "K10": {
+  "name": "IOB89B",
+  "follow": [
+   523
+  ],
+  "inverted": [],
+  "oe_like": [
+   522
+  ]
+ },
+ "L6": {
+  "name": "IOB35A",
+  "follow": [
+   429
+  ],
+  "inverted": [],
+  "oe_like": [
+   428
+  ]
+ },
+ "L7": {
+  "name": "IOB35B",
+  "follow": [
+   431
+  ],
+  "inverted": [],
+  "oe_like": [
+   430
+  ]
+ },
+ "L8": {
+  "name": "IOB38B",
+  "follow": [
+   435
+  ],
+  "inverted": [],
+  "oe_like": [
+   434
+  ]
+ },
+ "L9": {
+  "name": "IOB75A",
+  "follow": [
+   497
+  ],
+  "inverted": [],
+  "oe_like": [
+   496
+  ]
+ },
+ "L10": {
+  "name": "IOB89A",
+  "follow": [
+   521
+  ],
+  "inverted": [],
+  "oe_like": [
+   520
+  ]
+ },
+ "M9": {
+  "name": "IOB38A",
+  "follow": [
+   433
+  ],
+  "inverted": [],
+  "oe_like": [
+   432
+  ]
+ },
+ "M10": {
+  "name": "IOB81B",
+  "follow": [
+   511
+  ],
+  "inverted": [],
+  "oe_like": [
+   510
+  ]
+ },
+ "M11": {
+  "name": "IOB87B",
+  "follow": [
+   519
+  ],
+  "inverted": [],
+  "oe_like": [
+   518
+  ]
+ },
+ "N1": {
+  "name": "IOB7A",
+  "follow": [
+   377
+  ],
+  "inverted": [],
+  "oe_like": [
+   376
+  ]
+ },
+ "N2": {
+  "name": "IOB5B",
+  "follow": [
+   375
+  ],
+  "inverted": [],
+  "oe_like": [
+   374
+  ]
+ },
+ "N7": {
+  "name": "IOB29B",
+  "follow": [
+   419
+  ],
+  "inverted": [],
+  "oe_like": [
+   418
+  ]
+ },
+ "N9": {
+  "name": "IOB33B",
+  "follow": [
+   427
+  ],
+  "inverted": [],
+  "oe_like": [
+   426
+  ]
+ },
+ "N10": {
+  "name": "IOB81A",
+  "follow": [
+   509
+  ],
+  "inverted": [],
+  "oe_like": [
+   508
+  ]
+ },
+ "N11": {
+  "name": "IOB79B",
+  "follow": [
+   507
+  ],
+  "inverted": [],
+  "oe_like": [
+   506
+  ]
+ },
+ "N12": {
+  "name": "IOB87A",
+  "follow": [
+   517
+  ],
+  "inverted": [],
+  "oe_like": [
+   516
+  ]
+ },
+ "P1": {
+  "name": "IOB7B",
+  "follow": [
+   379
+  ],
+  "inverted": [],
+  "oe_like": [
+   378
+  ]
+ },
+ "P2": {
+  "name": "IOB9B",
+  "follow": [
+   383
+  ],
+  "inverted": [],
+  "oe_like": [
+   382
+  ]
+ },
+ "P9": {
+  "name": "IOB33A",
+  "follow": [],
+  "inverted": [],
+  "oe_like": [
+   424
+  ]
+ },
+ "P11": {
+  "name": "IOB79A",
+  "follow": [
+   505
+  ],
+  "inverted": [],
+  "oe_like": [
+   504
+  ]
+ },
+ "P13": {
+  "name": "IOB91B",
+  "follow": [
+   527
+  ],
+  "inverted": [],
+  "oe_like": [
+   526
+  ]
+ },
+ "R2": {
+  "name": "IOB9A",
+  "follow": [
+   381
+  ],
+  "inverted": [],
+  "oe_like": [
+   380
+  ]
+ },
+ "R10": {
+  "name": "IOB77A",
+  "follow": [
+   501
+  ],
+  "inverted": [],
+  "oe_like": [
+   500
+  ]
+ },
+ "R11": {
+  "name": "IOB77B",
+  "follow": [
+   501,
+   503
+  ],
+  "inverted": [],
+  "oe_like": [
+   502
+  ]
+ },
+ "R12": {
+  "name": "IOB85B",
+  "follow": [
+   515
+  ],
+  "inverted": [],
+  "oe_like": [
+   514
+  ]
+ },
+ "R13": {
+  "name": "IOB85A",
+  "follow": [
+   513
+  ],
+  "inverted": [],
+  "oe_like": [
+   512
+  ]
+ },
+ "R14": {
+  "name": "IOB91A",
+  "follow": [
+   525
+  ],
+  "inverted": [],
+  "oe_like": [
+   524
+  ]
+ },
+ "F15": {
+  "name": "VTH_PWM",
+  "follow": [
+   103
+  ],
+  "inverted": [
+   63,
+   99,
+   139,
+   263
+  ],
+  "oe_like": [
+   102
+  ]
+ },
+ "G13": {
+  "name": "VREF4",
+  "follow": [
+   99
+  ],
+  "inverted": [],
+  "oe_like": [
+   98
+  ]
  }
 }

@@ -125,7 +125,10 @@ foreach r $rows {
         }
         incr n_io
     }
-    if {$class eq "probe" || $class eq "uart_tx" || $class eq "cfg" || $class eq "mipi" || $class eq "mspi"} { set mask [expr {$mask | (1 << $i)}] }
+    # DDR_DRIVE=1: the 'ddr' rows (SLogic32U3 DDR3 address / command balls: DRAM inputs, safe to drive while its CK is
+    # not clocked) drivable too, to tie them to their SAMPLE cells (slogic_probe.py --ddr map-bsr --balls ..)
+    if {$class eq "probe" || $class eq "uart_tx" || $class eq "cfg" || $class eq "mipi" || $class eq "mspi" ||
+        ($class eq "ddr" && [info exists ::env(DDR_DRIVE)] && $::env(DDR_DRIVE) eq "1")} { set mask [expr {$mask | (1 << $i)}] }
     incr i
 }
 # VTH_PWM="<ball> <duty 0..128>": output-only threshold PWM port (top.v PROBE_VTH_DUTY)
