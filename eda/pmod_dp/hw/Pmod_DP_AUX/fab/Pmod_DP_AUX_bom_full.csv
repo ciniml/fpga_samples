@@ -1,0 +1,5 @@
+"Reference","Value","Footprint","QUANTITY","LCSC","MPN"
+"C1-C3","100n","Capacitor_SMD:C_0402_1005Metric","3","C1525","Samsung CL05B104KO5NNNC"
+"J1","Pmod (AUX link)","pmod_dp:Conn_Pmod_Spec_B_Thin","1","",""
+"J2","FFC 12P 0.5mm","pmod_dp:FPC_0.5mm_12P_Vertical_XUNPU_FPC-0.5AL-12PB","1","C3446047","XUNPU FPC-0.5AL-12PB"
+"R1-R4,R7,R8","100k","Resistor_SMD:R_0402_1005Metric","6","C25741","UNI-ROYAL 0402WGF1003TCE"

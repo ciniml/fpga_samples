@@ -65,7 +65,7 @@ module top(
     // VCC/2, L <= 0.4V) so a 2.5V-bank push-pull high lands in an
     // undefined region; releasing the pin lets the board's 10k
     // pull-ups to 3.3V make a legal H.
-    inout wire logic usb_sw_amsel,
+    inout wire logic usb_sw_amsel,   // AUX Pmod pin 3 (AMSEL or VBUS_EN, see aux_pin3)
     inout wire logic usb_sw_pol,
     inout wire logic usb_sw_en,
 
@@ -155,7 +155,7 @@ module top(
         .VACTIVE(VACTIVE),
         .VFRONT (VFRONT),
         .BOUNCE_LOGO(1),
-        .LOGO_PATH  ("/home/kenta/repos/fpga_samples/eda/display_port_tpg/src/cq_logo.hex"),
+        .LOGO_PATH  (`DP_LOGO_FILE),
         .LOGO_WIDTH (250),
         .LOGO_HEIGHT(50),
         .LOGO_COLOR (24'h000000)
@@ -216,7 +216,12 @@ module top(
     // inference failure would be invisible.
     IOBUF u_iob_usb_sw_en    (.O(), .IO(usb_sw_en),    .I(1'b0), .OEN(cpu_io_out[24]));
     IOBUF u_iob_usb_sw_pol   (.O(), .IO(usb_sw_pol),   .I(1'b0), .OEN(cpu_io_out[25]));
-    IOBUF u_iob_usb_sw_amsel (.O(), .IO(usb_sw_amsel), .I(1'b0), .OEN(cpu_io_out[27]));
+    // AUX Pmod pin 3: HD3SS460 AMSEL on the Rev.B board (open-drain from
+    // bit27), VBUS_EN of the TPS25221 load switch on the two-board
+    // eda/pmod_dp Pmod_DP_TypeC (push-pull from bit26, 100k pull-down on
+    // the board; AMSEL is strapped there). project.tcl adds the module
+    // for the BOARD the Makefile was given.
+    aux_pin3 u_aux_pin3 (.pad(usb_sw_amsel), .vbus_en(cpu_io_out[26]), .amsel_release(cpu_io_out[27]));
 
     // I2C open-drain pads.
     logic i2c_scl_oen;
@@ -252,7 +257,7 @@ module top(
         .PROCESSOR_ID       (32'd0),
         .PROCESSOR_ROM_SIZE (32'd16384),
         .PROCESSOR_RAM_SIZE (32'd8192),
-        .PROCESSOR_ROM_FILE ("/home/kenta/repos/fpga_samples/rtl/displayport/test/sw-rs/bootrom-rs-typec.hex"),
+        .PROCESSOR_ROM_FILE (`DP_ROM_FILE),
         .SR_PERIOD          (32'd512),
         .CONTINUOUS_BYTE_TICK(32'd1),
         // This board runs 1-lane (480p fallback) or 4-lane (1080p60);
