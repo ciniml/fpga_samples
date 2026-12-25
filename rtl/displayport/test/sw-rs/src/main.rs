@@ -228,17 +228,22 @@ const LANE_COUNT: u8 = 4;
 #[cfg(all(feature = "lanes2", not(feature = "lanes4")))]
 const LANE_COUNT: u8 = 2;
 
-fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pac::I2C) {
+#[cfg(feature = "typec")]
+type I2cArg<'a> = &'a i2c::I2c;
+#[cfg(not(feature = "typec"))]
+type I2cArg<'a> = &'a bootrom_pac::I2C;
+
+/// One session: PD / HPD wait, training, video, monitor. With `typec` it
+/// returns when the sink goes away and main() starts over (VBUS cycle).
+fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
     // Type-C alt mode: bring up USB PD and the alt-mode entry first;
     // the physical-HPD wait below is then satisfied via the virtual
     // HPD register once the sink reports HPD over PD.
     #[cfg(feature = "typec")]
-    let i2c = i2c::I2c::new(i2c_p);
-    #[cfg(feature = "typec")]
-    let mut tc = typec::TypeC::new(fusb302::Fusb302::new(&i2c));
+    let mut tc = typec::TypeC::new(fusb302::Fusb302::new(i2c_p));
     #[cfg(feature = "typec")]
     {
-        // VBUS off for ~0.5 s first: a CPU-only restart (load_fw.py)
+        // VBUS off first: a CPU-only restart (load_fw.py)
         // keeps cpu_io_out, and a sink that wedged under the previous
         // run only recovers through a VBUS cycle (as with the S1 reset).
         // The 10k bleeder takes VBUS below 0.8 V in ~0.2 s.
@@ -246,12 +251,13 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
         // The virtual HPD register also survives a CPU-only restart;
         // left high it skips the PD wait and the DPCD loop starves PD.
         set_virtual_hpd(false);
-        for _ in 0..4_500_000u32 {
+        // ~2 s (0.5 s did not wake a newer XREAL after its idle sleep).
+        for _ in 0..18_000_000u32 {
             unsafe { core::arch::asm!("nop") };
         }
         // First board smoke test: the DEVICE_ID read exercises the I2C
         // master and the board wiring before anything else happens.
-        match fusb302::Fusb302::new(&i2c).device_id() {
+        match fusb302::Fusb302::new(i2c_p).device_id() {
             Ok(id) => println!("[SRC] FUSB302B DEVICE_ID = {:02X}", id),
             Err(e) => println!("[SRC] ID fail {:?}", e),
         }
@@ -625,13 +631,10 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     let mut prev = [0u8; 6];
     let mut have_prev = false;
     let mut beat: u32 = 0;
-    // AUX-death probe: if the sink's AUX times out repeatedly right
-    // after video start, stop the stream once and watch whether AUX
-    // recovers — splits "sink wedged for good" from "sink cannot
-    // coexist with our video stream".
+    // Consecutive AUX failures: 12 in a row (~10 s) means the sink is
+    // gone and (Type-C) the session restarts.
     let mut aux_fails: u32 = 0;
     let mut err_tot = [0u32; 4];
-    let mut probed = false;
     loop {
         // ~100 ms between polls: the glasses drop the link when AUX
         // goes quiet for ~1 s while video is active (keep-alive).
@@ -686,10 +689,11 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                 }
                 prev = st;
                 have_prev = true;
-                // Consecutive failures only: single AUX misses happen
-                // every few seconds on the pmod_dp boards and must not
-                // add up to the video-off probe.
-                aux_fails = 0;
+                // Consecutive failures only (single AUX misses happen every
+                // few seconds on the pmod_dp boards). A trained link that
+                // lost CR/EQ/lock (lanes 0-3 status != 77h) also counts:
+                // seen right after a newer XREAL woke from its idle sleep.
+                aux_fails = if st[2] & st[3] == 0x77 { 0 } else { aux_fails + 1 };
             }
             Err(e) => {
                 println!(
@@ -698,11 +702,6 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                     aux.rx_count()
                 );
                 aux_fails += 1;
-                if aux_fails == 5 && !probed {
-                    probed = true;
-                    vid.disable();
-                    println!("[SRC] PROBE: video off");
-                }
                 // CC-side liveness: if the glasses' PD still ACKs while
                 // AUX is dead, the sink is alive and the AUX path is
                 // being jammed; if PD is dead too, the sink crashed.
@@ -712,6 +711,14 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                     tc.query_status();
                 }
             }
+        }
+        // Sink gone (unplugged, or the glasses dropped HPD and went
+        // silent, e.g. their ~15 min idle sleep) or link lost: start over
+        // from the VBUS cycle so a re-plug / wake brings video back.
+        #[cfg(feature = "typec")]
+        if aux_fails >= 12 {
+            vid.disable();
+            return;
         }
         beat = beat.wrapping_add(1);
     }
@@ -743,7 +750,18 @@ pub extern "C" fn main() -> ! {
     println!("[CPU{}] phase D boot", cpu_id);
 
     match cpu_id {
-        0 => source_process(&aux, &ml, &mut vid, peripherals.I2C),
+        0 => {
+            #[cfg(feature = "typec")]
+            {
+                let i2c = i2c::I2c::new(peripherals.I2C);
+                loop {
+                    source_process(&aux, &ml, &mut vid, &i2c);
+                    println!("[SRC] restart");
+                }
+            }
+            #[cfg(not(feature = "typec"))]
+            source_process(&aux, &ml, &mut vid, &peripherals.I2C);
+        }
         1 => sink_process(&aux),
         other => {
             println!("[CPU?] unknown id {:08X}", other);
