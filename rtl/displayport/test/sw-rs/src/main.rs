@@ -413,14 +413,19 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
 
     // Dump the sink's EDID: the mode it actually demands (exact pixel
     // clock / blanking) lives in the detailed timing descriptors.
-    let mut edid_buf = [0u8; 128];
-    for block in 0..2u8 {
-        match edid::read_edid(aux, block * 128, &mut edid_buf) {
-            // First detailed timing descriptor only (the full hex dump no
-            // longer fits in imem next to the 4-lane error counters).
-            Ok(()) if block == 0 => println!("[SRC] EDID DTD1 {:02X?}", &edid_buf[0x36..0x48]),
-            Ok(()) => {}
-            Err(e) => println!("[SRC] EDID {} fail {:?}", block, e),
+    // EDID: DP build only (Type-C runs the fixed 1080p60 profile; the
+    // imem space went to the monitor's retrain path).
+    #[cfg(not(feature = "typec"))]
+    {
+        let mut edid_buf = [0u8; 128];
+        for block in 0..2u8 {
+            match edid::read_edid(aux, block * 128, &mut edid_buf) {
+                // First detailed timing descriptor only (the full hex dump no
+                // longer fits in imem next to the 4-lane error counters).
+                Ok(()) if block == 0 => println!("[SRC] EDID DTD1 {:02X?}", &edid_buf[0x36..0x48]),
+                Ok(()) => {}
+                Err(e) => println!("[SRC] EDID {} fail {:?}", block, e),
+            }
         }
     }
 
@@ -632,8 +637,10 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
     let mut have_prev = false;
     let mut beat: u32 = 0;
     // Consecutive AUX failures: 12 in a row (~10 s) means the sink is
-    // gone and (Type-C) the session restarts.
+    // gone and (Type-C) the session restarts. `lost` counts polls with
+    // the link status not 77h.
     let mut aux_fails: u32 = 0;
+    let mut lost: u32 = 0;
     let mut err_tot = [0u32; 4];
     loop {
         // ~100 ms between polls: the glasses drop the link when AUX
@@ -693,7 +700,25 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
                 // few seconds on the pmod_dp boards). A trained link that
                 // lost CR/EQ/lock (lanes 0-3 status != 77h) also counts:
                 // seen right after a newer XREAL woke from its idle sleep.
-                aux_fails = if st[2] & st[3] == 0x77 { 0 } else { aux_fails + 1 };
+                aux_fails = 0;
+                lost = if st[2] & st[3] == 0x77 { 0 } else { lost + 1 };
+                // Link lost while the sink still talks (a newer XREAL loses
+                // lock right after waking and pulses HPD low ~1.6 s to ask
+                // for a new link): retrain in place, no VBUS cycle. A
+                // failed retrain starts the session over.
+                #[cfg(feature = "typec")]
+                if lost == 3 {
+                    vid.disable();
+                    println!("[SRC] retrain");
+                    for _ in 0..18_000_000u32 {
+                        unsafe { core::arch::asm!("nop") };
+                    }
+                    if link_training::run(aux, ml, LANE_COUNT).is_err() {
+                        return;
+                    }
+                    vid.setup_and_enable(&cfg);
+                    lost = 0;
+                }
             }
             Err(e) => {
                 println!(
