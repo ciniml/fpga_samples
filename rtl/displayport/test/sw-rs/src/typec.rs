@@ -17,9 +17,11 @@ use crate::pd;
 /// the bench (runtime-flippable via the UART FW loader if wrong).
 const AMSEL_4LANE_DP: bool = true;
 
-/// Polls with no reply before the current request is re-sent
-/// (~0.5 s at the main loop's ~1 ms poll cadence).
-const RESEND_POLLS: u32 = 500;
+/// Polls with no reply before the current request is re-sent. One
+/// poll is ~0.12 ms (500 measured 60 ms on 2026-12-26), so this is
+/// ~300 ms: a newer XREAL GoodCRCs Discover Identity but never answered
+/// while we re-sent every 60 ms (each new message preempts its reply).
+const RESEND_POLLS: u32 = 2500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TcState {
@@ -39,6 +41,9 @@ pub struct TypeC<'a> {
     cc: Cc,
     /// BC_LVL of CC1 (high nibble) / CC2 (low nibble) at attach.
     pub cc_levels: u8,
+    /// INTERRUPTA bits seen since boot (I_HARDRST 01, I_SOFTRST 02,
+    /// I_TXSENT 04, I_HARDSENT 08, I_RETRYFAIL 10, I_SOFTFAIL 20).
+    pub irq_a: u8,
     /// Latest sink DP status VDO (HPD lives here).
     pub sink_dp_status: u32,
     /// Discovered UFP_D pin assignment capabilities.
@@ -59,6 +64,7 @@ impl<'a> TypeC<'a> {
             msg_id: 0,
             cc: Cc::Cc1,
             cc_levels: 0,
+            irq_a: 0,
             sink_dp_status: 0,
             ufp_d_assignments: 0,
             pol_flipped: false,
@@ -176,6 +182,8 @@ impl<'a> TypeC<'a> {
     /// One polling step. Returns Some((hpd, irq)) whenever the sink's
     /// HPD state (from Status Update / Attention) changed.
     pub fn poll(&mut self) -> Option<(bool, bool)> {
+        // Bring-up: accumulate INTERRUPTA (hard / soft reset, retry fail).
+        self.irq_a |= self.phy.irq_a();
         match self.state {
             TcState::Detached => {
                 // Probe both CC pins for Rd.
@@ -225,6 +233,12 @@ impl<'a> TypeC<'a> {
                     match pd::hdr_msg_type(h) {
                         pd::DATA_REQUEST => {
                             self.send_ctrl(pd::CTRL_ACCEPT);
+                            // tSrcTransition (25-35 ms) before PS_RDY. Sent
+                            // back to back, a newer XREAL missed PS_RDY
+                            // (retry fail) and Hard Reset us ~1.2 s later.
+                            for _ in 0..270_000u32 {
+                                unsafe { core::arch::asm!("nop") };
+                            }
                             self.send_ctrl(pd::CTRL_PS_RDY);
                             self.substep = 0;
                             self.age = 0;
