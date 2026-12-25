@@ -243,6 +243,9 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
         // run only recovers through a VBUS cycle (as with the S1 reset).
         // The 10k bleeder takes VBUS below 0.8 V in ~0.2 s.
         typec_gpio(false, false, false, false);
+        // The virtual HPD register also survives a CPU-only restart;
+        // left high it skips the PD wait and the DPCD loop starves PD.
+        set_virtual_hpd(false);
         for _ in 0..4_500_000u32 {
             unsafe { core::arch::asm!("nop") };
         }
@@ -407,18 +410,11 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     let mut edid_buf = [0u8; 128];
     for block in 0..2u8 {
         match edid::read_edid(aux, block * 128, &mut edid_buf) {
-            Ok(()) => {
-                for row in 0..8 {
-                    println!(
-                        "[SRC] EDID {:02X}: {:02X?}",
-                        block as usize * 128 + row * 16,
-                        &edid_buf[row * 16..row * 16 + 16]
-                    );
-                }
-            }
-            Err(e) => {
-                println!("[SRC] EDID {} fail {:?}", block, e);
-            }
+            // First detailed timing descriptor only (the full hex dump no
+            // longer fits in imem next to the 4-lane error counters).
+            Ok(()) if block == 0 => println!("[SRC] EDID DTD1 {:02X?}", &edid_buf[0x36..0x48]),
+            Ok(()) => {}
+            Err(e) => println!("[SRC] EDID {} fail {:?}", block, e),
         }
     }
 
@@ -634,6 +630,7 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     // recovers — splits "sink wedged for good" from "sink cannot
     // coexist with our video stream".
     let mut aux_fails: u32 = 0;
+    let mut err_tot = [0u32; 4];
     let mut probed = false;
     loop {
         // ~100 ms between polls: the glasses drop the link when AUX
@@ -653,16 +650,28 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                 // signal-integrity probe. A trained link that still
                 // accumulates symbol errors has an electrical problem; a
                 // clean zero here shifts suspicion to stream formatting.
-                let mut ec = [0u8; 2];
-                let (err_valid, err_count) =
-                    match dpcd::read_block(aux, dpcd::SYMBOL_ERROR_COUNT_LANE0, &mut ec) {
-                        Ok(_) => (ec[1] & 0x80 != 0, (((ec[1] & 0x7F) as u16) << 8) | ec[0] as u16),
-                        Err(_) => (false, 0xFFFF),
-                    };
+                // Symbol error counters of all four lanes (DPCD 210h-217h,
+                // 15-bit count + bit 15 valid, cleared by the read).
+                let mut ec = [0u8; 8];
+                let mut err_valid = false;
+                let mut err_count = 0u16;
+                let mut lane_err = [0u16; 4];
+                match dpcd::read_block(aux, dpcd::SYMBOL_ERROR_COUNT_LANE0, &mut ec) {
+                    Ok(_) => {
+                        err_valid = ec[1] & 0x80 != 0;
+                        for l in 0..4 {
+                            let c = (((ec[2 * l + 1] & 0x7F) as u16) << 8) | ec[2 * l] as u16;
+                            lane_err[l] = c;
+                            err_tot[l] = err_tot[l].wrapping_add(c as u32);
+                            err_count |= c;
+                        }
+                    }
+                    Err(_) => err_count = 0xFFFF,
+                }
                 if !have_prev || st != prev || err_count != 0 || beat % 10 == 0 {
                     let lane = st[2];
                     println!(
-                        "[SRC] status {:02X?} CR={} EQ={} SYM={} ALIGN={} SYNC={} IRQ={:02X} ERR={}{}",
+                        "[SRC] status {:02X?} CR={} EQ={} SYM={} ALIGN={} SYNC={} IRQ={:02X} ERR={} {} {} {}{} tot={} {} {} {}",
                         st,
                         lane & 1,
                         (lane >> 1) & 1,
@@ -670,8 +679,9 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                         st[4] & 1,
                         st[5] & 1,
                         st[1],
-                        err_count,
+                        lane_err[0], lane_err[1], lane_err[2], lane_err[3],
                         if err_valid { "" } else { "(inval)" },
+                        err_tot[0], err_tot[1], err_tot[2], err_tot[3],
                     );
                 }
                 prev = st;
