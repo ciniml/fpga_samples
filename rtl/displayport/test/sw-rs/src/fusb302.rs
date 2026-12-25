@@ -185,6 +185,12 @@ impl<'a> Fusb302<'a> {
         Ok((lo as u32 + 1) * 420)
     }
 
+    /// INTERRUPTA (0x3E, clear on read): bit0 I_HARDRST, bit1 I_SOFTRST,
+    /// bit2 I_TXSENT, bit3 I_HARDSENT, bit4 I_RETRYFAIL, bit5 I_SOFTFAIL.
+    pub fn irq_a(&self) -> u8 {
+        self.rd(0x3E).unwrap_or(0)
+    }
+
     pub fn flush_rx(&self) -> Result<(), I2cError> {
         self.wr(REG_CONTROL1, CTL1_RX_FLUSH)
     }

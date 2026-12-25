@@ -274,11 +274,17 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
     #[cfg(feature = "typec")]
     let mut tc_last_state = tc.state;
     #[cfg(feature = "typec")]
+    let mut tc_last_irq = 0u8;
+    #[cfg(feature = "typec")]
     macro_rules! tc_poll_and_log {
         () => {
             if let Some((hpd, irq)) = tc.poll() {
                 println!("[SRC] PD: sink HPD={} IRQ={}", hpd as u32, irq as u32);
                 set_virtual_hpd(hpd);
+            }
+            if tc.irq_a != tc_last_irq {
+                println!("[SRC] PD irqA={:02X}", tc.irq_a);
+                tc_last_irq = tc.irq_a;
             }
             if tc.state != tc_last_state {
                 println!("[SRC] PD state: {:?} cc={:02X}", tc.state, tc.cc_levels);
