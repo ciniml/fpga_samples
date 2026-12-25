@@ -131,3 +131,17 @@ FPGA の書き込み: `openFPGALoader -b tangprimer25k --write-sram <.fs>` (各 
 - HPD が来ない (Main): FFC 7 と AUX J1-2 の導通、Main の R19 / R20。
 - VBUS が出ない (TypeC): `BOARD=pmod_dp` のビットストリームか (Rev.B 用は出ない)、FFC 11 が H か、U4 の EN。
 - トレーニングが特定レーンで落ちる: J1 のはんだ (直角ヘッダ)、Main は J2 のはんだと切り欠きの浮き。
+
+## 5. 結果
+
+### 5.1 TypeC (2026-12-26)
+
+XREAL Air 2 で全項目合格。基板は無修正、不具合はすべて FW だった。
+
+- FUSB302B DEVICE_ID 0x91。PD 5V 3A 契約、Discover Identity / SVIDs / Modes / Enter Mode / Configure すべて ACK、HPD は Configure から約 0.2 s。
+- 4 レーン RBR (cr=3, eq=1)、1080p60 を 10 分、シンボルエラー 0。U1 / U2 / U4 発熱なし。
+- 両向き OK: `PD state: ... cc=10` → POL=0、`cc=01` → POL=1。裏返すのは**基板 (J2) 側のプラグ**。Air 2 側の端を裏返しても基板側の CC は変わらない。
+- FW の修正: 開放 CC を Rd と誤判定 (30205f5)、状態コードの書き込みが VBUS_EN / EN を 0 にしていた (a3c3359、映像が十数秒で消える原因)、AUX 失敗の累計で video off、起動時の VBUS 断 0.5 s (0dd9175)、CC ログ (1249173)、ROM パスをこのチェックアウトに (be1386b)。
+- FW は rustc 1.96.0 (sw-rs/rust-toolchain.toml)。1.100 は imem を超える。
+- 書き込み: Dock の USB Debugger (シリアル 2023102515) を `openFPGALoader --busdev-num <bus:dev> --write-sram`、UART は if01 (この PC では /dev/ttyUSB2)。`load_fw.py` は CPU だけリセットし cpu_io_out は残る。S1 長押しは全体リセット。
+- 未解決: AUX の単発タイムアウトが約 5 回 / 分 (再試行で回復、映像に影響なし、原因未調査)。ビットストリーム書き込み直後の 1 回目は Air 2 の HPD が立たないことがあった (CPU 再起動で回復)。
