@@ -109,6 +109,14 @@ fn get_cpu_id() -> u32 {
 /// Status code in cpu_io_out[23:0]. Bits 27:24 are the Type-C board
 /// GPIOs (typec_gpio: EN, POL, VBUS_EN, AMSEL) and are kept: clobbering
 /// them after video-on cut VBUS on the pmod_dp TypeC board (2026-12-25).
+/// FemtoRV cycle CSR (low 32 bits, CPU clock 27 MHz, wraps every ~159 s).
+#[cfg(feature = "typec")]
+fn cycles() -> u32 {
+    let c: u32;
+    unsafe { core::arch::asm!("csrr {0}, cycle", out(reg) c) };
+    c
+}
+
 fn write_system_out(value: u32) {
     unsafe {
         if let Some(system) = SYSTEM.as_mut() {
@@ -356,16 +364,16 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
     } else {
         println!("[SRC] waiting for HPD");
         #[cfg(feature = "typec")]
-        let mut waited = 0u32;
+        let t0 = cycles();
         while !read_hpd_level() {
             #[cfg(feature = "typec")]
             {
                 tc_poll_and_log!();
                 // A newer XREAL re-plugged with VBUS on goes through PD and
                 // Configure but never raises HPD; a VBUS cycle fixes it.
-                // ~20 s (one poll ~0.12 ms) without HPD: start over.
-                waited += 1;
-                if waited > 160_000 {
+                // 20 s at 27 MHz without HPD: start over. (A poll count
+                // does not work: a poll takes 0.1 ms to tens of ms.)
+                if cycles().wrapping_sub(t0) > 540_000_000 {
                     return;
                 }
             }
