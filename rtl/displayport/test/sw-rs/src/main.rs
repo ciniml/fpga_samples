@@ -355,9 +355,20 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: I2cArg) {
         }
     } else {
         println!("[SRC] waiting for HPD");
+        #[cfg(feature = "typec")]
+        let mut waited = 0u32;
         while !read_hpd_level() {
             #[cfg(feature = "typec")]
-            tc_poll_and_log!();
+            {
+                tc_poll_and_log!();
+                // A newer XREAL re-plugged with VBUS on goes through PD and
+                // Configure but never raises HPD; a VBUS cycle fixes it.
+                // ~20 s (one poll ~0.12 ms) without HPD: start over.
+                waited += 1;
+                if waited > 160_000 {
+                    return;
+                }
+            }
         }
         if read_hpd_event_plug() {
             println!("[SRC] HPD plug observed");
