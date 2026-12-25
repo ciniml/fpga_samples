@@ -1,0 +1,6 @@
+# rustc 1.100 overflows the 16 KiB imem with the typec firmware (284 B over);
+# 1.96.0 is what the 2026-08 firmware was built with and leaves ~260 B.
+[toolchain]
+channel = "1.96.0"
+targets = ["riscv32imc-unknown-none-elf"]
+components = ["rustfmt", "llvm-tools"]

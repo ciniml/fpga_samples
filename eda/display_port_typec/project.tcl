@@ -38,6 +38,15 @@ if {${TARGET} == "tangprimer25k"} {
     set_option -route_option 2
 }
 
+# ROM / logo images of this checkout (top.sv used to hardcode the
+# ~/repos/fpga_samples paths, so a worktree build embedded the main
+# checkout's firmware).
+set fh [open defines_gen.v w]
+puts $fh "`define DP_ROM_FILE \"[file normalize ${RTL_DIR}/displayport/test/sw-rs/bootrom-rs-typec.hex]\""
+puts $fh "`define DP_LOGO_FILE \"[file normalize ${RTL_DIR}/../eda/display_port_tpg/src/cq_logo.hex]\""
+close $fh
+add_file -type verilog [file normalize defines_gen.v]
+
 # --- DisplayPort source IP (Veryl-generated SystemVerilog) ---
 # AUX CH subsystem (Phase A)
 add_file -type verilog [file normalize ${RTL_DIR}/displayport/src/aux_ch_tx.sv]

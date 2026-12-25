@@ -155,7 +155,7 @@ module top(
         .VACTIVE(VACTIVE),
         .VFRONT (VFRONT),
         .BOUNCE_LOGO(1),
-        .LOGO_PATH  ("/home/kenta/repos/fpga_samples/eda/display_port_tpg/src/cq_logo.hex"),
+        .LOGO_PATH  (`DP_LOGO_FILE),
         .LOGO_WIDTH (250),
         .LOGO_HEIGHT(50),
         .LOGO_COLOR (24'h000000)
@@ -257,7 +257,7 @@ module top(
         .PROCESSOR_ID       (32'd0),
         .PROCESSOR_ROM_SIZE (32'd16384),
         .PROCESSOR_RAM_SIZE (32'd8192),
-        .PROCESSOR_ROM_FILE ("/home/kenta/repos/fpga_samples/rtl/displayport/test/sw-rs/bootrom-rs-typec.hex"),
+        .PROCESSOR_ROM_FILE (`DP_ROM_FILE),
         .SR_PERIOD          (32'd512),
         .CONTINUOUS_BYTE_TICK(32'd1),
         // This board runs 1-lane (480p fallback) or 4-lane (1080p60);
