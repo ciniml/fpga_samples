@@ -37,6 +37,8 @@ pub struct TypeC<'a> {
     pub state: TcState,
     msg_id: u8,
     cc: Cc,
+    /// BC_LVL of CC1 (high nibble) / CC2 (low nibble) at attach.
+    pub cc_levels: u8,
     /// Latest sink DP status VDO (HPD lives here).
     pub sink_dp_status: u32,
     /// Discovered UFP_D pin assignment capabilities.
@@ -56,6 +58,7 @@ impl<'a> TypeC<'a> {
             state: TcState::Detached,
             msg_id: 0,
             cc: Cc::Cc1,
+            cc_levels: 0,
             sink_dp_status: 0,
             ufp_d_assignments: 0,
             pol_flipped: false,
@@ -179,8 +182,11 @@ impl<'a> TypeC<'a> {
                 // BC_LVL under our default-current Rp: 0 = Ra (or short),
                 // 1..2 = Rd, 3 = open (the pin floats up to VDD). Only Rd
                 // means a sink is attached.
-                let c1 = rd_present(self.phy.measure_cc(Cc::Cc1).unwrap_or(0));
-                let c2 = rd_present(self.phy.measure_cc(Cc::Cc2).unwrap_or(0));
+                let l1 = self.phy.measure_cc(Cc::Cc1).unwrap_or(0);
+                let l2 = self.phy.measure_cc(Cc::Cc2).unwrap_or(0);
+                self.cc_levels = (l1 << 4) | l2;
+                let c1 = rd_present(l1);
+                let c2 = rd_present(l2);
                 if c1 || c2 {
                     self.cc = if c1 { Cc::Cc1 } else { Cc::Cc2 };
                     self.settle = 0;

@@ -281,7 +281,7 @@ fn source_process(aux: &AuxCh, ml: &MainLink, vid: &mut Video, i2c_p: bootrom_pa
                 set_virtual_hpd(hpd);
             }
             if tc.state != tc_last_state {
-                println!("[SRC] PD state: {:?}", tc.state);
+                println!("[SRC] PD state: {:?} cc={:02X}", tc.state, tc.cc_levels);
                 tc_last_state = tc.state;
             }
         };
