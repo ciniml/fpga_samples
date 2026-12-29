@@ -5,88 +5,124 @@
 //          https://www.boost.org/LICENSE_1_0.txt)
 /**
  * @file la_framer.veryl
- * @brief Merges the streams of the two groups (LaAfifo outputs: 64-bit
+ * @brief Merges the streams of the NG groups (LaAfifo outputs: 64-bit
  *        beats, tuser = control beat, and the fill level) into the 32-bit
  *        host stream of la_pkg: a header word, then the payload, low word of
  *        each beat first. AXI4-Stream out, tlast on the last word of a block.
  *
  * A stream is served when it has BLK beats (a full block), when its head is
  * a control beat (an event block), or when data has waited TIMEOUT clocks
- * without filling a block (a shorter one); the two streams alternate. The
+ * without filling a block (a shorter one); the streams take turns (round
+ * robin from the one served last). The
  * header promises the beats counted from the fill level, so they must all
  * be data: LaPacker writes a control beat only into an empty FIFO. One idle
  * clock after each block lets the registered level catch up with the reads.
  *
+ * With more than two streams the choice is registered first (state Sel:
+ * the header is made from the chosen stream a clock later; the FIFO heads
+ * stay put, nothing else reads them), which keeps the FIFO read data ->
+ * round robin -> header path in one clock.
+ *
  * An event (LaTrig, i_ev rising; i_ev_data stable while i_ev is high) goes
- * out first, between blocks, as a TRIG block of two beats.
+ * out first, between blocks, as a TRIG block of NEVB = 1 + NG / 2 beats
+ * (position, then a 32-bit count per group; a disabled group's count is stale).
  */
 module LaFramer #(
-    param BLK    : u32 = 256 , // beats per full block (<= 32767)
-    param TIMEOUT: u32 = 2500, // clocks before a partial block goes out
-    param LW     : u32 = 12  , // level width
+    param NG     : u32 = 2                 , // streams (2 or 4)
+    param BLK    : u32 = 256               , // beats per full block (<= 32767)
+    param TIMEOUT: u32 = 2500              , // clocks before a partial block goes out
+    param LW     : u32 = 12                , // level width
+    param SW     : u32 = if NG >: 2 ? 2 : 1, // stream index width
+    param NEVB   : u32 = 1 + NG / 2        , // beats of the event block
 ) (
-    i_clk    : input  clock         ,
-    i_rst    : input  reset         ,
-    i_tvalid : input  logic<2>      ,
-    i_tdata  : input  logic<64>  [2],
-    i_tuser  : input  logic<2>      ,
-    o_tready : output logic<2>      ,
-    i_level  : input  logic<LW>  [2],
-    i_ev     : input  logic         , // trigger event (level, synchronised)
-    i_ev_data: input  logic<128>    , //   its two beats (low first)
-    i_capid  : input  logic<8>      ,
-    o_tvalid : output logic         ,
-    o_tdata  : output logic<32>     ,
-    o_tlast  : output logic         ,
-    i_tready : input  logic         ,
+    i_clk    : input  clock                ,
+    i_rst    : input  reset                ,
+    i_tvalid : input  logic<NG>            ,
+    i_tdata  : input  logic<NG, 64>        ,
+    i_tuser  : input  logic<NG>            ,
+    o_tready : output logic<NG>            ,
+    i_level  : input  logic<LW>        [NG],
+    i_ev     : input  logic                , // trigger event (level, synchronised)
+    i_ev_data: input  logic<NEVB * 64>     , //   its beats (low first)
+    i_capid  : input  logic<8>             ,
+    o_tvalid : output logic                ,
+    o_tdata  : output logic<32>            ,
+    o_tlast  : output logic                ,
+    i_tready : input  logic                ,
 ) {
     import la_pkg::*;
 
+    const PICK_REG: bit = NG >: 2;
+
     enum State: logic<3> {
         Idle,
+        Sel,
         Hdr,
         Lo,
         Hi,
         Gap,
     }
-    var state: State        ;
-    var cur  : logic        ; // stream being sent
-    var rr   : logic        ; // stream served last
-    var n    : logic<16>    ; // beats left in the block
-    var hdr  : logic<32>    ;
-    var seq  : logic<8>  [2];
-    var tmo  : logic<16> [2];
-    var evb  : logic        ; // sending the event block
-    var evs  : logic        ; // the event of this i_ev pulse is out
+    var state: State         ;
+    var cur  : logic<SW>     ; // stream being sent
+    var rr   : logic<SW>     ; // stream served last
+    var n    : logic<16>     ; // beats left in the block
+    var hdr  : logic<32>     ;
+    var seq  : logic<8>  [NG];
+    var tmo  : logic<16> [NG];
+    var evb  : logic         ; // sending the event block
+    var evs  : logic         ; // the event of this i_ev pulse is out
 
-    var cand: logic<2>;
+    var cand: logic<NG>;
     always_comb {
-        for s in 0..2 {
+        for s in 0..NG {
             cand[s] = i_tvalid[s] && (i_tuser[s] || i_level[s] >= BLK || tmo[s] >= TIMEOUT);
         }
     }
-    let pick: logic     = if cand[~rr] ? ~rr : rr;
-    let cdat: logic<64> = if evb ? (if n == 2 ? i_ev_data[63:0] : i_ev_data[127:64]) : i_tdata[cur];
-    let pdat: logic<64> = i_tdata[pick];
-    let plev: logic<LW> = i_level[pick];
-    let pn  : logic<16> = if plev >= BLK ? BLK as 16 : plev as 16;
+    // the first candidate after the stream served last (round robin), else that one
+    var pick: logic<SW>;
+    always_comb {
+        pick = rr;
+        for i in 0..NG - 1 {
+            var idx: logic<SW>;
+            idx = rr + (NG - 1 - i) as SW;
+            if cand[idx] {
+                pick = idx;
+            }
+        }
+    }
+    // the header of stream hs (the pick, or with PICK_REG the stream chosen a clock before)
+    let hs   : logic<SW> = if PICK_REG ? cur : pick;
+    let hdat : logic<64> = i_tdata[hs];
+    let hlev : logic<LW> = i_level[hs];
+    let hn   : logic<16> = if hlev >= BLK ? BLK as 16 : hlev as 16;
+    let hctl : logic     = i_tuser[hs];
+    let h_hdr: logic<32> = if hctl ?
+        {hdat[63:60], hs as 2, 2'b0, hdat[55:48], 16'd2}
+    :
+        {HDR_DATA, hs as 2, 2'b0, seq[hs], hn[14:0], 1'b0}
+    ;
+    let h_n  : logic<16> = if hctl ? 16'd1 : hn;
+    let evi  : logic<16> = NEVB as 16 - n;
+    let cdat : logic<64> = if evb ? i_ev_data[evi * 64+:64] : i_tdata[cur];
 
     let out_free: logic = !o_tvalid || i_tready;
     always_comb {
-        for s in 0..2 {
+        for s in 0..NG {
             o_tready[s] = state == State::Hi && cur == s && out_free && !evb;
         }
     }
 
     always_ff {
         if_reset {
-            state    = State::Idle;
-            cur      = 0;
-            rr       = 1;
-            n        = 0;
-            hdr      = 0;
-            seq      = '{0, 0};
-            tmo      = '{0, 0};
+            state = State::Idle;
+            cur   = 0;
+            rr    = NG - 1;
+            n     = 0;
+            hdr   = 0;
+            for s in 0..NG {
+                seq[s] = 0;
+                tmo[s] = 0;
+            }
             evb      = 0;
             evs      = 0;
             o_tvalid = 0;
@@ -96,7 +132,7 @@ module LaFramer #(
             if o_tvalid && i_tready {
                 o_tvalid = 0;
             }
-            for s in 0..2 {
+            for s in 0..NG {
                 if !i_tvalid[s] || i_level[s] == 0 {
                     tmo[s] = 0;
                 } else if tmo[s] != 16'hFFFF {
@@ -111,27 +147,37 @@ module LaFramer #(
                     if i_ev && !evs {
                         evs   = 1;
                         evb   = 1;
-                        hdr   = {HDR_TRIG, 4'h0, i_capid, 16'd4};
-                        n     = 2;
+                        hdr   = {HDR_TRIG, 4'h0, i_capid, (2 * NEVB) as 16};
+                        n     = NEVB as 16;
                         state = State::Hdr;
                     } else if |cand {
                         evb       = 0;
                         cur       = pick;
                         rr        = pick;
                         tmo[pick] = 0;
-                        if i_tuser[pick] {
-                            hdr = {pdat[63:60], 1'b0, pick, 2'b0, pdat[55:48], 16'd2};
-                            n   = 1;
-                            if pdat[63:60] == HDR_START {
-                                seq[pick] = 0;
-                            }
+                        if PICK_REG {
+                            state = State::Sel;
                         } else {
-                            hdr       = {HDR_DATA, 1'b0, pick, 2'b0, seq[pick], pn[14:0], 1'b0};
-                            n         = pn;
-                            seq[pick] = seq[pick] + 1;
+                            hdr = h_hdr;
+                            n   = h_n;
+                            if !hctl {
+                                seq[hs] = seq[hs] + 1;
+                            } else if hdat[63:60] == HDR_START {
+                                seq[hs] = 0;
+                            }
+                            state = State::Hdr;
                         }
-                        state = State::Hdr;
                     }
+                }
+                State::Sel: {
+                    hdr = h_hdr;
+                    n   = h_n;
+                    if !hctl {
+                        seq[hs] = seq[hs] + 1;
+                    } else if hdat[63:60] == HDR_START {
+                        seq[hs] = 0;
+                    }
+                    state = State::Hdr;
                 }
                 State::Hdr: {
                     if out_free {

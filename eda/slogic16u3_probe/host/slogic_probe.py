@@ -31,6 +31,9 @@ PINS_CSV = os.path.join(HERE, '..', 'src', 'slogic16u3', 'pins.csv')
 BUILD_DIR = os.path.join(HERE, '..', 'build')
 
 GW5AT_15_IDCODE = 0x0001681B
+# --target: board -> (pins.csv directory, expected IDCODE, device name)
+TARGETS = {'slogic16u3': (0x0001681B, 'GW5AT-15'), 'slogic32u3': (0x0001481B, 'GW5AT-60')}
+TARGET = 'slogic16u3'
 IR_LEN = 8
 SAFE_IR = {0x01: 'SAMPLE', 0x11: 'IDCODE', 0x13: 'USERCODE', 0x41: 'STATUS',
            0x42: 'ER1', 0x43: 'ER2', 0xFF: 'BYPASS'}
@@ -40,7 +43,8 @@ MODES = {'hiz': 0, 'low': 1, 'high': 2, 'blink': 3}
 MODE_NAMES = {v: k for k, v in MODES.items()}
 PINSETS = {0: 'main', 1: 'cfg', 2: 'la', 3: 'mipi'}
 PINSET_SKIP = {'main': ('cfg', 'mipi'), 'cfg': ('la', 'mipi'), 'la': ('probe', 'mipi'), 'mipi': ('probe',)}
-DRIVABLE = ('probe', 'uart_tx', 'cfg', 'mipi')
+DRIVABLE = ('probe', 'uart_tx', 'cfg', 'mipi', 'mspi')
+MSPI = False   # --mspi: include the 'mspi' rows (bitstreams built with MSPI_GPIO=1)
 
 # GW5A status register bit names (from openFPGALoader src/gowin.cpp)
 GW5A_STATUS = [
@@ -447,6 +451,7 @@ def load_pins(pinset):
     # probe pins tagged '@la' in the note are kept in the 'la' set (pins the factory app drives)
     pins = [r for r in csv.DictReader(rows)
             if r['ball'] not in VREF_BALLS
+            and (r['class'] != 'mspi' or MSPI)
             and (r['class'] not in PINSET_SKIP[pinset] or (pinset in ('la', 'mipi') and '@la' in r['note']))]
     for i, p in enumerate(pins):
         p['index'] = i
@@ -482,6 +487,17 @@ class Er1:
                          'is the probe bitstream loaded?')
 
     def scan(self, mode=None, glob=None):
+        # the whole scan (write + read-back) is repeated on a damaged read: single-bit errors
+        # showed up on the SLogic32U3 even at 200 kHz TCK; a committing scan is idempotent
+        for k in range(4):
+            try:
+                return self._scan(mode, glob)
+            except IOError:
+                if k == 3:
+                    raise
+                self.retries = getattr(self, 'retries', 0) + 1
+
+    def _scan(self, mode=None, glob=None):
         """One ER1 scan; with mode/glob given they are committed and a second scan reads
         the new state back (a scan returns what was captured before its own update)."""
         if self.off is None:
@@ -496,6 +512,13 @@ class Er1:
             gm = (1 << self.gw) - 1
             v |= ((glob & gm) | (gm + 1)) << (56 + 4 * n)
         raw = self.j.dr(L + self.off, v << self.off) >> self.off
+        # a read-only scan is repeated when the magic comes back damaged (on the SLogic32U3 the
+        # scan right after a committing scan returned 0x534C5021 now and then)
+        for _ in range(3):
+            if raw & 0xFFFFFFFF == ER1_MAGIC or mode is not None:
+                break
+            self.retries = getattr(self, 'retries', 0) + 1
+            raw = self.j.dr(L + self.off, 0) >> self.off
         if raw & 0xFFFFFFFF != ER1_MAGIC:
             raise IOError(f'ER1 magic lost (0x{raw & 0xFFFFFFFF:08x})')
         st = {
@@ -505,7 +528,7 @@ class Er1:
             'glob': (raw >> (56 + 4 * n)) & ((1 << self.gw) - 1),
         }
         if mode is not None:
-            st = self.scan()
+            st = self._scan()
             if st['mode'] != [m & 3 for m in mode] or st['glob'] != glob & ((1 << self.gw) - 1):
                 raise IOError('ER1 write did not read back')
         return st
@@ -600,9 +623,10 @@ def open_jtag(args, pull=None):
     j.reset()
     if not args.any_device and not args.sim:
         idc = j.idcode()
-        if idc != GW5AT_15_IDCODE:
+        want, dev = TARGETS[TARGET]
+        if idc != want:
             b.close()
-            raise SystemExit(f'IDCODE 0x{idc:08x} is not GW5AT-15 (0x{GW5AT_15_IDCODE:08x}); '
+            raise SystemExit(f'IDCODE 0x{idc:08x} is not {dev} (0x{want:08x}, --target {TARGET}); '
                              'check wiring / power, or pass --any-device')
     return j
 
@@ -619,7 +643,8 @@ def get_bsr_len(j, args):
 # ---------------------------------------------------------------------------- commands
 def cmd_detect(j, args):
     idc = j.idcode()
-    print(f'IDCODE   0x{idc:08x}' + ('  (GW5AT-15)' if idc == GW5AT_15_IDCODE else ''))
+    names = {v[0]: v[1] for v in TARGETS.values()}
+    print(f'IDCODE   0x{idc:08x}' + (f'  ({names[idc]})' if idc in names else ''))
     irc = j.ir(0x13)
     print(f'IR capture 0b{irc:08b}')
     print(f'USERCODE 0x{j.dr(32):08x}')
@@ -831,7 +856,7 @@ def cmd_ubs_clear(j, args):
 
 
 def find_fs(pinset, pull):
-    return os.path.join(BUILD_DIR, f'slogic16u3_{pinset}_{pull}', 'impl', 'pnr', 'slogic16u3_probe.fs')
+    return os.path.join(BUILD_DIR, f'{TARGET}_{pinset}_{pull}', 'impl', 'pnr', 'slogic16u3_probe.fs')
 
 
 def classify_once(j, args, nreads=8):
@@ -924,7 +949,7 @@ def cmd_map_bsr(j, args):
     full = (1 << length) - 1
     try:
         for p in e.pins:
-            if p['class'] not in DRIVABLE or not check_drive(e, p, args):
+            if p['class'] not in DRIVABLE or (args.balls and p['ball'] not in args.balls.split(',')) or not check_drive(e, p, args):
                 continue
             i = p['index']
             # several Hi-Z / low / high rounds; a cell counts only if it behaves the same in
@@ -962,7 +987,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--serial', help='USB serial number of the probe')
     ap.add_argument('--freq', type=float, default=1e6, help='TCK frequency (default 1 MHz)')
-    ap.add_argument('--any-device', action='store_true', help='skip the GW5AT-15 IDCODE check')
+    ap.add_argument('--target', choices=sorted(TARGETS), default='slogic16u3',
+                    help='board: pins.csv (src/<target>/), expected IDCODE and build directory names')
+    ap.add_argument('--mspi', action='store_true', help="include the pins.csv 'mspi' rows (MSPI_GPIO=1 builds)")
+    ap.add_argument('--ddr', action='store_true', help="the 'ddr' rows are drivable (DDR_DRIVE=1 builds)")
+    ap.add_argument('--any-device', action='store_true', help='skip the IDCODE check')
     ap.add_argument('--sim', help='simulation command instead of hardware (e.g. "vvp -n sim/tb.vvp")')
     ap.add_argument('--vref', action='append', default=[], metavar='BALL',
                     help='ball used as the external VREF in the loaded build (LA_VREF / LA_VREF2)')
@@ -1021,7 +1050,15 @@ def main():
     s.add_argument('-o', default='bsrmap.json')
     s.add_argument('--rounds', type=int, default=3)
     s.add_argument('--force', action='store_true')
+    s.add_argument('--balls', help='comma-separated balls to map (default: every drivable pin)')
     args = ap.parse_args()
+    global TARGET, PINS_CSV, MSPI
+    TARGET = args.target
+    MSPI = args.mspi
+    if args.ddr:
+        global DRIVABLE
+        DRIVABLE = DRIVABLE + ('ddr',)
+    PINS_CSV = os.path.join(HERE, '..', 'src', TARGET, 'pins.csv')
     VREF_BALLS.update(b.upper() for b in args.vref)
 
     if args.cmd in ('diff',):

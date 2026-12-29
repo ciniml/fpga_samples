@@ -31,7 +31,6 @@ module LaSlice #(
             m_tvalid = 0;
             m_tdata  = 0;
             sp_v     = 0;
-            sp_d     = 0;
         } else if !m_tvalid || m_tready {
             // the main entry is free this clock
             if sp_v {
@@ -46,6 +45,11 @@ module LaSlice #(
             }
         } else if up {
             sp_v = 1;
+        }
+    }
+    // the spare's data follows the input while it is free (its enable does not wait for m_tready)
+    always_ff {
+        if !sp_v {
             sp_d = s_tdata;
         }
     }

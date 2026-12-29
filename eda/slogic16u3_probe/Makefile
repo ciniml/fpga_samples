@@ -24,6 +24,9 @@ export LA_EXTRA
 # SERDES=1: add the SerDes Q0 reference-clock probe (ER2)
 SERDES ?=
 export SERDES
+# DDR_DRIVE=1: the pins.csv 'ddr' rows drivable (project.tcl; name the build with LA_TAG)
+DDR_DRIVE ?=
+export DDR_DRIVE
 # SERDES_IP=<dir>: use a GUI-generated Customized PHY instead of the bare quad (with SERDES=1)
 SERDES_IP ?=
 QUAD_CSR ?=

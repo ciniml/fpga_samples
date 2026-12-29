@@ -64,6 +64,7 @@ module Usb3Device #(
     i_dpp_rd     : input  logic    ,
     i_dpp_addr   : input  logic<13>,
     o_dpp_data   : output logic<32>,
+    o_dpp_data64 : output logic<64>, // Gen2 framer: the 64-bit word starting at 32-bit word i_dpp_addr (unaligned for odd addresses)
 
     // ---- status ----
     o_configured: output logic    ,
@@ -102,29 +103,45 @@ module Usb3Device #(
     // framer read address map (words): EP1 IN buffers 0x0000-0x0FFF, ROM 0x1000 (ROM_BASE), small_r 0x1800
 
     // ---------------------------------------------------------------- memories
-    var in_ram  : logic<32> [IN_BUFS * 256]; // EP1 IN packet buffers
-    var out_ram : logic<32> [256]          ; // EP1 OUT packet buffer
-    var rom_q   : logic<32>                ;
-    var rom_addr: logic<8>                 ;
+    var in_ram_lo: logic<32> [IN_BUFS * 128]; // EP1 IN packet buffers, even words
+    var in_ram_hi: logic<32> [IN_BUFS * 128]; // odd words (read together for the 64-bit port)
+    var out_ram  : logic<32> [256]          ; // EP1 OUT packet buffer
+    var rom_q    : logic<32>                ;
+    var rom_q_lo : logic<32>                ;
+    var rom_q_hi : logic<32>                ;
 
-    inst u_rom: Usb3DescriptorRom #(
+    inst u_rom_lo: Usb3DescriptorRom #(
         VENDOR_ID : VENDOR_ID ,
         PRODUCT_ID: PRODUCT_ID,
     ) (
-        i_addr: rom_addr,
-        o_data: rom_q   ,
+        i_addr: {i_dpp_addr[7:1] + i_dpp_addr[0], 1'b0}, // odd address: the even word after it (upper half of the 64-bit word)
+        o_data: rom_q_lo                                ,
     );
-    assign rom_addr = i_dpp_addr[7:0];
+    inst u_rom_hi: Usb3DescriptorRom #(
+        VENDOR_ID : VENDOR_ID ,
+        PRODUCT_ID: PRODUCT_ID,
+    ) (
+        i_addr: {i_dpp_addr[7:1], 1'b1},
+        o_data: rom_q_hi               ,
+    );
+    assign rom_q = if i_dpp_addr[0] ? rom_q_hi : rom_q_lo;
 
     var small_r: logic<32>;
+    var ram_lo : logic<32>;
+    var ram_hi : logic<32>;
+    assign ram_lo = in_ram_lo[i_dpp_addr[11:1]]; // (EP1 IN buffers are read 64-bit aligned; an adder in the index stops the BSRAM inference)
+    assign ram_hi = in_ram_hi[i_dpp_addr[11:1]];
     always_ff {
         if i_dpp_rd {
             if i_dpp_addr[12:11] == 2'b11 {
-                o_dpp_data = small_r;
+                o_dpp_data   = small_r;
+                o_dpp_data64 = {32'h0, small_r};
             } else if i_dpp_addr[12] {
-                o_dpp_data = rom_q;
+                o_dpp_data   = rom_q;
+                o_dpp_data64 = if i_dpp_addr[0] ? {rom_q_lo, rom_q_hi} : {rom_q_hi, rom_q_lo};
             } else {
-                o_dpp_data = in_ram[i_dpp_addr[11:0]];
+                o_dpp_data   = if i_dpp_addr[0] ? ram_hi : ram_lo;
+                o_dpp_data64 = {ram_hi, ram_lo};
             }
         }
     }
@@ -182,15 +199,17 @@ module Usb3Device #(
     }
 
     // ---------------------------------------------------------------- received header decode (second register stage)
-    var hp_valid: logic    ;
-    var hp_type : logic<5> ;
-    var hp_sub  : logic<4> ;
-    var hp_rty  : logic    ;
-    var hp_dir  : logic    ;
-    var hp_ept  : logic<4> ;
-    var hp_nump : logic<5> ;
-    var hp_seq  : logic<5> ; // TP sequence number
-    var hp_acked: logic<5> ; // hp_seq - seq_in
+    var hp_valid  : logic   ;
+    var hp_type   : logic<5>;
+    var hp_sub    : logic<4>;
+    var hp_rty    : logic   ;
+    var hp_dir    : logic   ;
+    var hp_ept    : logic<4>;
+    var hp_nump   : logic<5>;
+    var hp_seq    : logic<5>; // TP sequence number
+    var hp_acked  : logic<5>; // hp_seq - seq_in
+    var hp_acked_n: logic<5>;
+    assign hp_acked_n = q_hp_hdr[57:53] - seq_in;
     var dp_seq  : logic<5> ; // DP sequence number
     var dp_setup: logic    ;
     var dp_len  : logic<16>;
@@ -233,7 +252,7 @@ module Usb3Device #(
             hp_seq   = q_hp_hdr[57:53];
             // packets an EP1 IN ACK acknowledges, precomputed here (off the ACK handling path;
             // headers are >= 5 clocks apart, so seq_in cannot change in between)
-            hp_acked = q_hp_hdr[57:53] - seq_in;
+            hp_acked = hp_acked_n;
             dp_seq   = q_hp_hdr[36:32];
             dp_setup = q_hp_hdr[47];
             dp_len   = q_hp_hdr[63:48];
@@ -436,6 +455,27 @@ module Usb3Device #(
     var nx_len  : logic<11>               ; // (one clock late: off the issue decision's critical path)
     var nx_stale: logic                   ; // in_ack / in_nsent / in_ready were changed last clock: nx_* not valid yet
     assign in_acked = hp_acked;
+    // EP1 IN ACK handling, precomputed with hp_acked (no packet is issued while
+    // a header is in q_hp_*, so in_nsent / in_ack hold until the handling clock)
+    var ack_le  : logic         ; // hp_acked <= in_nsent
+    var ack_eq  : logic         ; // hp_acked == in_nsent
+    var ack_clr : logic<IN_BUFS>; // buffers the ACK acknowledges
+    var ack_nrdy: logic         ; // the buffer after them is ready
+    always_ff {
+        if_reset {
+            ack_le   = 0;
+            ack_eq   = 0;
+            ack_clr  = 0;
+            ack_nrdy = 0;
+        } else {
+            ack_le   = hp_acked_n <= in_nsent;
+            ack_eq   = hp_acked_n == in_nsent;
+            ack_nrdy = in_ready[in_ack + hp_acked_n[3:0]];
+            for i in 0..IN_BUFS {
+                ack_clr[i] = {1'b0, ((i as 4) - in_ack) as 4} <: hp_acked_n;
+            }
+        }
+    }
     var in_flow    : logic    ; // NRDY answered: ERDY when a packet becomes ready
     var in_zlp_pend: logic    ; // last closed packet was full: ZLP after idle
     var idle_cnt   : logic<32>;
@@ -456,6 +496,7 @@ module Usb3Device #(
 
     // ---------------------------------------------------------------- EP1 OUT buffer
     var out_len : logic<11>;
+    var out_more: logic    ; // register: out_rptr < out_len
     var out_rptr: logic<11>;
     var out_full: logic    ; // a packet is in the buffer
     var out_flow: logic    ; // NRDY answered: ERDY when the buffer frees
@@ -463,7 +504,7 @@ module Usb3Device #(
     var out_qv  : logic    ; // out_q holds the word at out_rptr[10:2]
     var out_qidx: logic<9> ;
 
-    assign o_rx_valid = out_full && out_qv && out_qidx == out_rptr[10:2] && out_rptr <: out_len;
+    assign o_rx_valid = out_full && out_qv && out_qidx == out_rptr[10:2] && out_more;
     assign o_rx_data  = out_q[out_rptr[1:0] * 8+:8];
 
     // ---------------------------------------------------------------- main
@@ -541,6 +582,7 @@ module Usb3Device #(
             idle_cnt      = 0;
             flush         = 0;
             out_len       = 0;
+            out_more      = 0;
             out_rptr      = 0;
             out_full      = 0;
             out_flow      = 0;
@@ -626,14 +668,22 @@ module Usb3Device #(
             // (flush is cleared by new data and by the close it causes: once set it used to stay
             // set, so every later one-clock gap in the stream closed a short packet)
             if tx_ww {
-                in_ram[{in_fill, in_wptr[9:2]}] = i_txw_data;
-                in_wptr                         = in_wptr + 4;
-                idle_cnt                        = 0;
-                flush                           = 0;
+                if in_wptr[2] {
+                    in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                } else {
+                    in_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                }
+                in_wptr  = in_wptr + 4;
+                idle_cnt = 0;
+                flush    = 0;
             } else if tx_we {
                 in_word[in_wptr[1:0] * 8+:8] = i_tx_data;
                 if in_wptr[1:0] == 3 {
-                    in_ram[{in_fill, in_wptr[9:2]}] = {i_tx_data, in_word[23:0]};
+                    if in_wptr[2] {
+                        in_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                    } else {
+                        in_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                    }
                 }
                 in_wptr  = in_wptr + 1;
                 idle_cnt = 0;
@@ -649,7 +699,11 @@ module Usb3Device #(
             }
             if !tx_any && in_close && !in_ready[in_fill] {
                 if in_wptr[1:0] != 0 {
-                    in_ram[{in_fill, in_wptr[9:2]}] = in_word; // partial last word
+                    if in_wptr[2] {
+                        in_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; // partial last word
+                    } else {
+                        in_ram_lo[{in_fill, in_wptr[9:3]}] = in_word;
+                    }
                 }
                 in_len[in_fill]   = in_wptr;
                 in_ready[in_fill] = 1;
@@ -674,8 +728,9 @@ module Usb3Device #(
                     out_qv   = 1;
                 } else if o_rx_valid && i_rx_ready {
                     out_rptr = out_rptr + 1;
+                    out_more = out_rptr + 1 <: out_len;
                 }
-                if out_rptr >= out_len && out_qv {
+                if !out_more && out_qv {
                     out_full = 0;
                     out_qv   = 0;
                 }
@@ -722,6 +777,7 @@ module Usb3Device #(
                         if ok {
                             out_len  = dpp_len_q;
                             out_rptr = 0;
+                            out_more = dpp_len_q != 0;
                             out_full = 1;
                             seq_out  = seq_out + 1;
                             s_is_dp  = 0;
@@ -860,7 +916,7 @@ module Usb3Device #(
                                     s_nump  = 0;
                                     s_seq   = 0;
                                     s_rty   = 0;
-                                } else if in_acked <= in_nsent {
+                                } else if ack_le {
                                     dbg_ev    = hp_rty;
                                     dbg_stb   = 1;
                                     in_acknow = 1;
@@ -868,7 +924,7 @@ module Usb3Device #(
                                     // (everything before it is acknowledged), NumP = packets it
                                     // accepts from there, Retry = resend from SeqNum
                                     for i in 0..IN_BUFS {
-                                        if {1'b0, ((i as 4) - in_ack) as 4} <: in_acked {
+                                        if ack_clr[i] {
                                             in_ready[i] = 0;
                                         }
                                     }
@@ -881,13 +937,12 @@ module Usb3Device #(
                                     if hp_rty {
                                         dbg_nseq = hp_seq;
                                     }
-                                    if hp_rty || in_nsent == in_acked {
+                                    if hp_rty || ack_eq {
                                         in_stop = 0; // the short packet was acknowledged (or is to be resent)
                                     }
                                     in_limit = hp_nump;
                                     // nothing left to send: NRDY, ERDY once a packet is ready
-                                    if hp_nump != 0 && (hp_rty || in_nsent == in_acked)
-                                        && !in_ready[in_ack + in_acked[3:0]] {
+                                    if hp_nump != 0 && (hp_rty || ack_eq) && !ack_nrdy {
                                         send    = 1;
                                         s_is_dp = 0;
                                         s_sub   = SUB_NRDY;
@@ -958,7 +1013,7 @@ module Usb3Device #(
                 // (not in the clock an ACK is handled: both update in_nsent, the later nonblocking
                 // assignment won and the ACK's decrement was lost - a SeqNum then got skipped)
                 if configured && !halt_in && !in_flow && !in_stop && !in_acknow && in_nsent <: in_limit && in_nsent
-                    != IN_BUFS as 5 && nx_rdy && !nx_stale {
+                    != IN_BUFS as 5 && nx_rdy && !nx_stale && !q_hp_valid {
                     send     = 1;
                     s_is_dp  = 1;
                     s_ept    = 1;

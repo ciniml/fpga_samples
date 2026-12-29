@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_tx_framer.veryl
+ * @brief Transmit-side packet framer for USB 3.2 Gen2 (7.2.1, 7.2.2), eight
+ *        symbols per clock, for the data stream of Usb3G2TxBlock.
+ *
+ * Builds link commands (8 symbols), header packets (HPSTART, 20 symbols),
+ * non-deferred data packets (DPHSTART, header, LCW, length field replica,
+ * then the DPP: SDP SDP SDP EPF, data, CRC-32, END END END EPF) from the
+ * requests of the link layer. Symbols are pushed in chunks of 4 to 12 into a
+ * 64-symbol shifter (through a register) and leave as 8-symbol words, so a
+ * packet may start at any symbol position (allowed in Gen 2, 7.2.1.3);
+ * packets start word aligned here and the gap after one is Logical Idle. o_data is Logical
+ * Idle whenever no full word is available (only between packets by
+ * construction); i_pop tells that the block layer took the word.
+ * Payload words (64 bits, byte 0 in [7:0]) are read from the data RAM one
+ * clock after o_dpp_rd.
+ */
+module Usb3G2TxFramer (
+    i_clk   : input clock,
+    i_rst   : input reset,
+    i_enable: input logic, // U0: otherwise Logical Idle and requests wait
+    i_pop   : input logic, // the block layer took o_data this clock
+
+    i_lc_valid: input  logic    ,
+    i_lc_word : input  logic<11>,
+    o_lc_ready: output logic    ,
+
+    i_hp_valid   : input  logic    ,
+    i_hp_hdr     : input  logic<96>,
+    i_hp_lcw     : input  logic<11>,
+    i_hp_dpp     : input  logic    , // data packet (non-deferred): DPHSTART, replica, DPP
+    i_hp_dpp_len : input  logic<11>, // 0..1024
+    i_hp_dpp_base: input  logic<13>, // 32-bit word address of the payload (odd: the memory returns the unaligned 64-bit word)
+    o_hp_ready   : output logic    ,
+
+    o_dpp_rd  : output logic    ,
+    o_dpp_addr: output logic<13>,
+    i_dpp_data: input  logic<64>,
+
+    o_data : output logic<64>,
+    o_valid: output logic    , // o_data is a packet word (else Logical Idle)
+    o_busy : output logic    ,
+) {
+    import usb3_pkg::*;
+    import usb3_g2_pkg::*;
+    import usb3_crc_pkg::*;
+
+    enum State: logic<4> {
+        Idle,
+        Lc,
+        Hp0,
+        Hp1,
+        Hp2,
+        DppData,
+        DppCrc,
+        DppEnd,
+        Flush,
+    }
+
+    var state: State;
+
+    // ---------------------------------------------------------------- symbol shifter
+    // The block layer takes 8 symbols every clock once a word is offered and
+    // transmits Logical Idle otherwise; an Idle word inside a packet would
+    // corrupt it. Some stages push fewer than 8 symbols (the tail of a data
+    // packet - partial word, the two clocks its CRC-32 folds, CRC, END -
+    // refills up to 31 symbols less than it drains), so a packet starts leaving
+    // only when 40 symbols are buffered (or it is complete; the buffer holds 64 so
+    // that the tail is never held back by the room checks), and from then on the
+    // buffer never runs dry. A new packet is only started with an empty
+    // buffer. A push is registered (pend_*) and enters the buffer one
+    // clock later, which keeps the request muxes out of the shifter's path.
+    var sbuf      : logic<512>;
+    var cnt       : logic<7>  ; // symbols held (0..64)
+    var pop       : logic     ;
+    var idle8     : logic<64> ;
+    var pkt_active: logic     ; // a packet is being built (its symbols are not all in the buffer yet)
+    var started   : logic     ; // the packet in the buffer has begun to leave
+    // A push goes through two register stages: pend_* (as pushed, folded into
+    // the CRC-32 from here) and pend2_* (aligned to the buffer's words: a
+    // 24-symbol image with a mask and the word slot it lands in), so that the
+    // shifter's input is a word-slot select and no byte barrel.
+    var pend_d   : logic<128>; // registered push
+    var pend_n   : logic<5>  ; // 0..12
+    var pend_lp  : logic<7>  ; // where it lands (symbols, in the next clock's buffer coordinates)
+    var pend_data: logic     ; // the push is payload: fold it into the CRC-32
+    var pend_dn  : logic<4>  ;
+    var pend2_al : logic<192>; // the push shifted to its offset within a word
+    var pend2_mk : logic<24> ;
+    var pend2_ws : logic<3>  ; // word slot of its first image word (in the next clock's buffer coordinates)
+    var pend2_n  : logic<5>  ;
+    var fold2    : logic<2>  ; // bytes 4.. of a partial word still to fold
+    var fold_d   : logic<32> ;
+    var csel     : logic<5>  ; // one-hot: this clock's CRC-32 update is w8 (of pend_d) / w4 / w3 / w2 / w1 (of fin)
+    var csel2    : logic<5>  ; // csel a clock later: the update of crc32 itself (its data half, gsel, was folded the clock before)
+    var gsel     : logic<32> ; // data half of the CRC-32 update: the XOR trees of pend_d / fin alone (the CRC is linear)
+    var fin      : logic<32> ;
+    #[sv("syn_preserve=1")]
+    var crc32_b : logic<32>; // crc32 replica for the partial-word trees
+    var cnt_eff : logic<7> ; // symbols held after this clock (pop applied, pend2 placed)
+    var cnt_pend: logic<7> ; // symbols held plus both pending stages (a register: cnt + pend_n + pend2_n)
+    var cnt_base: logic<7> ; // cnt_pend after this clock's pop
+    assign idle8      = {G2_IDLE repeat 8};
+    assign pkt_active = state != State::Idle || pend_n != 0 || pend2_n != 0;
+    // o_valid is a register (its next value from cnt_eff; pkt_active is one
+    // clock stale there, which is safe: a packet is latched only when the
+    // buffer is empty, and at its end only the latency of the first word grows).
+    // Replicas per buffer word keep the pop fanout off one net.
+    #[sv("syn_preserve=1")]
+    var ov_w     : logic<8>; // (packed: an unpacked array is merged into one RAM register by Gowin)
+    var pop_w    : logic<8>;
+    var o_valid_n: logic   ;
+    var started_n: logic   ;
+    var empty    : logic   ; // register: nothing held or pending
+    var empty_n  : logic   ;
+    assign pop       = o_valid && i_pop;
+    assign started_n = (started && !empty) || (pop && pkt_active);
+    assign o_valid_n = cnt_eff >= 8 && (started_n || !pkt_active || cnt_eff >= 40);
+    always_comb {
+        for k in 0..8 {
+            pop_w[k] = ov_w[k] && i_pop;
+        }
+    }
+    assign o_data   = if o_valid ? sbuf[63:0] : idle8;
+    assign o_busy   = pkt_active || cnt != 0;
+    assign cnt_eff  = (if pop ? cnt - 8 : cnt) + {1'b0, pend2_n};
+    assign cnt_base = if pop ? cnt_pend - 8 : cnt_pend;
+
+    // chunk to push this clock (up to 12 symbols). The room checks ignore this
+    // clock's pop (registers only; the buffer has 8 symbols of slack for it).
+    // The push size is also given as a class (pk, one-hot) so that the next
+    // cnt_pend is a choice between sums formed from registers.
+    var push_n    : logic<5>  ;
+    var push_d    : logic<128>;
+    var push_data : logic     ;
+    var pk        : logic<6>  ; // {flush, 4, dn, 4 + pad, 12, 8}
+    var room8     : logic     ; // 8 symbols fit after the pending push (registers: for the next clock's cnt_pend)
+    var room12    : logic     ;
+    var pad_n     : logic<4>  ; // Idle symbols that complete the word after a 4-symbol push
+    var cnt_pend_n: logic<7>  ;
+    assign pad_n   = {1'b0, 3'd4 - cnt_pend[2:0]}; // a pop changes cnt by 8: [2:0] unaffected
+    assign empty_n = cnt_eff == 0 && pend_n == 0 && push_n == 0;
+
+    // stage B: the pending push aligned to the word grid (registers only)
+    var al_n: logic<192>;
+    var mk_n: logic<24> ;
+    var ws_n: logic<3>  ;
+    always_comb {
+        al_n = {64'd0, pend_d} << {pend_lp[2:0], 3'b0};
+        for i in 0..24 {
+            var ii     : logic<7>;
+            ii      = i;
+            mk_n[i] = ii >= {3'b0, pend_lp[2:0]} && ii <: {3'b0, pend_lp[2:0]} + {1'b0, pend_n};
+        }
+        ws_n = if pop ? pend_lp[5:3] - 1 : pend_lp[5:3];
+    }
+
+    // stage C: the image enters the buffer at its word slot; when the block
+    // layer pops a word this clock the slot and the buffer both move down one word
+    var buf_nx: logic<512>;
+    always_comb {
+        for k in 0..8 {
+            var kk  : logic<3> ;
+            var hit0: logic    ;
+            var hit1: logic    ;
+            var hit2: logic    ;
+            var base: logic<64>;
+            kk   = k;
+            hit0 = if pop_w[k] ? pend2_ws == kk + 1 : pend2_ws == kk;
+            hit1 = if pop_w[k] ? pend2_ws == kk : pend2_ws == kk - 1;
+            hit2 = if pop_w[k] ? pend2_ws == kk - 1 : pend2_ws == kk - 2;
+            if k == 1 && !pop_w[k] {
+                hit2 = 0;
+            }
+            if k == 0 {
+                hit1 = pop_w[k] && pend2_ws == 0;
+                hit2 = 0;
+            }
+            base = if pop_w[k] ? (if k <: 7 ? sbuf[(k + 1) * 64+:64] : 64'd0) : sbuf[k * 64+:64];
+            for b in 0..8 {
+                buf_nx[(k * 8 + b) * 8+:8] = if hit0 && pend2_mk[b] ?
+                    pend2_al[b * 8+:8]
+                : if hit1 && pend2_mk[8 + b] ?
+                    pend2_al[(8 + b) * 8+:8]
+                : if hit2 && pend2_mk[16 + b] ?
+                    pend2_al[(16 + b) * 8+:8]
+                :
+                    base[b * 8+:8]
+                ;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- packet state
+    var hdr    : logic<96>;
+    var lcw    : logic<16>;
+    var lc_w   : logic<16>;
+    var has_dpp: logic    ;
+    var remain : logic<11>; // payload bytes not yet pushed
+    var crc16  : logic<16>;
+    var crc32  : logic<32>;
+
+    // CRC-32 update in two register stages (the CRC is linear: w(crc, d) = w(crc, 0) ^ w(0, d)):
+    // the data half of the pushed bytes first (gsel, from pend_d / fin), then the
+    // register half (from crc32) XOR gsel, each a one-hot choice among the widths.
+    // (As one stage the 8-byte fold missed 156.25 MHz by about 1.2 ns and
+    // multi-word payloads reached the host with a bad CRC-32.)
+    var crc32_n: logic<32>;
+    var gsel_n : logic<32>;
+    always_comb {
+        var b8: logic<32>;
+        var b4: logic<32>;
+        var b3: logic<32>;
+        var b2: logic<32>;
+        var b1: logic<32>;
+        var a8: logic<32>;
+        var a4: logic<32>;
+        var a3: logic<32>;
+        var a2: logic<32>;
+        var a1: logic<32>;
+        b8     = crc32_w8(32'd0, pend_d[63:0]);
+        b4     = crc32_w4(32'd0, fin);
+        b3     = crc32_w3(32'd0, fin[23:0]);
+        b2     = crc32_w2(32'd0, fin[15:0]);
+        b1     = crc32_w1(32'd0, fin[7:0]);
+        gsel_n = (if csel[4] ? b8 : 32'd0) | (if csel[3] ? b4 : 32'd0) | (if csel[2] ? b3 : 32'd0) | (if csel[1] ? b2 : 32'd0) | (if csel[0] ? b1 : 32'd0);
+        a8     = crc32_w8(crc32, 64'd0);
+        a4     = crc32_w4(crc32_b, 32'd0);
+        a3     = crc32_w3(crc32_b, 24'd0);
+        a2     = crc32_w2(crc32_b, 16'd0);
+        a1     = crc32_w1(crc32_b, 8'd0);
+        crc32_n = ((if csel2 == 0 ? crc32 : 32'd0) | (if csel2[4] ? a8 : 32'd0) | (if csel2[3] ? a4 : 32'd0)
+            | (if csel2[2] ? a3 : 32'd0) | (if csel2[1] ? a2 : 32'd0) | (if csel2[0] ? a1 : 32'd0)) ^ (if csel2 != 0 ? gsel : 32'd0);
+    }
+
+    var addr   : logic<13>;
+    var d0     : logic<64>; // payload words read ahead (d0 is the next to push); the RAM output is never pushed directly
+    var d1     : logic<64>;
+    var v0     : logic    ;
+    var v1     : logic    ;
+    var rd_pend: logic    ; // a read was issued last clock: i_dpp_data is valid now
+    var occ    : logic<2> ; // words held or in flight
+    var rem_rd : logic<8> ; // payload words still to read (a down counter: no compare against words)
+    var words  : logic<8> ; // payload words to read (ceil(len / 8))
+
+    assign o_dpp_addr = addr;
+
+    var crc16_fin: logic<16>;
+    assign crc16_fin = crc16_w4(crc16, hdr[95:64]);
+
+    // data word to push (the head of the read-ahead buffer)
+    var dsrc  : logic<64>;
+    var dsrc_v: logic    ;
+    assign dsrc   = d0;
+    assign dsrc_v = v0;
+    assign occ    = {1'b0, v0} + {1'b0, v1} + {1'b0, rd_pend};
+    var dn: logic<4>; // bytes of it that belong to the payload (1..8)
+    assign dn = if remain >= 8 ? 4'd8 : remain[3:0];
+
+    // next cnt_pend: the sum for this clock's push class (all sums from registers)
+    always_comb {
+        var s8        : logic<7>;
+        var s12       : logic<7>;
+        var s4p       : logic<7>;
+        var sdn       : logic<7>;
+        var s4        : logic<7>;
+        var sfl       : logic<7>;
+        var sum       : logic<7>;
+        s8         = cnt_pend + 8;
+        s12        = cnt_pend + 12;
+        s4p        = cnt_pend + 4 + {2'b0, pad_n};
+        sdn        = cnt_pend + {2'b0, dn};
+        s4         = cnt_pend + 4;
+        sfl        = cnt_pend + {3'b0, 3'd0 - cnt_pend[2:0]};
+        sum        = (if pk == 0 ? cnt_pend : 6'd0) | (if pk[0] ? s8 : 6'd0) | (if pk[1] ? s12 : 6'd0)
+            | (if pk[2] ? s4p : 6'd0) | (if pk[3] ? sdn : 6'd0) | (if pk[4] ? s4 : 6'd0) | (if pk[5] ? sfl : 6'd0);
+        cnt_pend_n = if pop ? sum - 8 : sum; // (pop arrives late from the block layer: one level at the end)
+    }
+
+    function crc32_wn (
+        crc: input logic<32>,
+        d  : input logic<64>,
+        n  : input logic<4> ,
+    ) -> logic<32> {
+        return case n {
+            1      : crc32_w1(crc, d[7:0]),
+            2      : crc32_w2(crc, d[15:0]),
+            3      : crc32_w3(crc, d[23:0]),
+            4      : crc32_w4(crc, d[31:0]),
+            5      : crc32_w5(crc, d[39:0]),
+            6      : crc32_w6(crc, d[47:0]),
+            7      : crc32_w7(crc, d[55:0]),
+            default: crc32_w8(crc, d),
+        };
+    }
+
+    var start_lc: logic   ;
+    var start_hp: logic   ;
+    var adv     : logic   ; // the state machine's push happens
+    var fsym    : logic<8>;
+    var dcons   : logic   ;
+    always_comb {
+        fsym       = if has_dpp ? G2_DPHP : G2_SHP;
+        push_n     = 0;
+        pk         = 0;
+        push_d     = 0;
+        push_data  = 0;
+        o_lc_ready = 0;
+        o_hp_ready = 0;
+        o_dpp_rd   = 0;
+        start_lc   = 0;
+        start_hp   = 0;
+        adv        = 0;
+        case state {
+            State::Idle: {
+                // ready does not depend on valid (the link's valid depends on
+                // its own state; valid -> ready -> accept would chain the two)
+                if i_enable && empty {
+                    o_lc_ready = 1;
+                    o_hp_ready = !i_lc_valid;
+                    start_lc   = i_lc_valid;
+                    start_hp   = !i_lc_valid && i_hp_valid;
+                }
+            }
+            State::Lc: {
+                if room8 {
+                    adv    = 1;
+                    push_n = 8;
+                    pk     = 6'b000001;
+                    push_d = {64'd0, lc_w, lc_w, G2_EPF, G2_SLC, G2_SLC, G2_SLC};
+                }
+            }
+            State::Hp0: {
+                if room8 {
+                    adv    = 1;
+                    push_n = 8;
+                    pk     = 6'b000001;
+                    push_d = {64'd0, hdr[31:0], G2_EPF, fsym, fsym, fsym};
+                }
+            }
+            State::Hp1: {
+                if room8 {
+                    adv    = 1;
+                    push_n = 8;
+                    pk     = 6'b000001;
+                    push_d = {64'd0, hdr[95:32]};
+                }
+            }
+            State::Hp2: {
+                if has_dpp {
+                    if room12 {
+                        adv    = 1;
+                        push_n = 12;
+                        pk     = 6'b000010;
+                        // LCW, CRC-16, Length Field Replica = Data Length (DW1[31:16]) twice, DPPSTART
+                        push_d = {32'd0, G2_EPF, G2_SDP, G2_SDP, G2_SDP, hdr[63:48], hdr[63:48], lcw, ~crc16_fin};
+                    }
+                } else if room8 {
+                    adv    = 1;
+                    push_n = 4 + {1'b0, pad_n}; // last stage: pad the word with Idle
+                    pk     = 6'b000100;
+                    push_d = {32'd0, idle8, lcw, ~crc16_fin};
+                }
+            }
+            State::DppData: {
+                if room8 && dsrc_v {
+                    adv       = 1;
+                    push_n    = {1'b0, dn};
+                    pk        = 6'b001000;
+                    push_d    = {64'd0, dsrc};
+                    push_data = 1;
+                }
+            }
+            State::DppCrc: {
+                // the last payload word is folded into crc32 one (full word) or two (partial) clocks after its push
+                // (csel2 may still hold the last update: crc32_n is then the final value, pushed
+                // without waiting a clock, which the stream cannot afford)
+                if room8 && !pend_data && fold2 == 0 && csel == 0 {
+                    adv    = 1;
+                    push_n = 4;
+                    pk     = 6'b010000;
+                    push_d = {96'd0, ~crc32_n};
+                }
+            }
+            State::DppEnd: {
+                if room8 {
+                    adv    = 1;
+                    push_n = 4 + {1'b0, pad_n}; // last stage: pad the word with Idle
+                    pk     = 6'b000100;
+                    push_d = {32'd0, idle8, G2_EPF, G2_END, G2_END, G2_END};
+                }
+            }
+            State::Flush: {
+                // (the last stages pad themselves; kept for safety)
+                if cnt_pend[2:0] != 0 {
+                    push_n = {2'b0, 3'd0 - cnt_pend[2:0]};
+                    pk     = 6'b100000;
+                    push_d = {64'd0, idle8};
+                }
+            }
+            default: {}
+        }
+        dcons = state == State::DppData && room8 && dsrc_v; // a payload word is consumed this clock (registers only)
+        // payload prefetch: one word in flight plus one buffered
+        if state == State::DppData || state == State::Hp2 {
+            // two words may be held or in flight after this clock
+            o_dpp_rd = rem_rd != 0 && (occ <= 1 || (occ == 2 && dcons));
+        }
+    }
+
+    always_ff {
+        if_reset {
+            state     = State::Idle;
+            sbuf      = 0;
+            cnt       = 0;
+            started   = 0;
+            o_valid   = 0;
+            empty     = 1;
+            ov_w      = 0;
+            pend_d    = 0;
+            pend_lp   = 0;
+            pend2_al  = 0;
+            pend2_mk  = 0;
+            pend2_ws  = 0;
+            pend2_n   = 0;
+            pend_n    = 0;
+            pend_data = 0;
+            pend_dn   = 0;
+            cnt_pend  = 0;
+            room8     = 1;
+            room12    = 1;
+            fold2     = 0;
+            fold_d    = 0;
+            csel      = 0;
+            csel2     = 0;
+            gsel      = 0;
+            fin       = 0;
+            crc32_b   = 0;
+            hdr       = 0;
+            lcw       = 0;
+            lc_w      = 0;
+            has_dpp   = 0;
+            remain    = 0;
+            crc16     = 0;
+            crc32     = 0;
+            addr      = 0;
+            d0        = 0;
+            d1        = 0;
+            v0        = 0;
+            v1        = 0;
+            rd_pend   = 0;
+            rem_rd    = 0;
+            words     = 0;
+        } else {
+            sbuf      = buf_nx;
+            cnt       = cnt_eff;
+            cnt_pend  = cnt_pend_n;
+            // (64 symbols: with 48 the tail of a 17..32-byte payload -- the last partial word,
+            // the CRC-32 fold, CRC and END -- was held by the room checks while the output had
+            // already started at 40 and the stream ran dry: an Idle word inside the packet, r53)
+            room8     = cnt_pend_n <= 56;
+            room12    = cnt_pend_n <= 52;
+            pend_d    = push_d;
+            pend_n    = push_n;
+            pend_lp   = cnt_base;
+            pend_data = push_data;
+            pend_dn   = dn;
+            pend2_al  = al_n;
+            pend2_mk  = mk_n;
+            pend2_ws  = ws_n;
+            pend2_n   = pend_n;
+            // CRC-32 fold: a full word in one clock; a partial (last) word in two,
+            // its low bytes first, so that no clock holds the 8-way choice of
+            // partial updates after the XOR trees
+            crc32   = crc32_n;
+            crc32_b = crc32_n;
+            gsel    = gsel_n;
+            csel2   = csel;
+            csel    = 0;
+            if push_data {
+                csel   = if dn == 8 ?
+                    5'b10000
+                : if dn >= 4 ?
+                    5'b01000
+                : if dn == 3 ?
+                    5'b00100
+                : if dn == 2 ?
+                    5'b00010
+                :
+                    5'b00001
+                ;
+                fin    = push_d[31:0];
+                fold2  = if dn >= 4 && dn != 8 ? dn[1:0] : 2'd0;
+                fold_d = push_d[63:32];
+            } else if fold2 != 0 {
+                csel  = if fold2 == 3 ? 5'b00100 : if fold2 == 2 ? 5'b00010 : 5'b00001;
+                fin   = fold_d;
+                fold2 = 0;
+            }
+            started = started_n; // (a new packet's first word lands two clocks after an empty buffer at the earliest)
+            o_valid = o_valid_n;
+            empty   = empty_n;
+            ov_w    = {o_valid_n repeat 8};
+            if !i_enable {
+                sbuf     = 0;
+                cnt      = 0;
+                cnt_pend = 0;
+                room8    = 1;
+                room12   = 1;
+                started  = 0;
+                o_valid  = 0;
+                empty    = 1;
+                ov_w     = 0;
+                pend_n   = 0;
+                pend2_n  = 0;
+                pend2_mk = 0;
+                state    = State::Idle;
+            }
+            rd_pend = o_dpp_rd;
+            if o_dpp_rd {
+                addr   = addr + 2;
+                rem_rd = rem_rd - 1;
+            }
+            // payload words: arrival (rd_pend) and consumption (dcons, of d0)
+            if rd_pend && dcons {
+                if v1 {
+                    d0 = d1;
+                    d1 = i_dpp_data;
+                } else {
+                    d0 = i_dpp_data;
+                }
+            } else if rd_pend {
+                if !v0 {
+                    d0 = i_dpp_data;
+                    v0 = 1;
+                } else {
+                    d1 = i_dpp_data;
+                    v1 = 1;
+                }
+            } else if dcons {
+                if v1 {
+                    d0 = d1;
+                    v1 = 0;
+                } else {
+                    v0 = 0;
+                }
+            }
+
+            case state {
+                State::Idle: {
+                    if start_lc {
+                        lc_w  = lcw_make(i_lc_word);
+                        state = State::Lc;
+                    }
+                    if start_hp {
+                        hdr     = i_hp_hdr;
+                        lcw     = lcw_make(i_hp_lcw);
+                        has_dpp = i_hp_dpp;
+                        remain  = i_hp_dpp_len;
+                        words   = (i_hp_dpp_len + 7) >> 3;
+                        rem_rd  = (i_hp_dpp_len + 7) >> 3;
+                        crc16   = crc16_w4(16'hFFFF, i_hp_hdr[31:0]);
+                        addr    = i_hp_dpp_base;
+                        v0      = 0;
+                        v1      = 0;
+                        state   = State::Hp0;
+                    }
+                }
+                State::Lc: {
+                    if adv {
+                        state = State::Flush;
+                    }
+                }
+                State::Hp0: {
+                    crc32   = 32'hFFFFFFFF; // (here rather than at the request: the request's accept condition is off crc32's path)
+                    crc32_b = 32'hFFFFFFFF;
+                    if adv {
+                        state = State::Hp1;
+                    }
+                }
+                State::Hp1: {
+                    if adv {
+                        crc16 = crc16_w4(crc16, hdr[63:32]);
+                        state = State::Hp2;
+                    }
+                }
+                State::Hp2: {
+                    if adv {
+                        state = if !has_dpp ? State::Flush : (if remain == 0 ? State::DppCrc : State::DppData);
+                    }
+                }
+                State::DppData: {
+                    if adv {
+                        remain = remain - {7'd0, dn};
+                        if remain == {7'd0, dn} {
+                            state = State::DppCrc;
+                        }
+                    }
+                }
+                State::DppCrc: {
+                    if adv {
+                        state = State::DppEnd;
+                    }
+                }
+                State::DppEnd: {
+                    if adv {
+                        state = State::Flush;
+                    }
+                }
+                State::Flush: {
+                    if cnt_pend[2:0] == 0 {
+                        state = State::Idle;
+                    }
+                }
+                default: {}
+            }
+        }
+    }
+}

@@ -15,14 +15,15 @@ OSC_HZ = 51.66e6
 MAGIC = 0x5B31
 STATES = ['PhyWait', 'Disabled', 'Inactive', 'RxDetReset', 'RxDetActive', 'RxDetQuiet', 'PollLfps', 'PollRxEq',
           'PollActive', 'PollConfig', 'PollIdle', 'U0', 'U3', 'U3Wake', 'RecActive', 'RecConfig', 'RecIdle',
-          'HotRstActive', 'HotRstExit']
+          'HotRstActive', 'HotRstExit', 'PollLfpsPlus', 'PollPortMatch', 'PollPortConfig']   # 19..21: Gen2 (Usb3G2Ltssm)
+# Gen1 host builds (HOST=1): state 19 is Usb3Ltssm's WarmReset (downstream port, LFPS for tReset)
 
 
 class Args:
     sim = None
     cable = 'dap'
     serial = None
-    freq = 1e6
+    freq = float(os.environ.get('JTAG_FREQ', '1e6'))   # SLogic32U3 on the rust-dap probe: JTAG_FREQ=2e5
     any_device = False
 
 
@@ -55,14 +56,18 @@ def read(j):
         # Tang Console build: SerDes lane debug in the spare bits
         'cmu_ok': f(79, 1), 'rx_lock': f(78, 1), 'lane_rstn': f(71, 1), 'lane_stat': f(69, 2) | (f(61, 3) << 2) | (f(55, 1) << 5),
         'usb2_dp': f(104, 1), 'usb2_dm': f(105, 1),   # Console default build: D+ / D- pin levels (M15 / M16)
+        'lclog': [f(240 + 10 * i, 10) for i in range(8)],   # Console GEN2=1 build: the first 8 link commands after the latest U0 entry (replaces the state trace)
+        'link': f(96, 8),   # Console GEN2=1 build: live Usb3Link {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt[2:0]}
+        'g2': f(106, 4),   # Console GEN2=1 build (Usb3G2Top): {SCD received, SCD2 received, LBPM matched, PHY Ready LBPM seen} in the current LTSSM state
     }
 
 
 def fmt(s):
     return (f"{st(s['state']):12s} max={st(s['st_max']):10s} u0={s['in_u0']} link_cfg={s['link_cfg']} dev_cfg={s['dev_cfg']} "
             f"addr={s['addr']:3d} pd=P{s['pd']} txEI={s['tx_eidle']} detRx={s['tx_detrx']} rxEI={s['rx_eidle']} "
-            f"rxSt={s['rx_status']} | u0#={s['u0']} hp={s['hp']} rst={s['resets']} dppErr={s['dpp_err']} "
-            f"lfps={s['lfps']} trans={s['trans']} bytes={s['bytes']}")
+            f"rxSt={s['rx_status']} rxPol={s['rx_pol']} | u0#={s['u0']} hp={s['hp']} rst={s['resets']} dppErr={s['dpp_err']} "
+            f"lfps={s['lfps']} trans={s['trans']} bytes={s['bytes']}"
+            + f" | TS symErr/720896={s['bytes'] >> 16} ({(s['bytes'] >> 16) / 720896:.1e}/sym) words={s['bytes'] & 0xFFFF}")
 
 
 def main():
@@ -77,11 +82,16 @@ def main():
     ap.add_argument('--det', action='store_true', help='decode the Tang Console receiver-detect test build (FORCE_DET=1)')
     ap.add_argument('--lfps', action='store_true', help='decode the Tang Console LFPS diagnostic build (LFPS_DIAG=1)')
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
+    ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: decode the LFPS receive diagnostics in the packet counters')
+    ap.add_argument('--any-device', action='store_true', help='skip the GW5AT-15 IDCODE check (SLogic32U3: GW5AT-60 on the rust-dap probe)')
+    ap.add_argument('--host', action='store_true', help='Console HOST=1 build (Gen1 downstream port): state 19 = WarmReset')
     a = ap.parse_args()
+    if a.host:
+        STATES[19] = 'WarmReset'
     ap_serial = a.serial
     Args.cable = a.cable
     Args.serial = a.serial
-    Args.any_device = a.cable == 'ftdi'   # the Console is a GW5AT-60
+    Args.any_device = a.cable == 'ftdi' or a.any_device   # the Console is a GW5AT-60
     OSC_HZ = a.osc_hz
     j = sp.open_jtag(Args())
     s = read(j)
@@ -93,6 +103,15 @@ def main():
     print(fmt(s))
     print(f"rx: COM={s['com']} decode_err={s['dec_err']} disparity_err={s['disp_err']} | device debug events={s['dbg']} | EP1 IN NRDY={s['nrdy']} LA-FIFO model overflows={s['ovf']} max backlog={s['bl_max']} words")
     print(f"lane (Console build): rx_term={s['rx_term']} qpll_ok={s['cmu_ok']} pma_rx_lock={s['rx_lock']} rstn={s['lane_rstn']} stat[5:0]=0x{s['lane_stat']:02x} astat[5:0]=0x{s['pads']:02x} usb2 D+={s['usb2_dp']} D-={s['usb2_dm']}")
+    if s['g2']:
+        g = s['g2']
+        print(f"gen2 lfps (this state): scd_rx={g >> 3 & 1} scd2_rx={g >> 2 & 1} lbpm_match={g >> 1 & 1} phy_ready_seen={g & 1}")
+    if a.gen2:
+        l = s['link']
+        print('gen2 link commands after the latest U0 entry:', ' '.join(f'{w:03x}' for w in s['lclog']))
+        print(f"gen2 link (live): adv_rx={l >> 5 & 1} cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7} | recoveries={s['dpp_err'] >> 8} LBAD received={s['dpp_err'] & 0xFF}")
+        print(f"gen2 lfps rx: polling bursts={s['hp']} bits0={s['dpp_err'] & 0xFF} bits1={s['dpp_err'] >> 8} scd1={s['resets'] >> 8} scd2={s['resets'] & 0xFF} "
+              f"last burst {s['dec_err'] / 10:.1f} us period {s['com'] / 10:.1f} us")
     if a.upar:
         b, l, v = s['bytes'], s['lfps'], s['vreg']
         print(f"upar diag: life_clk={(b & 0xFFFF) * 16 * OSC_HZ / (1 << 18) / 1e6:.3f} MHz drp_clk={(b >> 16) * 16 * OSC_HZ / (1 << 18) / 1e6:.3f} MHz "

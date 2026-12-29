@@ -13,8 +13,12 @@
  *   write side knows (it lags the reads, never the writes). The write side
  *   follows a pointer of the beats taken, not of those fetched into m_tdata:
  *   a beat waiting there is not gone yet.
+ * o_wlevel ('w): beats not yet taken as far as the write side knows,
+ *   registered (an upper bound while the reads go on, one clock behind the
+ *   writes).
  * o_rlevel ('r): beats readable, registered (one clock behind the reads; a
- *   lower bound otherwise), including the one in m_tdata.
+ *   lower bound otherwise: the writes show two clocks after the pointer
+ *   synchronisers), including the one in m_tdata.
  */
 module LaAfifo #(
     param DW: u32 = 65,
@@ -26,6 +30,7 @@ module LaAfifo #(
     s_tdata : input  'w logic<DW>,
     s_tready: output 'w logic    ,
     o_wempty: output 'w logic    ,
+    o_wlevel: output 'w logic<AW + 2>,
 
     i_rclk  : input  'r clock        ,
     i_rrst  : input  'r reset        ,
@@ -54,12 +59,14 @@ module LaAfifo #(
     var rgray_w1 : 'w logic<PW>;
     var rgray_w2 : 'w logic<PW>;
     var wfull    : 'w logic    ;
+    var wlevel   : 'w logic<AW + 2>;
     let wr_go    : 'w logic     = s_tvalid & ~wfull;
     let wbin_p2  : 'w logic<PW> = wbin + 2'd2;
     let wgray_n  : 'w logic<PW> = if wr_go ? wgray_inc : wgray;
     let rgray_wf : 'w logic<PW> = {~rgray_w2[AW:AW - 1], rgray_w2[AW - 2:0]};
     assign s_tready = ~wfull;
     assign o_wempty = wgray == rgray_w2;
+    assign o_wlevel = wlevel;
 
     // read side
     var rbin     : 'r logic<PW>    ;
@@ -67,6 +74,8 @@ module LaAfifo #(
     var rgray_inc: 'r logic<PW>    ;
     var wgray_r1 : 'r logic<PW>    ;
     var wgray_r2 : 'r logic<PW>    ;
+    var wgray_r3 : 'r logic<PW>    ; // wgray_r2 a clock later, and its binary value: emptiness and the level
+    var wbin_r   : 'r logic<PW>    ; // follow the same (registered) pointer
     var cbin     : 'r logic<PW>    ; // beats taken
     var cgray    : 'r logic<PW>    ;
     var mempty   : 'r logic        ;
@@ -77,7 +86,6 @@ module LaAfifo #(
     let cbin_n   : 'r logic<PW>     = cbin + 1; // (PW bits: the gray code of the wrapped value)
     let rbin_p2  : 'r logic<PW>     = rbin + 2'd2;
     let rgray_n  : 'r logic<PW>     = if fetch ? rgray_inc : rgray;
-    let wbin_r   : 'r logic<PW>     = gray2bin(wgray_r2);
     assign m_tvalid = ovalid;
     assign o_rlevel = level;
 
@@ -88,6 +96,7 @@ module LaAfifo #(
                 wgray     = 0;
                 wgray_inc = 1;
                 wfull     = 1'b0;
+                wlevel    = 0;
                 rgray_w1  = 0;
                 rgray_w2  = 0;
             } else {
@@ -99,6 +108,7 @@ module LaAfifo #(
                 rgray_w1 = cgray;
                 rgray_w2 = rgray_w1;
                 wfull    = wgray_n == rgray_wf;
+                wlevel   = {1'b0, wbin - gray2bin(rgray_w2)};
             }
         }
         always_ff (i_rclk, i_rrst) {
@@ -112,6 +122,8 @@ module LaAfifo #(
                 ovalid    = 1'b0;
                 wgray_r1  = 0;
                 wgray_r2  = 0;
+                wgray_r3  = 0;
+                wbin_r    = 0;
                 level     = 0;
             } else {
                 if fetch {
@@ -128,7 +140,9 @@ module LaAfifo #(
                 }
                 wgray_r1 = wgray;
                 wgray_r2 = wgray_r1;
-                mempty   = rgray_n == wgray_r2;
+                wgray_r3 = wgray_r2;
+                wbin_r   = gray2bin(wgray_r2);
+                mempty   = rgray_n == wgray_r3;
                 level    = {1'b0, wbin_r - rbin} + (if ovalid ? 1 : 0);
             }
         }

@@ -1,0 +1,1169 @@
+{
+ "A13": {
+  "name": "IOT142B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "A14": {
+  "name": "IOT144B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "B13": {
+  "name": "IOT142A",
+  "pin_class": "probe",
+  "class": "high",
+  "up": [
+   1
+  ],
+  "down": [
+   1
+  ],
+  "act": false
+ },
+ "B14": {
+  "name": "IOT144A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "C14": {
+  "name": "IOT146B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "D13": {
+  "name": "IOT146A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "E5": {
+  "name": "IOT74A",
+  "pin_class": "probe",
+  "class": "high",
+  "up": [
+   1
+  ],
+  "down": [
+   1
+  ],
+  "act": false
+ },
+ "E6": {
+  "name": "IOT74B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "E7": {
+  "name": "IOT76A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "E8": {
+  "name": "IOT76B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "E9": {
+  "name": "IOT78B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "E10": {
+  "name": "IOT89B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "F5": {
+  "name": "IOL41A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "F8": {
+  "name": "IOT78A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "F10": {
+  "name": "IOT89A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "F11": {
+  "name": "IOR15A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "G5": {
+  "name": "IOL41B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "G11": {
+  "name": "IOR15B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "G12": {
+  "name": "IOR36A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "G15": {
+  "name": "IOR17B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "H5": {
+  "name": "IOL48A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "H6": {
+  "name": "IOL48B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "H10": {
+  "name": "IOR41B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "H11": {
+  "name": "IOR41A",
+  "pin_class": "probe",
+  "class": "high",
+  "up": [
+   1
+  ],
+  "down": [
+   1
+  ],
+  "act": false
+ },
+ "H12": {
+  "name": "IOR36B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "H15": {
+  "name": "IOR34A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "J5": {
+  "name": "IOL50B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "J11": {
+  "name": "IOR59A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "J13": {
+  "name": "IOR57A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "J14": {
+  "name": "IOR57B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "J15": {
+  "name": "IOR34B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K3": {
+  "name": "IOL45B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K4": {
+  "name": "IOL45A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K5": {
+  "name": "IOL50A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K8": {
+  "name": "IOB75B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K10": {
+  "name": "IOB89B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K11": {
+  "name": "IOR59B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K12": {
+  "name": "IOR61A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "K13": {
+  "name": "IOR61B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L1": {
+  "name": "IOB1A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L2": {
+  "name": "IOB1B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L3": {
+  "name": "IOB3B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L5": {
+  "name": "IOB18B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L6": {
+  "name": "IOB35A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L7": {
+  "name": "IOB35B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L8": {
+  "name": "IOB38B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L9": {
+  "name": "IOB75A",
+  "pin_class": "probe",
+  "class": "high",
+  "up": [
+   1
+  ],
+  "down": [
+   1
+  ],
+  "act": false
+ },
+ "L10": {
+  "name": "IOB89A",
+  "pin_class": "probe",
+  "class": "active",
+  "up": [
+   0
+  ],
+  "down": [
+   0,
+   1
+  ],
+  "act": false
+ },
+ "L12": {
+  "name": "IOR68A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L13": {
+  "name": "IOR63A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L14": {
+  "name": "IOR63B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "L15": {
+  "name": "IOR66A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M1": {
+  "name": "IOB5A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M3": {
+  "name": "IOB3A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M4": {
+  "name": "IOB14B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M5": {
+  "name": "IOB18A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M6": {
+  "name": "IOB24B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M8": {
+  "name": "IOB31B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M9": {
+  "name": "IOB38A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M10": {
+  "name": "IOB81B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M11": {
+  "name": "IOB87B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M13": {
+  "name": "IOR68B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "M15": {
+  "name": "IOR66B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N1": {
+  "name": "IOB7A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N2": {
+  "name": "IOB5B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N4": {
+  "name": "IOB14A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N5": {
+  "name": "IOB16B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N6": {
+  "name": "IOB24A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N7": {
+  "name": "IOB29B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N8": {
+  "name": "IOB31A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N9": {
+  "name": "IOB33B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N10": {
+  "name": "IOB81A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N11": {
+  "name": "IOB79B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N12": {
+  "name": "IOB87A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N14": {
+  "name": "IOR70A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "N15": {
+  "name": "IOR70B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P1": {
+  "name": "IOB7B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P2": {
+  "name": "IOB9B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P3": {
+  "name": "IOB12B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P5": {
+  "name": "IOB16A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P7": {
+  "name": "IOB29A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P9": {
+  "name": "IOB33A",
+  "pin_class": "probe",
+  "class": "active",
+  "up": [
+   0,
+   1
+  ],
+  "down": [
+   0,
+   1
+  ],
+  "act": true
+ },
+ "P11": {
+  "name": "IOB79A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "P13": {
+  "name": "IOB91B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R2": {
+  "name": "IOB9A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R3": {
+  "name": "IOB12A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R4": {
+  "name": "IOB20A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R5": {
+  "name": "IOB20B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R6": {
+  "name": "IOB22A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R7": {
+  "name": "IOB22B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R8": {
+  "name": "IOB26A",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R9": {
+  "name": "IOB26B",
+  "pin_class": "probe",
+  "class": "floating",
+  "up": [
+   1
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R10": {
+  "name": "IOB77A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R11": {
+  "name": "IOB77B",
+  "pin_class": "probe",
+  "class": "high",
+  "up": [
+   1
+  ],
+  "down": [
+   1
+  ],
+  "act": false
+ },
+ "R12": {
+  "name": "IOB85B",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R13": {
+  "name": "IOB85A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ },
+ "R14": {
+  "name": "IOB91A",
+  "pin_class": "probe",
+  "class": "low",
+  "up": [
+   0
+  ],
+  "down": [
+   0
+  ],
+  "act": false
+ }
+}

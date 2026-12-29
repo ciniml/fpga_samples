@@ -2,12 +2,13 @@
 """Generates usb3_descriptor_rom.veryl (word-wide descriptor ROM + usb3_desc_pkg offsets)
 for the SuperSpeed device core.
 
-Descriptors (USB 3.2 9.6): device (bcdUSB 3.10, bMaxPacketSize0 = 9 -> 512), one
+Descriptors (USB 3.2 9.6): device (bcdUSB 3.20, bMaxPacketSize0 = 9 -> 512), one
 configuration with one vendor-specific interface and two bulk endpoints (EP1 OUT /
 EP1 IN, 1024 bytes) each followed by a SuperSpeed Endpoint Companion (bMaxBurst 0 for
 EP1 OUT, IN_MAX_BURST for EP1 IN = Usb3Device IN_BUFS - 1),
-strings, the BOS with the USB 2.0 Extension, SuperSpeed USB Device Capability and
-Microsoft OS 2.0 platform capability, and the MS OS 2.0 descriptor set (Compatible
+strings, the BOS with the USB 2.0 Extension, SuperSpeed USB Device Capability,
+SuperSpeedPlus USB Device Capability (one sublink speed ID: 10 Gb/s symmetric, for
+the Gen2 core) and Microsoft OS 2.0 platform capability, and the MS OS 2.0 descriptor set (Compatible
 ID WINUSB). Each descriptor starts on a 4-byte boundary so that the data packet
 framer can read it as words from ROM_BASE + word address.
 """
@@ -17,10 +18,11 @@ MS_VENDOR_CODE = 0x20
 ROM_BASE = 0x1000  # word address at which the ROM appears on the framer's read port
 
 def le16(x): return [x & 0xff, x >> 8]
+def le32(x): return le16(x & 0xffff) + le16(x >> 16)
 def string_desc(s):
     b = s.encode("utf-16-le"); return [2 + len(b), 0x03] + list(b)
 
-dev = ([0x12, 0x01] + le16(0x0310) + [0xFF, 0x00, 0x00, 0x09, "VID_L", "VID_H", "PID_L", "PID_H"]
+dev = ([0x12, 0x01] + le16(0x0320) + [0xFF, 0x00, 0x00, 0x09, "VID_L", "VID_H", "PID_L", "PID_H"]
        + le16(0x0100) + [0x01, 0x02, 0x03, 0x01])
 IN_MAX_BURST = 15  # EP1 IN: up to 16 packets per burst (Usb3Device IN_BUFS = 16 packet buffers)
 ep_comp = [0x06, 0x30, 0x00, 0x00, 0x00, 0x00]
@@ -38,8 +40,12 @@ msos = ([0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x06] + le16(10 + 20) +
 uuid = [0xDF, 0x60, 0xDD, 0xD8, 0x89, 0x45, 0xC7, 0x4C, 0x9C, 0xD2, 0x65, 0x9D, 0x9E, 0x64, 0x8A, 0x9F]
 cap_usb2 = [0x07, 0x10, 0x02, 0x02, 0x00, 0x00, 0x00]                         # LPM supported
 cap_ss = [0x0A, 0x10, 0x03, 0x00] + le16(0x000E) + [0x03, 0x0A] + le16(0x07FF)  # FS/HS/SS, SS full function, U1 10us, U2 2047us
+# SuperSpeedPlus (9.6.2.5): 1 SSID, 2 sublink speed attributes (SSAC = 1, SSIC = 0); min speed SSID 0,
+# 1 RX / 1 TX lane; attributes SSID 0, LSE 3 (Gb/s), LP 1 (SuperSpeedPlus), LSM 10: RX (ST 0) and TX (ST 2)
+cap_ssp = ([0x14, 0x10, 0x0A, 0x00] + le32(0x00000001) + le16(0x1100) + le16(0) +
+           le32(0x000A4030) + le32(0x000A40B0))
 cap_msos = [0x1C, 0x10, 0x05, 0x00] + uuid + [0x00, 0x00, 0x03, 0x06] + le16(len(msos)) + [MS_VENDOR_CODE, 0x00]
-bos = [0x05, 0x0F] + le16(5 + len(cap_usb2) + len(cap_ss) + len(cap_msos)) + [0x03] + cap_usb2 + cap_ss + cap_msos
+bos = [0x05, 0x0F] + le16(5 + len(cap_usb2) + len(cap_ss) + len(cap_ssp) + len(cap_msos)) + [0x04] + cap_usb2 + cap_ss + cap_ssp + cap_msos
 
 table = [("DEV", dev), ("CFG", cfg), ("STR0", str0), ("STR1", str1), ("STR2", str2), ("STR3", str3),
          ("BOS", bos), ("MSOS", msos)]
@@ -66,9 +72,9 @@ for name, d in table:
     for i in range(0, len(padded), 4):
         words.append(padded[i:i + 4])
 out.append(f""" *
- * bcdUSB 3.10, vendor-specific class, bMaxPacketSize0 = 9 (512 bytes), one
+ * bcdUSB 3.20, vendor-specific class, bMaxPacketSize0 = 9 (512 bytes), one
  * configuration with EP1 OUT / EP1 IN bulk (1024 bytes, bMaxBurst 0). The
- * BOS carries the USB 2.0 Extension (LPM), the SuperSpeed USB Device
+ * BOS carries the USB 2.0 Extension (LPM), the SuperSpeed and SuperSpeedPlus USB Device
  * Capability and the Microsoft OS 2.0 platform capability (vendor code
  * 0x{MS_VENDOR_CODE:02X}, descriptor set with Compatible ID WINUSB served at wIndex 7).
  */

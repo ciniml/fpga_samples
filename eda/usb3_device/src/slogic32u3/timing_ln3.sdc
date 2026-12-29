@@ -1,0 +1,1 @@
+../tangconsole60k/timing_ln3.sdc

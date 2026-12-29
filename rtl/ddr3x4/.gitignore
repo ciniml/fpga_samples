@@ -1,0 +1,7 @@
+*.sv
+!test/*.sv
+*.sv.map
+*.f
+.build/
+dependencies/
+test/obj_*/

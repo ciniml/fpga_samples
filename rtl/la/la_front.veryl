@@ -22,7 +22,7 @@
  * keeps the selection and LaPacker's gathering small.
  *
  * Test mode (cfg test): the channels are a PRBS instead of the pins (PRBS15,
- * or PRBS17 with PRBS17 = 1; restarted at each capture) and the clock input
+ * or PRBS17 with PRBS17 = 1, inverted with TINV = 1; restarted at each capture) and the clock input
  * is a square wave of half period thalf = 2^h samples (the highest power of
  * two in i_thalf), low first: sample k of it is bit h of k.
  *
@@ -41,6 +41,7 @@
  */
 module LaFront #(
     param PRBS17: bit = 1'b0,
+    param TINV  : bit = 1'b0, // test pattern inverted (groups C / D: told apart from A / B)
 ) (
     i_clk   : input  clock    ,
     i_rst   : input  reset    ,
@@ -98,7 +99,7 @@ module LaFront #(
             tc[i] = if th <: 4'd3 ? ii[th[1:0]] : wc[th - 4'd3];
         }
     }
-    let gword: logic<64> = if PRBS17 ? prbs17_word(prbs) : prbs15_word(prbs[14:0]);
+    let gword: logic<64> = (if PRBS17 ? prbs17_word(prbs) : prbs15_word(prbs[14:0])) ^ {TINV repeat 64};
 
     // ---- A: the word of the clock; P: the word before it (the one selected from)
     var a_v    : logic    ;

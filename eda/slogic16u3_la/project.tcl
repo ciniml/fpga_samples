@@ -53,7 +53,7 @@ add_file -type verilog ${USB3_SRC}/jtag_status.v
 foreach f {usb3_pkg usb3_crc_pkg usb3_scrambler usb3_rx_fifo usb3_rx_parser usb3_tx_framer usb3_ltssm usb3_link usb3_top usb3_descriptor_rom usb3_device} {
     add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv]
 }
-foreach f {la_pkg la_afifo la_front la_packer la_framer la_trig la_slice la_core} {
+foreach f {la_pkg la_afifo la_front la_packer la_framer la_trig la_slice la_ddr_buf la_core} {
     add_file -type verilog [file normalize ${RTL_DIR}/la/${f}.sv]
 }
 if {$OWNPHY} {

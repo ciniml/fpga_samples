@@ -41,16 +41,16 @@ module Usb3PhyCtl (
     o_det_status : output logic<3>, // RxStatus while o_phy_status answers a detection (else 0)
     o_rx_elecidle: output logic   ,
 ) {
-    var pd_d   : logic<2>;
-    var req    : logic   ;
-    var busy   : logic   ;
-    var done_s : logic<3>;
-    var res_s  : logic<2>;
-    var sig_s  : logic<2>;
-    var physt  : logic   ;
-    var detst  : logic<3>;
-    var det_d  : logic   ;
-    var good   : logic<7>; // clocks since the last good word (saturating)
+    var pd_d  : logic<2>;
+    var req   : logic   ;
+    var busy  : logic   ;
+    var done_s: logic<3>;
+    var res_s : logic<2>;
+    var sig_s : logic<2>;
+    var physt : logic   ;
+    var detst : logic<3>;
+    var det_d : logic   ;
+    var good  : logic<7>; // clocks since the last good word (saturating)
 
     assign o_det_req     = req;
     assign o_phy_status  = physt;
@@ -98,6 +98,9 @@ module Usb3PhyCtl (
 
 module Usb3PhyDrp #(
     param WAIT_CLKS: u32 = 300, // receiver detection time (~5.4 us at the ~56 MHz DRP clock)
+    param LANE     : u32 = 0  , // quad lane 0..3: PMA registers at 0x8002xx + 0x200 * LANE, PCS at 0x8082xx + 0x100 * LANE
+    param DET_ALWAYS: bit = 0 , // diagnostic: report a receiver whatever the quad's rxdet_result says
+    param FFE_P0    : logic<32> = 32'h00000805, // TX FFE written on entering P0 (PCS 0x808238: [11:8] ffe_c1, [3:0] ffe_cm as the IDE's CSR tool has them)
 ) (
     i_clk       : input  clock    ,
     i_rst       : input  reset    ,
@@ -109,14 +112,14 @@ module Usb3PhyDrp #(
     o_det_res   : output logic    ,
     o_rd_last   : output logic<32>, // last read value (debug)
     // DRP master (the IP's channel of the upar arbiter)
-    o_wren      : output logic    ,
-    o_rden      : output logic    ,
-    o_addr      : output logic<24>,
-    o_wrdata    : output logic<32>,
-    o_strb      : output logic<8> ,
-    i_ready     : input  logic    ,
-    i_rdvld     : input  logic    ,
-    i_rddata    : input  logic<32>,
+    o_wren  : output logic    ,
+    o_rden  : output logic    ,
+    o_addr  : output logic<24>,
+    o_wrdata: output logic<32>,
+    o_strb  : output logic<8> ,
+    i_ready : input  logic    ,
+    i_rdvld : input  logic    ,
+    i_rddata: input  logic<32>,
 ) {
     // sequences
     const SQ_DRV_ON : logic<3> = 3'd0;
@@ -129,52 +132,57 @@ module Usb3PhyDrp #(
     const OP_R      : logic<2> = 2'd2;
     const OP_WAIT   : logic<2> = 2'd3;
 
+    const A_DRV : logic<24> = 24'h8003a4 + (LANE * 24'h000200) as 24;
+    const A_DET : logic<24> = 24'h80033f + (LANE * 24'h000200) as 24;
+    const A_PCS0: logic<24> = 24'h808238 + (LANE * 24'h000100) as 24;
+    const A_PCS1: logic<24> = 24'h8082d8 + (LANE * 24'h000100) as 24;
+
     /// {op, addr, data}
     function rom (
         sq: input logic<3>,
         st: input logic<3>,
     ) -> logic<58> {
         return case {sq, st} {
-            {SQ_DRV_ON, 3'd0} : {OP_W, 24'h8003a4, 32'h00000007},
-            {SQ_DRV_OFF, 3'd0}: {OP_W, 24'h8003a4, 32'h00000001},
-            {SQ_DET, 3'd0}    : {OP_W, 24'h80033f, 32'h03000000},
+            {SQ_DRV_ON, 3'd0} : {OP_W, A_DRV, 32'h00000007},
+            {SQ_DRV_OFF, 3'd0}: {OP_W, A_DRV, 32'h00000001},
+            {SQ_DET, 3'd0}    : {OP_W, A_DET, 32'h03000000},
             {SQ_DET, 3'd1}    : {OP_WAIT, 24'h0, 32'h0},
-            {SQ_DET, 3'd2}    : {OP_W, 24'h80033f, 32'h00000000},
+            {SQ_DET, 3'd2}    : {OP_W, A_DET, 32'h00000000},
             {SQ_DET, 3'd3}    : {OP_R, 24'h808b34, 32'h0},
-            {SQ_POSTDET, 3'd0}: {OP_W, 24'h808238, 32'h00000000},
-            {SQ_POSTDET, 3'd1}: {OP_W, 24'h8082d8, 32'h00000000},
-            {SQ_POSTDET, 3'd2}: {OP_W, 24'h8082d8, 32'h00000110},
-            {SQ_P0, 3'd0}     : {OP_W, 24'h808238, 32'h00000805},
-            {SQ_P0, 3'd1}     : {OP_W, 24'h8082d8, 32'h00000000},
-            {SQ_P0, 3'd2}     : {OP_W, 24'h8082d8, 32'h00000110},
+            {SQ_POSTDET, 3'd0}: {OP_W, A_PCS0, 32'h00000000},
+            {SQ_POSTDET, 3'd1}: {OP_W, A_PCS1, 32'h00000000},
+            {SQ_POSTDET, 3'd2}: {OP_W, A_PCS1, 32'h00000110},
+            {SQ_P0, 3'd0}     : {OP_W, A_PCS0, FFE_P0},
+            {SQ_P0, 3'd1}     : {OP_W, A_PCS1, 32'h00000000},
+            {SQ_P0, 3'd2}     : {OP_W, A_PCS1, 32'h00000110},
             default           : {OP_END, 24'h0, 32'h0},
         };
     }
 
-    var drv_s  : logic<2>;
-    var pd_s1  : logic<2>;
-    var pd_s2  : logic<2>;
-    var req_s  : logic<3>;
-    var det_s  : logic<3>;
-    var drv_cur: logic   ;
-    var pd_cfg : logic<2>;
-    var req_ack: logic   ; // last request toggle served
-    var busy   : logic   ;
-    var acc    : logic   ; // an access is on the bus
-    var sq     : logic<3>;
-    var st     : logic<3>;
+    var drv_s  : logic<2> ;
+    var pd_s1  : logic<2> ;
+    var pd_s2  : logic<2> ;
+    var req_s  : logic<3> ;
+    var det_s  : logic<3> ;
+    var drv_cur: logic    ;
+    var pd_cfg : logic<2> ;
+    var req_ack: logic    ; // last request toggle served
+    var busy   : logic    ;
+    var acc    : logic    ; // an access is on the bus
+    var sq     : logic<3> ;
+    var st     : logic<3> ;
     var wcnt   : logic<10>;
-    var det    : logic   ;
-    var done   : logic   ;
-    var res    : logic   ;
+    var det    : logic    ;
+    var done   : logic    ;
+    var res    : logic    ;
     var rd_last: logic<32>;
-    var wren   : logic   ;
-    var rden   : logic   ;
+    var wren   : logic    ;
+    var rden   : logic    ;
     var addr   : logic<24>;
     var wrdata : logic<32>;
 
     assign o_det_done = done;
-    assign o_det_res  = res;
+    assign o_det_res  = res | DET_ALWAYS;
     assign o_rd_last  = rd_last;
     assign o_wren     = wren;
     assign o_rden     = rden;
@@ -239,13 +247,13 @@ module Usb3PhyDrp #(
             } else if acc {
                 // wait for the access to complete, then drop the request
                 if wren && i_ready {
-                    wren = 0;
-                    acc  = 0;
+                    wren =  0;
+                    acc  =  0;
                     st   += 1;
                 } else if rden && i_rdvld {
-                    rden    = 0;
-                    acc     = 0;
-                    rd_last = i_rddata;
+                    rden    =  0;
+                    acc     =  0;
+                    rd_last =  i_rddata;
                     st      += 1;
                 }
             } else {
@@ -263,7 +271,7 @@ module Usb3PhyDrp #(
                     }
                     OP_WAIT: {
                         if wcnt == WAIT_CLKS {
-                            wcnt = 0;
+                            wcnt =  0;
                             st   += 1;
                         } else {
                             wcnt += 1;

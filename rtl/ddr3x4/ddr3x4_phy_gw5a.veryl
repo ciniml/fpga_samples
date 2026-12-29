@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+//
+// Ddr3x4PhyGw5a: DDR3 PHY for Gowin GW5A (Arora V) from the public IOLOGIC
+// primitives (OSER8 / IDES8 / IODELAY / IOBUF), for Ddr3x4Ctrl. No DQS
+// block, no write leveling, no DQS-based read capture:
+//
+//   fclk   = CK (one slot = half a CK = one data beat per fclk edge)
+//   fclk90 = fclk delayed by 90 degrees (a second PLL output)
+//   pclk   = fclk / 4 from a CLKDIV (DIV_MODE "4") fed by fclk
+//
+//   Commands, addresses, DM and DQ leave on fclk, CK and DQS on fclk90.
+//   So the CK edges are half a slot after the command slot boundaries
+//   (the command of CK c is held in slots 2c, 2c + 1; CK rises in the
+//   middle of slot 2c + CK_ODD), and every DQS edge is in the middle of a
+//   DQ slot: the write data is centred on DQS, while DQS and CK are in
+//   phase (tDQSS ~ 0).
+//   Read: each DQ input goes through a dynamic IODELAY (DLYSTEP 0..255,
+//   about 12.8 ps per step, loaded when i_dly_load toggles VALUE) into an
+//   IDES8 on fclk; the controller picks the beats from the samples. DQS is
+//   not read.
+//   CK and DQS are differential (SSTL15D in the .cst on the true pin, the
+//   complement follows), so they use the ordinary OSER8 / IOBUF.
+//
+// Slot s of every controller vector maps to D[s] / Q[s] (D0 / Q0 first).
+pub module Ddr3x4PhyGw5a #(
+    param CK_ODD: u32 = 1,
+) (
+    i_pclk   : input '_ clock,
+    i_fclk   : input '_ clock,
+    i_fclk90 : input '_ clock,
+    i_fclk_ck: input '_ clock, // CK (fclk90 or another phase)
+    i_rst    : input    logic, // active high, pclk domain
+    // per output-only pin (order of out_slots below) a delay of 0..7 slots, quasi-static: lines
+    // whose serializer comes up one CK off (another IO bank) are moved back in line with it
+    i_out_dly: input logic<78>,
+    // per output-only pin (same order) and for CK: IODELAY steps after the serializer (12.8 ps
+    // each, dynamic), loaded when i_odly_load pulses
+    i_out_step : input logic<208>,
+    i_ck_step  : input logic<8>  ,
+    i_odly_load: input logic     ,
+
+    // from / to Ddr3x4Ctrl (pclk domain)
+    i_reset_n : input  logic     ,
+    i_cke     : input  logic     ,
+    i_odt     : input  logic     ,
+    i_cs_n    : input  logic<4>  ,
+    i_ras_n   : input  logic<4>  ,
+    i_cas_n   : input  logic<4>  ,
+    i_we_n    : input  logic<4>  ,
+    i_ba      : input  logic<12> ,
+    i_a       : input  logic<56> ,
+    i_dq_out  : input  logic<128>,
+    i_dq_oe   : input  logic<4>  ,
+    i_dm_out  : input  logic<16> ,
+    i_dqs_out : input  logic<8>  ,
+    i_dqs_oe  : input  logic<4>  ,
+    o_dq_in   : output logic<128>,
+    i_dly     : input  logic<128>, // IODELAY step per DQ bit (8 bits each)
+    i_dly_load: input  logic     , // pulse: load i_dly
+
+    // DDR3 pins
+    o_ddr_ck     : output logic        , // true pin of the pair (SSTL15D)
+    o_ddr_reset_n: output logic        ,
+    o_ddr_cke    : output logic        ,
+    o_ddr_odt    : output logic        ,
+    o_ddr_cs_n   : output logic        ,
+    o_ddr_ras_n  : output logic        ,
+    o_ddr_cas_n  : output logic        ,
+    o_ddr_we_n   : output logic        ,
+    o_ddr_ba     : output logic    <3> ,
+    o_ddr_a      : output logic    <14>,
+    o_ddr_dm     : output logic    <2> ,
+    io_ddr_dq    : inout  tri logic<16>,
+    io_ddr_dqs   : inout  tri logic<2> , // true pins of the pairs (SSTL15D)
+) {
+    // ---- output-only pins on fclk: 8 slots each ----
+    // 0 reset_n, 1 cke, 2 odt, 3 cs, 4 ras, 5 cas, 6 we, 7..9 ba, 10..23 a, 24..25 dm
+    const N_OUT    : u32              = 26;
+    var   out_slots: logic<8> [N_OUT];
+    var   out_pins : logic    [N_OUT];
+    always_comb {
+        out_slots[0] = {i_reset_n repeat 8};
+        out_slots[1] = {i_cke repeat 8};
+        out_slots[2] = {i_odt repeat 8};
+        for s in 0..8 {
+            out_slots[3][s] = i_cs_n[s / 2];
+            out_slots[4][s] = i_ras_n[s / 2];
+            out_slots[5][s] = i_cas_n[s / 2];
+            out_slots[6][s] = i_we_n[s / 2];
+            for i in 0..3 {
+                out_slots[7 + i][s] = i_ba[3 * (s / 2) + i];
+            }
+            for i in 0..14 {
+                out_slots[10 + i][s] = i_a[14 * (s / 2) + i];
+            }
+            for i in 0..2 {
+                out_slots[24 + i][s] = i_dm_out[2 * s + i];
+            }
+        }
+    }
+    var out_prev: logic<8>  [N_OUT];
+    var out_dl  : logic<8>  [N_OUT];
+    var out_sh  : logic<16> [N_OUT];
+    always_ff (i_pclk) {
+        for i in 0..N_OUT {
+            out_prev[i] = out_slots[i];
+        }
+    }
+    always_comb {
+        for i in 0..N_OUT {
+            // slot s carries slot s - d of the stream: {cur, prev} >> (8 - d)
+            out_sh[i] = {out_slots[i], out_prev[i]} >> (4'd8 - {1'b0, i_out_dly[3 * i+:3]});
+            out_dl[i] = out_sh[i][7:0];
+        }
+    }
+    var odly_val: logic;
+    always_ff (i_pclk) {
+        if i_odly_load {
+            odly_val = ~odly_val;
+        }
+    }
+    var out_ser: logic [N_OUT];
+    for i in 0..N_OUT :g_out {
+        inst u_odly: $sv::IODELAY #(
+            C_STATIC_DLY: 0      ,
+            DYN_DLY_EN  : "TRUE" ,
+            ADAPT_EN    : "FALSE",
+        ) (
+            DO     : out_pins[i]         ,
+            DF     : _                   ,
+            DI     : out_ser[i]          ,
+            DLYSTEP: i_out_step[8 * i+:8],
+            SDTAP  : 1'b0                ,
+            VALUE  : odly_val            ,
+        );
+        inst u_oser: $sv::OSER8 (
+            Q0   : out_ser[i]  ,
+            Q1   : _           ,
+            D0   : out_dl[i][0],
+            D1   : out_dl[i][1],
+            D2   : out_dl[i][2],
+            D3   : out_dl[i][3],
+            D4   : out_dl[i][4],
+            D5   : out_dl[i][5],
+            D6   : out_dl[i][6],
+            D7   : out_dl[i][7],
+            TX0  : 1'b0        ,
+            TX1  : 1'b0        ,
+            TX2  : 1'b0        ,
+            TX3  : 1'b0        ,
+            PCLK : i_pclk      ,
+            FCLK : i_fclk      ,
+            RESET: i_rst       ,
+        );
+    }
+    assign o_ddr_reset_n = out_pins[0];
+    assign o_ddr_cke     = out_pins[1];
+    assign o_ddr_odt     = out_pins[2];
+    assign o_ddr_cs_n    = out_pins[3];
+    assign o_ddr_ras_n   = out_pins[4];
+    assign o_ddr_cas_n   = out_pins[5];
+    assign o_ddr_we_n    = out_pins[6];
+    for i in 0..3 :g_ba {
+        assign o_ddr_ba[i] = out_pins[7 + i];
+    }
+    for i in 0..14 :g_a {
+        assign o_ddr_a[i] = out_pins[10 + i];
+    }
+    for i in 0..2 :g_dm {
+        assign o_ddr_dm[i] = out_pins[24 + i];
+    }
+
+    // ---- CK on fclk90: high in the slots 2c + CK_ODD ----
+    const CK_PAT: logic<8> = if CK_ODD == 1 ? 8'b1010_1010 : 8'b0101_0101;
+    var   ck_ser: logic   ;
+    inst u_ck_dly: $sv::IODELAY #(
+        C_STATIC_DLY: 0      ,
+        DYN_DLY_EN  : "TRUE" ,
+        ADAPT_EN    : "FALSE",
+    ) (
+        DO     : o_ddr_ck ,
+        DF     : _        ,
+        DI     : ck_ser   ,
+        DLYSTEP: i_ck_step,
+        SDTAP  : 1'b0     ,
+        VALUE  : odly_val ,
+    );
+    inst u_oser_ck: $sv::OSER8 (
+        Q0   : ck_ser   ,
+        Q1   : _        ,
+        D0   : CK_PAT[0],
+        D1   : CK_PAT[1],
+        D2   : CK_PAT[2],
+        D3   : CK_PAT[3],
+        D4   : CK_PAT[4],
+        D5   : CK_PAT[5],
+        D6   : CK_PAT[6],
+        D7   : CK_PAT[7],
+        TX0  : 1'b0     ,
+        TX1  : 1'b0     ,
+        TX2  : 1'b0     ,
+        TX3  : 1'b0     ,
+        PCLK : i_pclk   ,
+        FCLK : i_fclk_ck,
+        RESET: i_rst    ,
+    );
+
+    // ---- DQS on fclk90 (output only) ----
+    let dqs_tx : logic<4> = ~i_dqs_oe;
+    var dqs_o  : logic<2>;
+    var dqs_oen: logic<2>;
+    for i in 0..2 :g_dqs {
+        inst u_oser: $sv::OSER8 (
+            Q0   : dqs_o[i]    ,
+            Q1   : dqs_oen[i]  ,
+            D0   : i_dqs_out[0],
+            D1   : i_dqs_out[1],
+            D2   : i_dqs_out[2],
+            D3   : i_dqs_out[3],
+            D4   : i_dqs_out[4],
+            D5   : i_dqs_out[5],
+            D6   : i_dqs_out[6],
+            D7   : i_dqs_out[7],
+            TX0  : dqs_tx[0]   ,
+            TX1  : dqs_tx[1]   ,
+            TX2  : dqs_tx[2]   ,
+            TX3  : dqs_tx[3]   ,
+            PCLK : i_pclk      ,
+            FCLK : i_fclk90    ,
+            RESET: i_rst       ,
+        );
+        inst u_iobuf: $sv::IOBUF (
+            O  : _            ,
+            IO : io_ddr_dqs[i],
+            I  : dqs_o[i]     ,
+            OEN: dqs_oen[i]   ,
+        );
+    }
+
+    // ---- DQ: OSER8 -> IOBUF -> IODELAY -> IDES8, all on fclk ----
+    let dq_tx  : logic<4> = ~i_dq_oe;
+    var dly_val: logic   ;
+    always_ff (i_pclk) {
+        if i_dly_load {
+            dly_val = ~dly_val;
+        }
+    }
+    var dq_slots: logic<8> [16];
+    var dq_q    : logic<8> [16];
+    always_comb {
+        for i in 0..16 {
+            for s in 0..8 {
+                dq_slots[i][s]      = i_dq_out[16 * s + i];
+                o_dq_in[16 * s + i] = dq_q[i][s];
+            }
+        }
+    }
+    var dq_o  : logic<16>;
+    var dq_oen: logic<16>;
+    var dq_i  : logic<16>;
+    var dq_d  : logic<16>;
+    for i in 0..16 :g_dq {
+        inst u_oser: $sv::OSER8 (
+            Q0   : dq_o[i]       ,
+            Q1   : dq_oen[i]     ,
+            D0   : dq_slots[i][0],
+            D1   : dq_slots[i][1],
+            D2   : dq_slots[i][2],
+            D3   : dq_slots[i][3],
+            D4   : dq_slots[i][4],
+            D5   : dq_slots[i][5],
+            D6   : dq_slots[i][6],
+            D7   : dq_slots[i][7],
+            TX0  : dq_tx[0]      ,
+            TX1  : dq_tx[1]      ,
+            TX2  : dq_tx[2]      ,
+            TX3  : dq_tx[3]      ,
+            PCLK : i_pclk        ,
+            FCLK : i_fclk        ,
+            RESET: i_rst         ,
+        );
+        inst u_iobuf: $sv::IOBUF (
+            O  : dq_i[i]     ,
+            IO : io_ddr_dq[i],
+            I  : dq_o[i]     ,
+            OEN: dq_oen[i]   ,
+        );
+        inst u_dly: $sv::IODELAY #(
+            C_STATIC_DLY: 0      ,
+            DYN_DLY_EN  : "TRUE" ,
+            ADAPT_EN    : "FALSE",
+        ) (
+            DO     : dq_d[i]        ,
+            DF     : _              ,
+            DI     : dq_i[i]        ,
+            DLYSTEP: i_dly[8 * i+:8],
+            SDTAP  : 1'b0           ,
+            VALUE  : dly_val        ,
+        );
+        inst u_ides: $sv::IDES8 (
+            Q0   : dq_q[i][0],
+            Q1   : dq_q[i][1],
+            Q2   : dq_q[i][2],
+            Q3   : dq_q[i][3],
+            Q4   : dq_q[i][4],
+            Q5   : dq_q[i][5],
+            Q6   : dq_q[i][6],
+            Q7   : dq_q[i][7],
+            D    : dq_d[i]   ,
+            CALIB: 1'b0      ,
+            PCLK : i_pclk    ,
+            FCLK : i_fclk    ,
+            RESET: i_rst     ,
+        );
+    }
+}

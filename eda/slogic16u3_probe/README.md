@@ -124,3 +124,22 @@ python3 host/slogic_probe.py --sim "vvp -n sim/build/tb_main_up.vvp" map-bsr
 
 - GW5A でも SAMPLE が 0x01 か。
 - バンク電圧。全ピンを LVCMOS33 として扱っているので、1.8V バンクがあると入力のしきい値がずれる。
+
+## SLogic32U3 (`TARGET=slogic32u3`、2026-12-24)
+
+同じツールで SLogic32U3 (GW5AT-LV60UG225C2/I1、IDCODE 0x0001481B) も調べた。分かったピンは `../targets/slogic32u3/README.md`。
+
+```
+make TARGET=slogic32u3 PINSET=main PULL=UP                       # 探索用 (97 本)
+make TARGET=slogic32u3 PINSET=main PULL=UP MSPI_GPIO=1 \
+     LA_VREF_BANKS="1=E5 2=B13 4=G13 5=H11" SKIP_BALLS=F15 VTH_PWM="F15 98" LA_TAG=vth98   # LA を SSTL33+VREF で受ける
+python3 host/slogic_probe.py --target slogic32u3 --freq 2e5 detect
+python3 host/slogic_probe.py --target slogic32u3 --freq 2e5 --mspi --vref E5 --vref B13 --vref G13 --vref H11 --vref F15 ubs-read
+python3 host/chan_id.py sample.json src/slogic32u3/bsrmap.json --base 0   # Pico PWM でチャネル特定
+```
+
+- ポートは JTAG 4 本込みで 102 本まで。`PINSET=main` で 97 本 (起動まわりのピン、フラッシュ、RECONFIG_N は除外)。`MSPI_GPIO=1` で `mspi` 行 (G13/G14) を足す。
+- ER1 の読み出しで 1 ビット化けることがあるので、TCK は 200 kHz (`--freq 2e5`)、ホストは化けたら読み直す。
+- **F15 を io[] の双方向ピンにすると ER1 が全 0 になる** (原因未調査)。しきい値の PWM は出力専用ポート (`VTH_PWM`) で出す。`PULL=NONE` のビルドでも ER1 が読めなかった (未解決)。
+- チャネルの特定: Raspberry Pi Pico (rust-dap ブランチ `slogic-pwm-id`) が GP16〜22/26 から 125 kHz・デューティ (k+1)/9 の PWM を出す。純正 FW を動かしたまま SAMPLE を 1000 回取り、セルごとの 1 の割合からチャネルを決める (`host/chan_id.py`)。セル → ボールは `map-bsr` の結果。
+- しきい値: sigrok の `voltage_threshold` を変えると F15 の High 率だけが変わる。基板で反転・平滑されて各バンクの VREF (E5/B13/G13/H11) に入る。

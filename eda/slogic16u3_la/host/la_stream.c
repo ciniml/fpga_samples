@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: BSL-1.0
 // Copyright Kenta Ida 2026.
-/* SLogic16U3 logic analyzer (eda/slogic16u3_la): capture over USB 3.0 with libusb asynchronous
- * transfers, the stream format of rtl/la/la_pkg.veryl, and the test mode check.
+/* SLogic16U3 / SLogic32U3 logic analyzer (eda/slogic16u3_la, eda/usb3_device LA=1): capture over USB 3.0
+ * with libusb asynchronous transfers, the stream format of rtl/la/la_pkg.veryl, and the test mode check.
  *
  *     cc -O2 -o la_stream la_stream.c -lusb-1.0
  *
- *     la_stream [-a CFG] [-b CFG] [-s SECONDS] [-o PREFIX] [-t VOLTS] [-q QUEUE] [-z SIZE]
+ *     la_stream [-a CFG] [-b CFG] [-c CFG] [-d CFG] [-s SECONDS] [-o PREFIX] [-t VOLTS] [-q QUEUE] [-z SIZE]
  *     la_stream -T            test-mode matrix: every configuration checked sample by sample
+ *     la_stream -f FILE -C CAPID [-F FLAGS] [-a ..]   check a saved stream (simulation dump)
  *
- * CFG (one group: -a = CH0..7, -b = CH8..15; a group without one is off), comma separated:
+ * CFG (one group: -a = CH0..7, -b = CH8..15, -c = CH16..23, -d = CH24..31 (the SLogic32U3's 4-group
+ * bitstream: register 0's [23:16] = 4); a group without one is off), comma separated:
  *     ch=1|2|4|8          channels (the group's lowest ones)
  *     rate=800M|400M|..   internal clock 800 MHz / div (or div=N): div 1, 2, 4 or >= 8
- *     clk=rise|fall|both  the group's clock input instead (CK0 for A, CK1 for B; cksel=other swaps),
+ *     clk=rise|fall|both  the group's clock input instead (SLogic16U3: CK0 for A, CK1 for B; SLogic32U3:
+ *                         the group's own CH7; cksel=other takes the partner group's: A <-> B, C <-> D),
  *                         at most one used edge per 10 ns
  *     skew=0..7           edge clocks: take the sample this many 1.25 ns before the edge
- *     test                PRBS instead of the pins (A: PRBS15, B: PRBS17) and a test clock of
+ *     test                PRBS instead of the pins (A / C: PRBS15, B / D: PRBS17, C / D inverted) and a test clock of
  *     thalf=N             half period N samples (a power of two) for the edge clocks; the data is
  *                         then checked
- * -o PREFIX writes the packed samples of each group to PREFIX_a.bin / PREFIX_b.bin (W bits per
+ * -o PREFIX writes the packed samples of each group to PREFIX_a.bin .. PREFIX_d.bin (W bits per
  * sample from bit 0 of byte 0 on). -t sets the CH threshold (volts at the probe, ~6.7 V x duty).
  */
 #include <libusb-1.0/libusb.h>
@@ -73,8 +76,9 @@ static long gcd(long a, long b) { while (b) { long t = a % b; a = b; b = t; } re
  * is P 64-bit words (P = raw period / gcd(D, raw period), odd) */
 typedef struct { uint64_t *w; long p; } exp_t;
 static void make_expected(exp_t *e, int g, const gcfg_t *c) {
-    long L = g ? 131071 : 32767, D, k0;
-    const uint8_t *tab = g ? tab17 : tab15;
+    long L = g & 1 ? 131071 : 32767, D, k0;
+    const uint8_t *tab = g & 1 ? tab17 : tab15;
+    unsigned inv = g >= 2 ? 0xFF : 0;
     int W = 1 << c->wlog, H = c->thalf ? c->thalf : 1, s = c->skew;
     if (c->cmode == 0) { D = c->div ? c->div : 1; k0 = 8; }
     else {
@@ -89,7 +93,7 @@ static void make_expected(exp_t *e, int g, const gcfg_t *c) {
     e->w = calloc(e->p, 8);
     long n = e->p * 64 / W;
     for (long j = 0; j < n; j++) {
-        unsigned v = tab[(k0 + (j % e->p) * (D % L)) % L] & ((1 << W) - 1);
+        unsigned v = (tab[(k0 + (j % e->p) * (D % L)) % L] ^ inv) & ((1 << W) - 1);
         long b = j * W;
         e->w[b / 64] |= (uint64_t)v << (b % 64);
     }
@@ -111,7 +115,9 @@ typedef struct {
     uint64_t *buf;           /* -o: the payload, written out after the capture */
     size_t nbuf, cap;
 } st_t;
-static st_t st[2];
+#define NGMAX 4
+static st_t st[NGMAX];
+static int ngroups = 2;      /* of the bitstream (register 0 [23:16], 0 = 2) */
 static int capid;
 static uint64_t total_bytes;
 static int verify;
@@ -140,7 +146,7 @@ static void parse(const uint8_t *buf, int n) {
         uint32_t w = buf[i] | buf[i + 1] << 8 | buf[i + 2] << 16 | (uint32_t)buf[i + 3] << 24;
         if (p_state == 0) {
             int ty = w >> 28, g = (w >> 26) & 3;
-            if (g > 1 || (w >> 24 & 3) || (ty != 1 && ty != 4 && ty != 5 && ty != 6)) {
+            if (g >= ngroups || (w >> 24 & 3) || (ty != 1 && ty != 4 && ty != 5 && ty != 6)) {
                 if (!p_err) fprintf(stderr, "bad header %08x\n", w);
                 p_err++;
                 continue;
@@ -200,20 +206,20 @@ static void LIBUSB_CALL cb(struct libusb_transfer *t) {
 static int queue_n = 8, xfer_size = 1 << 20;
 
 static void group_regs(int g, const gcfg_t *c) {
-    int b = g ? 0x0A : 0x02;
+    int b = g < 2 ? 0x02 + 8 * g : 0x22 + 8 * (g - 2);
     reg_wr(b, (c->cksel & 1) << 8 | (c->skew & 7) << 5 | (c->test & 1) << 4 | (c->cmode & 3) << 2 | (c->wlog & 3));
     reg_wr(b + 1, c->div & 0xFFFF);
     reg_wr(b + 2, (c->div >> 16) & 0xFF);
     reg_wr(b + 3, c->thalf);
 }
 
-static int report(int expect_flags[2]);
+static int report(const int *expect_flags);
 static double cap_secs = 1;
-static void setup_streams(const gcfg_t *a, const gcfg_t *b, const char *prefix) {
+static void setup_streams(const gcfg_t *c, const char *prefix) {
     memset(st, 0, sizeof st);
-    st[0].c = *a; st[1].c = *b;
+    for (int g = 0; g < NGMAX; g++) st[g].c = c[g];
     verify = 1;
-    for (int g = 0; g < 2; g++) {
+    for (int g = 0; g < NGMAX; g++) {
         if (!st[g].c.en) continue;
         if (!st[g].c.test) verify = 0;
         else make_expected(&st[g].e, g, &st[g].c);
@@ -231,14 +237,14 @@ static void setup_streams(const gcfg_t *a, const gcfg_t *b, const char *prefix) 
 }
 
 /* one capture; returns 0 when every enabled group ended cleanly (and checked, in test mode) */
-static int capture(const gcfg_t *a, const gcfg_t *b, double secs, const char *prefix, int expect_flags[2], double *mbps) {
-    unsigned char junk[65536]; int got;
+static int capture(const gcfg_t *c, double secs, const char *prefix, const int *expect_flags, double *mbps) {
+    unsigned char junk[65536]; int got, mask = 0;
     reg_wr(0x00, 0);                                                      /* stop, drain */
     while (libusb_bulk_transfer(h, 0x81, junk, sizeof junk, &got, 100) == 0) ;
     cap_secs = secs;
-    setup_streams(a, b, prefix);
-    group_regs(0, a); group_regs(1, b);
-    reg_wr(0x01, (a->en ? 1 : 0) | (b->en ? 2 : 0));
+    setup_streams(c, prefix);
+    for (int g = 0; g < ngroups; g++) { group_regs(g, &c[g]); if (c[g].en) mask |= 1 << g; }
+    reg_wr(0x01, mask);
     capid = (capid + 1) & 0xFF;
 
     /* (the buffers are allocated once: usbfs limits the memory of a process, 16 MB by default) */
@@ -262,8 +268,12 @@ static int capture(const gcfg_t *a, const gcfg_t *b, double secs, const char *pr
     reg_wr(0x00, capid << 8);                                             /* stop */
     t1 = now();
     uint64_t bytes_run = total_bytes;
-    while (running && now() - t1 < 3.0 && !((!a->en || st[0].ended) && (!b->en || st[1].ended)))
+    for (;;) {
+        int done = 1;
+        for (int g = 0; g < NGMAX; g++) if (c[g].en && !st[g].ended) done = 0;
+        if (!running || done || now() - t1 >= 3.0) break;
         libusb_handle_events_timeout(ctx, &tv);
+    }
     running = 0;
     while (inflight > 0) libusb_handle_events_timeout(ctx, &tv);
     for (int i = 0; i < queue_n; i++) libusb_free_transfer(ts[i]);
@@ -272,10 +282,10 @@ static int capture(const gcfg_t *a, const gcfg_t *b, double secs, const char *pr
 }
 
 /* the result of a capture: START / END, sizes, sequence numbers, flags and (test mode) the data */
-static int report(int expect_flags[2]) {
+static int report(const int *expect_flags) {
     int bad = p_err;
     if (p_err) printf("    stream format errors %d\n", p_err);
-    for (int g = 0; g < 2; g++) {
+    for (int g = 0; g < NGMAX; g++) {
         st_t *s = &st[g];
         if (!s->c.en) continue;
         int W = 1 << s->c.wlog;
@@ -344,13 +354,12 @@ static void describe(char *o, size_t n, const gcfg_t *c) {
 }
 
 int main(int argc, char **argv) {
-    gcfg_t a = {0}, b = {0};
+    gcfg_t gc[NGMAX] = {{0}};
     double secs = 5, vth = -1; const char *prefix = NULL; int matrix = 0, o;
-    const char *infile = NULL; int fcap = -1, fflags[2] = {0, 0};
-    while ((o = getopt(argc, argv, "a:b:s:o:t:q:z:Tf:c:F:")) != -1)
+    const char *infile = NULL; int fcap = -1, fflags[NGMAX] = {0};
+    while ((o = getopt(argc, argv, "a:b:c:d:s:o:t:q:z:Tf:C:F:")) != -1)
         switch (o) {
-        case 'a': if (parse_cfg(optarg, &a)) return 2; break;
-        case 'b': if (parse_cfg(optarg, &b)) return 2; break;
+        case 'a': case 'b': case 'c': case 'd': if (parse_cfg(optarg, &gc[o - 'a'])) return 2; break;
         case 's': secs = atof(optarg); break;
         case 'o': prefix = optarg; break;
         case 't': vth = atof(optarg); break;
@@ -358,21 +367,23 @@ int main(int argc, char **argv) {
         case 'z': xfer_size = atoi(optarg); break;
         case 'T': matrix = 1; break;
         case 'f': infile = optarg; break;
-        case 'c': fcap = atoi(optarg); break;
-        case 'F': fflags[0] = atoi(optarg) & 3; fflags[1] = (atoi(optarg) >> 2) & 3; break;
+        case 'C': fcap = atoi(optarg); break;
+        case 'F': for (int g = 0; g < NGMAX; g++) fflags[g] = (atoi(optarg) >> 2 * g) & 3; break;
         default: return 2;
         }
     make_tabs();
     if (infile) {
-        /* -f FILE -c CAPID [-F FLAGS]: check a stream saved to a file (32-bit words, little endian),
-         * e.g. from the simulation (rtl/la/test), with the same configuration options */
+        /* -f FILE -C CAPID [-F FLAGS]: check a stream saved to a file (32-bit words, little endian),
+         * e.g. from the simulation (rtl/la/test), with the same configuration options (a 4-group stream
+         * when -c / -d are given) */
         FILE *f = fopen(infile, "rb");
         if (!f) { perror(infile); return 1; }
         fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
         uint8_t *buf = malloc(n);
         if (fread(buf, 1, n, f) != (size_t)n) return 1;
         fclose(f);
-        setup_streams(&a, &b, prefix);
+        if (gc[2].en || gc[3].en) ngroups = 4;
+        setup_streams(gc, prefix);
         capid = fcap;
         parse(buf, n);
         int r = report(fflags);
@@ -386,6 +397,9 @@ int main(int argc, char **argv) {
     if (libusb_claim_interface(h, 0)) { fprintf(stderr, "claim failed\n"); return 1; }
     unsigned id = reg_rd(0x00), status = reg_rd(0x01);
     if ((id & 0xFFFF) != 0x4C41) { fprintf(stderr, "not the logic analyzer bitstream (id %08x)\n", id); return 1; }
+    ngroups = (id >> 16 & 0xFF) ? (int)(id >> 16 & 0xFF) : 2;
+    if (ngroups > NGMAX) ngroups = NGMAX;
+    for (int g = ngroups; g < NGMAX; g++) if (gc[g].en) { fprintf(stderr, "this bitstream has %d groups\n", ngroups); return 2; }
     if (!(status & 0x20)) fprintf(stderr, "warning: sample clock not running (status %08x)\n", status);
     if (vth >= 0) {
         unsigned d = (unsigned)(vth / 6.7 * 1024 + 0.5);
@@ -395,39 +409,54 @@ int main(int argc, char **argv) {
     }
     int fails = 0;
     if (matrix) {
-        static const struct { const char *a, *b; int fa, fb; double s; } m[] = {
-            {"test,ch=4,div=1", NULL, 0, 0, 3},                    /* 800 MS/s x 4ch = 400 MB/s */
-            {"test,ch=8,div=2", NULL, 0, 0, 3},                    /* 400 MS/s x 8ch */
-            {"test,ch=8,div=4", "test,ch=8,div=4", 0, 0, 3},       /* 200 MS/s x 16ch */
-            {"test,ch=4,div=2", "test,ch=4,div=2", 0, 0, 3},       /* 400 MS/s x 4 + 4 */
-            {"test,ch=2,div=1", "test,ch=2,div=1", 0, 0, 3},       /* 800 MS/s x 2 + 2 */
-            {NULL, "test,ch=4,div=1", 0, 0, 3},                    /* group B alone */
-            {"test,ch=1,div=8", "test,ch=2,div=10", 0, 0, 2},      /* 100 / 80 MS/s */
-            {"test,ch=8,div=9", "test,ch=4,div=13", 0, 0, 2},
-            {"test,ch=8,div=800", "test,ch=8,div=8000", 0, 0, 2},  /* 1 MS/s / 100 kS/s */
-            {"test,ch=8,clk=rise,thalf=4,skew=3", "test,ch=8,clk=rise,thalf=4", 0, 0, 2},   /* 100 MHz clocks */
-            {"test,ch=4,clk=fall,thalf=4,skew=7", "test,ch=8,clk=rise,thalf=64", 0, 0, 2},
-            {"test,ch=8,clk=both,thalf=8,skew=1", "test,ch=2,clk=both,thalf=16,skew=6", 0, 0, 2},  /* 50 / 25 MHz */
-            {"test,ch=8,clk=both,thalf=1", "test,ch=8,div=8", 2, 0, 1},   /* too fast: flag 2 on A */
-            {"test,ch=8,div=3", NULL, 2, 0, 1},                    /* div 3: not supported */
-            {"test,ch=8,div=1", NULL, 1, 0, 1},                    /* 800 MB/s: overflow (flag 1) */
+        /* rows: the configurations of groups A..D (NULL = off), the END flags expected of each, seconds;
+         * the 4-group rows run only on a 4-group bitstream */
+        static const struct { const char *c[NGMAX]; int f[NGMAX]; double s; } m[] = {
+            {{"test,ch=4,div=1"}, {0}, 3},                                             /* 800 MS/s x 4ch = 400 MB/s */
+            {{"test,ch=8,div=2"}, {0}, 3},                                             /* 400 MS/s x 8ch */
+            {{"test,ch=8,div=4", "test,ch=8,div=4"}, {0}, 3},                          /* 200 MS/s x 16ch */
+            {{"test,ch=4,div=2", "test,ch=4,div=2"}, {0}, 3},                          /* 400 MS/s x 4 + 4 */
+            {{"test,ch=2,div=1", "test,ch=2,div=1"}, {0}, 3},                          /* 800 MS/s x 2 + 2 */
+            {{NULL, "test,ch=4,div=1"}, {0}, 3},                                       /* group B alone */
+            {{"test,ch=1,div=8", "test,ch=2,div=10"}, {0}, 2},                         /* 100 / 80 MS/s */
+            {{"test,ch=8,div=9", "test,ch=4,div=13"}, {0}, 2},
+            {{"test,ch=8,div=800", "test,ch=8,div=8000"}, {0}, 2},                     /* 1 MS/s / 100 kS/s */
+            {{"test,ch=8,clk=rise,thalf=4,skew=3", "test,ch=8,clk=rise,thalf=4"}, {0}, 2},   /* 100 MHz clocks */
+            {{"test,ch=4,clk=fall,thalf=4,skew=7", "test,ch=8,clk=rise,thalf=64"}, {0}, 2},
+            {{"test,ch=8,clk=both,thalf=8,skew=1", "test,ch=2,clk=both,thalf=16,skew=6"}, {0}, 2},  /* 50 / 25 MHz */
+            {{"test,ch=8,clk=both,thalf=1", "test,ch=8,div=8"}, {2, 0}, 1},           /* too fast: flag 2 on A */
+            {{"test,ch=8,div=3"}, {2}, 1},                                             /* div 3: not supported */
+            {{"test,ch=8,div=1"}, {1}, 1},                                             /* 800 MB/s: overflow (flag 1) */
+            /* 4 groups (SLogic32U3) */
+            {{"test,ch=8,div=8", "test,ch=8,div=8", "test,ch=8,div=8", "test,ch=8,div=8"}, {0}, 3},  /* 100 MS/s x 32ch */
+            {{"test,ch=4,div=4", "test,ch=4,div=4", "test,ch=4,div=4", "test,ch=4,div=4"}, {0}, 3},  /* 200 MS/s x 16ch */
+            {{"test,ch=2,div=2", "test,ch=2,div=2", "test,ch=2,div=2", "test,ch=2,div=2"}, {0}, 3},  /* 400 MS/s x 8ch */
+            {{"test,ch=1,div=1", "test,ch=1,div=1", "test,ch=1,div=1", "test,ch=1,div=1"}, {0}, 3},  /* 800 MS/s x 4ch */
+            {{NULL, NULL, "test,ch=4,div=1"}, {0}, 3},                                 /* group C alone */
+            {{NULL, NULL, NULL, "test,ch=8,div=2"}, {0}, 3},                           /* group D alone */
+            {{"test,ch=1,div=8", NULL, "test,ch=8,div=9", "test,ch=4,div=13"}, {0}, 2},
+            {{NULL, NULL, "test,ch=8,clk=rise,thalf=4,skew=3", "test,ch=8,clk=both,thalf=8,skew=1"}, {0}, 2},
+            {{NULL, NULL, "test,ch=8,div=1", NULL}, {0, 0, 1, 0}, 1},                  /* C 800 MB/s: overflow */
         };
+        int nrun = 0;
         for (unsigned i = 0; i < sizeof m / sizeof m[0]; i++) {
-            gcfg_t ca = {0}, cb = {0}; char da[64], db[64]; double mb;
-            if (m[i].a) parse_cfg(m[i].a, &ca);
-            if (m[i].b) parse_cfg(m[i].b, &cb);
-            describe(da, sizeof da, &ca); describe(db, sizeof db, &cb);
-            int ef[2] = {m[i].fa, m[i].fb};
-            printf("[%2u] A %-28s B %-28s\n", i, da, db);
-            int r = capture(&ca, &cb, m[i].s, NULL, ef, &mb);
+            gcfg_t c[NGMAX] = {{0}}; char d[NGMAX][64]; double mb; int need = 0;
+            for (int g = 0; g < NGMAX; g++) { if (m[i].c[g]) { parse_cfg(m[i].c[g], &c[g]); need = g + 1; } describe(d[g], sizeof d[g], &c[g]); }
+            if (need > ngroups) continue;
+            printf("[%2u] A %-24s B %-24s", i, d[0], d[1]);
+            if (ngroups > 2) printf(" C %-24s D %-24s", d[2], d[3]);
+            printf("\n");
+            int r = capture(c, m[i].s, NULL, m[i].f, &mb);
             printf("    %s  %.1f MB/s\n", r ? "FAIL" : "PASS", mb);
-            fails += r;
+            fails += r; nrun++;
         }
-        printf("%d of %zu failed\n", fails, sizeof m / sizeof m[0]);
+        printf("%d of %d failed\n", fails, nrun);
     } else {
-        if (!a.en && !b.en) { fprintf(stderr, "no group configured (-a / -b)\n"); return 2; }
-        int ef[2] = {0, 0}; double mb;
-        fails = capture(&a, &b, secs, prefix, ef, &mb);
+        int any = 0;
+        for (int g = 0; g < NGMAX; g++) any |= gc[g].en;
+        if (!any) { fprintf(stderr, "no group configured (-a / -b / -c / -d)\n"); return 2; }
+        int ef[NGMAX] = {0}; double mb;
+        fails = capture(gc, secs, prefix, ef, &mb);
         printf("%.1f MB/s%s\n", mb, fails ? " (problems above)" : "");
     }
     libusb_release_interface(h, 0); libusb_close(h); libusb_exit(ctx);

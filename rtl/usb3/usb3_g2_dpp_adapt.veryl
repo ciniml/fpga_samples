@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_dpp_adapt.veryl
+ * @brief Received DPP stream of the Gen2 parser (64 bits per clock) to the
+ *        32-bit interface of Usb3Device: start, the words (one 32-bit half per
+ *        clock) and end / error are delivered one event per clock, in order,
+ *        through a record FIFO (256 entries, two maximum-size DPPs).
+ *        The host sends one DP per ACK (bMaxBurst 0 for OUT) so the half-rate
+ *        drain never overflows; o_overflow reports if it ever does.
+ */
+module Usb3G2DppAdapt (
+    i_clk: input clock,
+    i_rst: input reset,
+
+    i_start: input logic    ,
+    i_valid: input logic    ,
+    i_data : input logic<64>,
+    i_be   : input logic<8> ,
+    i_end  : input logic    ,
+    i_err  : input logic    ,
+
+    o_start: output logic    ,
+    o_valid: output logic    ,
+    o_data : output logic<32>,
+    o_be   : output logic<4> ,
+    o_end  : output logic    ,
+    o_err  : output logic    ,
+
+    o_overflow: output logic,
+) {
+    const N    : u32           = 256;
+    var   q_rec: logic<75> [N]; // {start, end, err, be[7:0], data[63:0]}
+    var   q_wp : logic<8>     ;
+    var   q_rp : logic<8>     ;
+    var   q_cnt: logic<9>     ;
+    var   push : logic        ;
+    var   pop  : logic        ;
+    var   phase: logic<2>     ; // 0 start, 1 low half, 2 high half, 3 end/err
+    var   head : logic<75>    ; // the record being drained (a register: the queue is read one clock ahead)
+    var   h_v  : logic        ; // head is loaded
+    var   q_rp1: logic<8>     ; // q_rp + 1
+    var   rd_a : logic<8>     ; // queue read address: the next record (q_rp1) while one is being drained
+    var   rd_r : logic<75>    ; // the queue word at rd_a, one clock later (a synchronous read)
+    var   rd_ok: logic        ; // rd_r holds a record that was complete when it was read
+    assign push = i_start || i_valid || i_end || i_err;
+    assign pop  = h_v && phase == 3; // (combinational: a registered pop would let q_cnt lag q_rp by a clock and underflow)
+    assign rd_a = if h_v ? q_rp1 : q_rp;
+    always_ff {
+        rd_r  = q_rec[rd_a];
+        rd_ok = if h_v ? q_cnt >= 2 : q_cnt != 0;
+    }
+
+    always_ff {
+        if_reset {
+            q_wp       = 0;
+            q_rp       = 0;
+            q_cnt      = 0;
+            q_rp1      = 1;
+            head       = 0;
+            phase      = 0;
+            h_v        = 0;
+            o_start    = 0;
+            o_valid    = 0;
+            o_data     = 0;
+            o_be       = 0;
+            o_end      = 0;
+            o_err      = 0;
+            o_overflow = 0;
+        } else {
+            o_start    = 0;
+            o_valid    = 0;
+            o_end      = 0;
+            o_err      = 0;
+            o_overflow = 0;
+            if push {
+                if q_cnt == N as 9 {
+                    o_overflow = 1;
+                } else {
+                    // byte enables count only with i_valid: the parser's end / err events carry a stale i_be
+                    q_rec[q_wp] = {i_start, i_end, i_err, (if i_valid ? i_be : 8'd0), i_data};
+                    q_wp        = q_wp + 1;
+                }
+            }
+            // drain: one event per clock, in the order start, low word, high word, end / err
+            // head prefetch: the first record of a run, or the next one when the current is popped
+            if !h_v && rd_ok {
+                head = rd_r;
+                h_v  = 1;
+            }
+            if h_v {
+                case phase {
+                    0: {
+                        if head[74] {
+                            o_start = 1;
+                        }
+                        phase = 1;
+                    }
+                    1: {
+                        if head[67:64] != 0 {
+                            o_valid = 1;
+                            o_data  = head[31:0];
+                            o_be    = head[67:64];
+                        }
+                        phase = 2;
+                    }
+                    2: {
+                        if head[71:68] != 0 {
+                            o_valid = 1;
+                            o_data  = head[63:32];
+                            o_be    = head[71:68];
+                        }
+                        phase = 3;
+                    }
+                    default: {
+                        o_end = head[73];
+                        o_err = head[72];
+                        phase = 0;
+                        q_rp  = q_rp1;
+                        q_rp1 = q_rp1 + 1;
+                        if rd_ok {
+                            head = rd_r;
+                        } else {
+                            h_v = 0;
+                        }
+                    }
+                }
+            }
+            q_cnt = q_cnt + (if push && q_cnt != N as 9 ? 9'd1 : 9'd0) - (if pop ? 9'd1 : 9'd0);
+        }
+    }
+}

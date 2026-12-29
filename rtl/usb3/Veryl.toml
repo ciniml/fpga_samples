@@ -10,19 +10,36 @@ omit_project_prefix = true
 [test]
 include_files = [
     "test/usb3_prim_test_body.sv",
+    "test/usb3_g2_prim_test_body.sv",
+    "test/usb3_g2_lfps_test_body.sv",
+    "test/usb3_g2_dpp_adapt_test_body.sv",
+    "test/usb3_g2_block_test_body.sv",
+    "test/usb3_g2_top_test_body.sv",
+    "test/usb3_g2_framer_test_body.sv",
+    "test/usb3_g2_parser_test_body.sv",
     "test/usb3_frame_test_body.sv",
     "test/usb3_host_bfm.sv",
     "test/usb3_link_test_body.sv",
     "test/usb3_device_test_body.sv",
+    "test/usb3_pipe_wire.sv",
+    "test/usb3_host_test_body.sv",
 ]
 
 [test.verilator]
 compile_args = [
     "usb3_prim_test_body.sv",
+    "usb3_g2_prim_test_body.sv",
+    "usb3_g2_lfps_test_body.sv",
+    "usb3_g2_block_test_body.sv",
+    "usb3_g2_top_test_body.sv",
+    "usb3_g2_framer_test_body.sv",
+    "usb3_g2_parser_test_body.sv",
     "usb3_frame_test_body.sv",
     "usb3_host_bfm.sv",
     "usb3_link_test_body.sv",
     "usb3_device_test_body.sv",
+    "usb3_pipe_wire.sv",
+    "usb3_host_test_body.sv",
     "-Wno-WIDTHEXPAND",
     "-Wno-WIDTHTRUNC",
     "-Wno-CASEINCOMPLETE",

@@ -17,6 +17,48 @@ module usb3_prim;
 endmodule
 }}}
 
+#[test(usb3_g2_prim)]
+embed (inline) sv{{{
+module usb3_g2_prim;
+    usb3_g2_prim_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_lfps)]
+embed (inline) sv{{{
+module usb3_g2_lfps;
+    usb3_g2_lfps_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_block)]
+embed (inline) sv{{{
+module usb3_g2_block;
+    usb3_g2_block_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_top)]
+embed (inline) sv{{{
+module usb3_g2_top;
+    usb3_g2_top_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_framer)]
+embed (inline) sv{{{
+module usb3_g2_framer;
+    usb3_g2_framer_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_parser)]
+embed (inline) sv{{{
+module usb3_g2_parser;
+    usb3_g2_parser_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
 #[test(usb3_frame)]
 embed (inline) sv{{{
 module usb3_frame;
@@ -35,5 +77,19 @@ endmodule
 embed (inline) sv{{{
 module usb3_device;
     usb3_device_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_host)]
+embed (inline) sv{{{
+module usb3_host;
+    usb3_host_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g2_dpp_adapt)]
+embed (inline) sv{{{
+module usb3_g2_dpp_adapt;
+    usb3_g2_dpp_adapt_test_body #(.RUN(1)) body();
 endmodule
 }}}

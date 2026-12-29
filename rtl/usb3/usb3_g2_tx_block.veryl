@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_tx_block.veryl
+ * @brief Gen2 transmit block layer: builds 128b/132b blocks on a 64-bit PIPE
+ *        (one half block per clock), USB 3.2 6.3.2, 6.4.1.2, 6.4.3.3, PIPE 8.27.
+ *
+ * Per block (two clocks, three for a SKP OS) the mode requested by the LTSSM
+ * is sampled:
+ *   - TSEQ / TS1 / TS2 ordered sets (control blocks) with the running DC
+ *     balance choosing the symbols 14/15 (decided from the balance after
+ *     symbol 7 instead of 11: receivers ignore the two symbols either way),
+ *     a SYNC OS every 32 TS1/TS2 and every 16384 TSEQ
+ *   - data stream: one SDS OS first, then data blocks taken from the framer
+ *     (o_data_pop marks the words consumed; i_data must carry Logical Idle
+ *     5Ah when the framer has nothing to send)
+ *   - SKP OS (24 symbols: 20 x CCh, SKPEND, the LFSR state) whenever 40
+ *     blocks were sent since the last one, between blocks of any kind
+ *   - TxDataValid is dropped for one clock after every 16th block (the
+ *     128/132 rate difference on a 64-bit interface); the block count
+ *     restarts whenever transmission starts (mode 0 -> other)
+ * The scrambler follows 6.3.2.3 (TS symbol 0 and DC-balance symbols bypass,
+ * SKP frozen, SYNC re-seeds). Outputs are registered.
+ */
+module Usb3G2TxBlock #(
+    param PHY_SCRAMBLE: u32 = 0, // 1: the PHY scrambles everything (LTSSM_is_Training = 1): every symbol leaves unscrambled; 2: the PHY scrambles the control blocks only (LTSSM_is_Training = 0), the fabric the data blocks
+) (
+    i_clk: input clock,
+    i_rst: input reset,
+
+    i_mode  : input logic<3>, // 0 off (transmitter in electrical idle), 1 TSEQ, 2 TS1, 3 TS2, 4 data stream
+    i_ts_cfg: input logic<8>, // TS1/TS2 symbol 5 (link functionality)
+
+    i_data    : input  logic<64>, // framer word (symbol 0 in [7:0])
+    o_data_pop: output logic    , // i_data was taken this clock
+
+    o_tx_data      : output logic<64>,
+    o_tx_synchead  : output logic<4> ,
+    o_tx_startblock: output logic    ,
+    o_tx_datavalid : output logic    ,
+
+    o_ts_done : output logic, // one clock: a TSEQ/TS1/TS2 ordered set completed
+    o_sds_done: output logic, // one clock: the SDS was sent, data blocks follow
+    o_in_data : output logic, // data stream in progress (SDS sent)
+) {
+    import usb3_g2_pkg::*;
+
+    enum Kind: logic<3> {
+        Off,
+        Ts, // TSEQ / TS1 / TS2 (sub-type in ts_mode)
+        Sync,
+        Skp,
+        Sds,
+        Data,
+    }
+
+    var kind   : Kind    ; // block being built
+    var half   : logic<2>; // word index within the block (0..1, SKP 0..2)
+    var pause  : logic   ; // this clock is the TxDataValid gap
+    var ts_mode: logic<3>; // 1..3 while kind == Ts
+    var in_data: logic   ;
+    assign o_in_data = in_data;
+
+    // counters
+    var blk_cnt : logic<4> ; // blocks since the last data-valid gap
+    var skp_y   : logic<6> ; // blocks since the last SKP OS (Y, saturating at 63)
+    var sync_cnt: logic<14>; // TS1/TS2 (mod 32) or TSEQ (mod 16384) since the last SYNC
+    var started : logic    ;
+
+    // DC balance of the scrambled TS stream: ones minus zeros, saturating +-511
+    var dcb      : logic<11>; // ones minus zeros, two's complement
+    var dc_less1 : logic    ; // chosen for symbols 14/15 of this TS: reduce ones
+    var dc_use   : logic<2> ; // 0 none, 1 symbol 15 only, 2 symbols 14 and 15
+    var dc_choose: logic    ; // decide dc_* from dcb at the end of the first half
+    var n1_v     : logic    ; // pipeline of the DC balance: the word just sent was a TS word
+    var n1_b     : logic<32>; // ones per byte of the word just sent (8 x 4 bits)
+    var n1_p     : logic<20>; // ones per 16 bits (4 x 5 bits)
+    var n1_v_q   : logic    ;
+    var n1_v_q2  : logic    ;
+    var n1_r_q   : logic<7> ;
+    always_ff {
+        if_reset {
+            n1_p    = 0;
+            n1_v_q  = 0;
+            n1_v_q2 = 0;
+            n1_r_q  = 0;
+        } else {
+            n1_v_q  = n1_v;
+            n1_v_q2 = n1_v_q;
+            for i in 0..4 {
+                n1_p[i * 5+:5] = {1'b0, n1_b[i * 8+:4]} + {1'b0, n1_b[i * 8 + 4+:4]};
+            }
+            n1_r_q = {2'b0, n1_p[4:0]} + {2'b0, n1_p[9:5]} + {2'b0, n1_p[14:10]} + {2'b0, n1_p[19:15]};
+        }
+    }
+
+    // word under construction (before scrambling)
+    var w_data   : logic<64>;
+    var w_bypass : logic<8> ;
+    var w_advance: logic    ;
+    var w_init   : logic    ;
+    var w_valid  : logic    ;
+    var w_sync   : logic<4> ;
+    var w_start  : logic    ;
+
+    var s_data: logic<64>;
+    var lfsr  : logic<23>;
+    // the PHY's share of the scrambling, applied outside the block above (Gowin synthesis dropped the override
+    // when it was the last statement of the always_comb, r48: TS2 left scrambled by the fabric)
+    var w_bypass_eff: logic<8>;
+    assign w_bypass_eff = if PHY_SCRAMBLE == 1 ? 8'hFF : (if PHY_SCRAMBLE == 2 && w_sync == BH_CTRL ? 8'hFF : w_bypass);
+    inst scr: Usb3G2Scrambler (
+        i_clk               ,
+        i_rst               ,
+        i_valid  : w_valid  ,
+        i_advance: w_advance,
+        i_bypass : w_bypass_eff,
+        i_init   : w_init   ,
+        i_data   : w_data   ,
+        o_data   : s_data   ,
+        o_lfsr   : lfsr     ,
+    );
+
+    // ---------------------------------------------------------------- word construction (combinational)
+    var ts_sym: logic<8>;
+    assign ts_sym = case ts_mode {
+        1      : G2_TSEQ,
+        2      : G2_TS1,
+        default: G2_TS2,
+    };
+    always_comb {
+        var d14       : logic<8>;
+        var d15       : logic<8>;
+        var b14       : logic   ;
+        var b15       : logic   ;
+        d14        = 0;
+        d15        = 0;
+        b14        = 0;
+        b15        = 0;
+        w_data     = {G2_IDLE repeat 8};
+        w_bypass   = 0;
+        w_advance  = 1;
+        w_init     = 0;
+        w_valid    = !pause && kind != Kind::Off;
+        w_sync     = BH_CTRL;
+        w_start    = half == 0;
+        o_data_pop = 0;
+        case kind {
+            Kind::Ts: {
+                if half == 0 {
+                    // symbols 0-3 id, 4 = 00, 5 = cfg (TS1/TS2) or 00 (TSEQ), 6-7 id
+                    w_data   = {
+                        ts_sym, ts_sym, if ts_mode == 1 ? 8'h00 : i_ts_cfg, 8'h00, ts_sym, ts_sym, ts_sym, ts_sym
+                    };
+                    w_bypass = 8'b0000_0001;
+                } else {
+                    b14      = dc_use == 2;
+                    b15      = dc_use != 0;
+                    d14      = if !b14 ? ts_sym : (if dc_less1 ? G2_DC14_LESS1 : G2_DC14_LESS0);
+                    d15      = if !b15 ? ts_sym : (if dc_less1 ? G2_DC15_LESS1 : G2_DC15_LESS0);
+                    w_data   = {d15, d14, ts_sym, ts_sym, ts_sym, ts_sym, ts_sym, ts_sym};
+                    w_bypass = {b15, b14, 6'b0};
+                }
+            }
+            Kind::Sync: {
+                w_data   = {G2_SYNC1, G2_SYNC0, G2_SYNC1, G2_SYNC0, G2_SYNC1, G2_SYNC0, G2_SYNC1, G2_SYNC0};
+                w_bypass = 8'hFF;
+                w_init   = half == 1;
+            }
+            Kind::Skp: {
+                w_bypass  = 8'hFF;
+                w_advance = 0;
+                case half {
+                    0, 1   : w_data = {G2_SKP repeat 8};
+                    default: w_data = {
+                        lfsr[7:0], lfsr[15:8], {!lfsr[22], lfsr[22:16]}, G2_SKPEND, G2_SKP, G2_SKP, G2_SKP, G2_SKP
+                    };
+                }
+            }
+            Kind::Sds: {
+                w_data   = if half == 0 ?
+                    {G2_SDSB, G2_SDSB, G2_SDSB, G2_SDSB, G2_SDS, G2_SDS, G2_SDS, G2_SDS}
+                :
+                    {G2_SDSB repeat 8}
+                ;
+                w_bypass = 8'hFF;
+            }
+            Kind::Data: {
+                w_data     = i_data;
+                w_sync     = BH_DATA;
+                o_data_pop = !pause;
+            }
+            default: {
+                w_valid = 0;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- sequencing
+    var skp_due : logic;
+    var sync_due: logic;
+    assign skp_due  = skp_y >= 40;
+    assign sync_due = (ts_mode == 1 && sync_cnt == 16383) || (ts_mode != 1 && sync_cnt[4:0] == 31);
+
+    // popcount of the scrambled word for the DC balance
+    function ones8 (
+        d: input logic<8>,
+    ) -> logic<4> {
+        var n: logic<4>;
+        n = 0;
+        for i in 0..8 {
+            n = n + {3'b0, d[i]};
+        }
+        return n;
+    }
+
+    always_ff {
+        if_reset {
+            kind            = Kind::Off;
+            half            = 0;
+            pause           = 0;
+            ts_mode         = 0;
+            in_data         = 0;
+            blk_cnt         = 0;
+            skp_y           = 0;
+            sync_cnt        = 0;
+            started         = 0;
+            dcb             = 0;
+            n1_v            = 0;
+            n1_b            = 0;
+            dc_less1        = 0;
+            dc_use          = 0;
+            dc_choose       = 0;
+            o_tx_data       = 0;
+            o_tx_synchead   = 0;
+            o_tx_startblock = 0;
+            o_tx_datavalid  = 1;
+            o_ts_done       = 0;
+            o_sds_done      = 0;
+        } else {
+            var last      : logic; // last word of the block
+            var nk        : Kind ;
+            var block_end : logic;
+            o_ts_done  = 0;
+            o_sds_done = 0;
+            block_end  = 0;
+
+            // registered outputs: the scrambled word of this clock
+            o_tx_data       = s_data;
+            o_tx_synchead   = w_sync;
+            o_tx_startblock = w_start && w_valid;
+            o_tx_datavalid  = !pause;
+
+            // DC balance (TS blocks only; reset when data blocks start). Pipelined for timing: the ones of
+            // the word sent in the previous clock are counted per byte now (n1_b), summed over two more clocks
+            // (n1_p, n1_r_q), so the decision for symbols 14/15 misses the three most recent words (receivers ignore
+            // those symbols, the balance only has to be approximate)
+            n1_v = w_valid && kind == Kind::Ts;
+            for i in 0..8 {
+                n1_b[i * 4+:4] = ones8(o_tx_data[i * 8+:8]);
+            }
+            if n1_v_q2 {
+                // ones - zeros of the 64 bits = 2 * ones - 64; ones64 is 0..64
+                var n1 : logic<7> ;
+                var sum: logic<12>; // dcb + 512 (unsigned) + delta
+                n1  = n1_r_q;
+                sum = {1'b0, dcb} + 12'd512 + {5'b0, n1, 1'b0} - 12'd64;
+                if sum >= 1023 {
+                    dcb = 11'd1023 - 11'd512; // +511
+                } else if sum <= 1 {
+                    dcb = 11'd1 - 11'd512; // -511 (two's complement in 11 bits)
+                } else {
+                    dcb = sum[10:0] - 11'd512;
+                }
+            }
+            if kind == Kind::Data {
+                dcb = 0;
+            }
+            // decision for symbols 14/15 from the balance after the first half (registered: used in the second)
+            if kind == Kind::Ts && half == 0 && !pause {
+                var mag     : logic<10>; // |dcb|
+                dc_less1 = !dcb[10] && dcb != 0;
+                mag      = if dcb[10] ? (~dcb[9:0] + 1) : dcb[9:0];
+                dc_use   = if mag >: 31 ? 2 : (if mag >: 15 ? 1 : 0);
+            }
+
+            if pause {
+                pause = 0;
+            } else if kind == Kind::Off {
+                // start transmitting: block counters restart (PIPE 8.27: PHY buffers are empty after EI)
+                if i_mode != 0 {
+                    blk_cnt  = 0;
+                    skp_y    = 0;
+                    sync_cnt = 0;
+                    in_data  = 0;
+                    half     = 0;
+                    ts_mode  = i_mode;
+                    kind     = if i_mode == 4 ? Kind::Sds : Kind::Ts;
+                }
+            } else {
+                last = if kind == Kind::Skp ? half == 2 : half == 1;
+                if !last {
+                    half = half + 1;
+                } else {
+                    half      = 0;
+                    block_end = 1;
+                    // bookkeeping of the block that ends
+                    case kind {
+                        Kind::Ts: {
+                            o_ts_done = 1;
+                            sync_cnt  = sync_cnt + 1;
+                        }
+                        Kind::Sync: {
+                            sync_cnt = 0;
+                        }
+                        Kind::Sds: {
+                            o_sds_done = 1;
+                            in_data    = 1;
+                        }
+                        default: {}
+                    }
+                    if kind != Kind::Skp {
+                        skp_y = if skp_y == 63 ? 63 : skp_y + 1;
+                    } else {
+                        skp_y = skp_y - 40;
+                    }
+                    // next block
+                    if i_mode == 0 {
+                        nk      = Kind::Off;
+                        in_data = 0;
+                    } else if skp_due && kind != Kind::Skp {
+                        nk = Kind::Skp;
+                    } else if i_mode == 4 {
+                        nk = if in_data || kind == Kind::Sds ? Kind::Data : Kind::Sds;
+                    } else {
+                        // a mode change between TS types restarts the SYNC count
+                        if ts_mode != i_mode {
+                            sync_cnt = 0;
+                        }
+                        ts_mode = i_mode;
+                        nk      = if sync_due && kind == Kind::Ts ? Kind::Sync : Kind::Ts;
+                        in_data = 0;
+                    }
+                    kind = nk;
+                    // TxDataValid gap after every 16th block
+                    if nk != Kind::Off {
+                        blk_cnt = blk_cnt + 1;
+                        if blk_cnt == 15 {
+                            pause = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -32,11 +32,13 @@ proc ownphy_config {{own_default 1}} {
 }
 
 # the serdes.v copy (text in sv_var) and the source files that go with it
-proc ownphy_serdes {sv_var SRC_DIR RTL_DIR} {
+# lane: the quad lane the IP was generated for (its rxdet_result pin, DRP channel and addresses)
+# params: extra parameter assignments of usb3_softphy (e.g. ", .DET_ALWAYS(1)")
+proc ownphy_serdes {sv_var SRC_DIR RTL_DIR {lane 0} {params ""}} {
     global OWNPHY NOARB QCSR QCSR_ARGS OWNPHY_DIR
     upvar $sv_var sv
     if {$OWNPHY} {
-        if {[regsub {USB3_0_PHY_Top USB3_0_PHY_Top_inst \(} $sv "usb3_softphy USB3_0_PHY_Top_inst (\n    .serdes_rxdet_result_i(q0_fabric_ln0_rxdet_result)," sv] != 1} { error "OWNPHY: USB3_0_PHY_Top_inst not found" }
+        if {[regsub {USB3_0_PHY_Top USB3_0_PHY_Top_inst \(} $sv "usb3_softphy #(.LANE($lane)$params) USB3_0_PHY_Top_inst (\n    .serdes_rxdet_result_i(q0_fabric_ln${lane}_rxdet_result)," sv] != 1} { error "OWNPHY: USB3_0_PHY_Top_inst not found" }
         foreach f {usb3_phy_pkg usb3_phy_tx usb3_phy_rx usb3_phy_eb usb3_phy_ctl} {
             add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv]
         }
@@ -44,14 +46,18 @@ proc ownphy_serdes {sv_var SRC_DIR RTL_DIR} {
     }
     if {$NOARB} {
         set d "upar_arbiter_wrap_SerDes_Top_inst"
+        set n $lane
+        set a "[expr {24 * $n + 23}]:[expr {24 * $n}]"
+        set w "[expr {32 * $n + 31}]:[expr {32 * $n}]"
+        set b "[expr {8 * $n + 7}]:[expr {8 * $n}]"
         set direct [join [list \
             "input \[57:0\] XDRP_i;" "output \[33:0\] XDRP_o;" \
             "assign upar_rst = 1'b0;" "assign upar_bus_width_s = 1'b0;" \
-            "assign ${d}_drp_clk_o\[0\] = q0_fabric_cm_life_clk_o;" "assign ${d}_drp_resp_o\[0\] = 1'b0;" \
+            "assign ${d}_drp_clk_o\[$n\] = q0_fabric_cm_life_clk_o;" "assign ${d}_drp_resp_o\[$n\] = 1'b0;" \
             "quad_drp_mux u_quad_drp_mux (.clk(q0_fabric_cm_life_clk_o)," \
-            "    .p_wren(${d}_drp_wren_i\[0\]), .p_rden(${d}_drp_rden_i\[0\]), .p_addr(${d}_drp_addr_i\[23:0\])," \
-            "    .p_wrdata(${d}_drp_wrdata_i\[31:0\]), .p_strb(${d}_drp_strb_i\[7:0\]), .p_ready(${d}_drp_ready_o\[0\])," \
-            "    .p_rdvld(${d}_drp_rdvld_o\[0\]), .p_rddata(${d}_drp_rddata_o\[31:0\])," \
+            "    .p_wren(${d}_drp_wren_i\[$n\]), .p_rden(${d}_drp_rden_i\[$n\]), .p_addr(${d}_drp_addr_i\[$a\])," \
+            "    .p_wrdata(${d}_drp_wrdata_i\[$w\]), .p_strb(${d}_drp_strb_i\[$b\]), .p_ready(${d}_drp_ready_o\[$n\])," \
+            "    .p_rdvld(${d}_drp_rdvld_o\[$n\]), .p_rddata(${d}_drp_rddata_o\[$w\])," \
             "    .x_req(XDRP_i\[57\]), .x_wr(XDRP_i\[56\]), .x_addr(XDRP_i\[55:32\]), .x_wdata(XDRP_i\[31:0\])," \
             "    .x_done(XDRP_o\[32\]), .x_rdata(XDRP_o\[31:0\]), .init_done(XDRP_o\[33\])," \
             "    .wren(upar_wren_s), .rden(upar_rden_s), .addr(upar_addr_s), .wrdata(upar_wrdata_s), .strb(upar_strb_s)," \

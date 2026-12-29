@@ -6,9 +6,12 @@
 # S12: IPAGothic 12 px (thin, made for small sizes), B16 / B24: Noto Sans
 # CJK JP Bold 16 / 24 px (headings). IPAGothic loses stems of Latin
 # letters at 12 px (M, N, W...), so the ASCII of S12 comes from the X11
-# bitmap font 6x12 (same advance and baseline).
+# bitmap font 6x12 (same advance and baseline), and thresholding breaks
+# dense kanji (籍, 駆...), so the rest comes from the X11 bitmap font
+# 12x13ja (made for 12 px; its kana are thinner than IPAGothic's, so only
+# the kanji, and not 槽 or 駆, filled in at 12 px).
 from PIL import Image, ImageDraw, ImageFont, PcfFontFile
-import gzip, io, os, tempfile
+import gzip, io, os, struct, tempfile
 
 TEXT = """
 超エレキ万博 ELEKI EXPO 2026 先進テクノロジの祭典 エンジニアを技術で癒す！
@@ -21,6 +24,9 @@ TEXT = """
 ×→①②③④⑤えかきくけさじずせそだてにはへべみむめもらるれケダッドハバビヘメモ一上下信値像光全切列力受号同回壊変大宛届振捨換明映書替最枚査桁検残気消物画目素絵置行表裏見解説路転込返送速道部面並仕保存様高周滅違重
 ゲームをえらぶ シューティング 落ちものパズル ブロックくずし 宇宙人げきたい ボタンでゲーム開始 決定 選択 十字 ハイスコア ゲーム終了 デモをえらぶ デモへ 戻る 左右 切替 超エレキ万博 時計 花火 焚き火とろうそく 夜の滝 オーロラ 雷雨 砂時計 文字の雨 ラバランプ 蛍 ライフゲーム フラクタル 噴水ショー 水槽 しくみ解説
 ⑥⑦ GMTで省資源 16枚構成で比べると ソフト 表示の速さ 転置はGMTが肩代わり 回路が小さく速くなる 速さ 1/60秒のあいだに テレビ パネル 回/秒 カメラで撮っても ちらつきにくい LAN 1000Mbpsを 125MHzで1バイトずつ 帯域の約3割で足りる OPTIONS 最初から L1・R1 長押し 早送り
+、〜おぜひよァセナピホミ両丸内処判別動各品声売学寄延態整新案模横浜状理生発研種究立筆籍者自色製規設証読調販遅音駆
+お隣さんのご紹介 勝手に応援中 お弁当 絶賛販売中 ※イメージ ごはん からあげ 卵焼き ブロッコリー ウインナー 焼菓子・飲み物 お茶 水 お取り置き できます！ 電子レンジ レンジご利用ください チン！ LEDでは温まりません おなかが満ちたら CQ出版ブースへ
+CPUトレース 自作RISC-Vの 全命令を見える化 構成 トレース形式 差動1ペア 25Kで解読 見えるもの バグ発見 となりで動作中 20K 送信 25K 受信 RVTエンコーダ 8b10b 送信 解読・統計 表示CPU→HDMI RVT形式 1命令 約1バイト PC+命令語 命令語のみ 約1B I 命令 J 飛び先 T 例外 S 同期 PCは飛んだ時だけ 1レーン クロック線なし 受信側で復元 371MHz 4相で オーバーサンプル USB-Cケーブルで ハードウェアで 毎秒約500万命令 復号率 描画も自作 MIPS 60秒 命令ミックス トラップ タイマ割込 ページフォルト ホットスポット Linuxが実機で だけ落ちる 落ちる直前の命令を トリガで捕獲 正 実 命令語が化けていた 原因はDDR3読出 修正後 起動
 """
 
 FONTS = [
@@ -37,6 +43,52 @@ def x11_font(path):
         return ImageFont.load(os.path.join(d, "f.pil"))
 
 
+def pcf_unicode(path):
+    """{char: (image, ascent)} of a Unicode-encoded X11 .pcf.gz bitmap font
+    (PIL reads only 8-bit ones)"""
+    d = gzip.open(path).read()
+    toc = {}
+    for i in range(struct.unpack_from("<I", d, 4)[0]):
+        typ, _, _, off = struct.unpack_from("<IIII", d, 8 + i * 16)
+        toc[typ] = off
+
+    def table(typ):
+        off = toc[typ]
+        fmt = struct.unpack_from("<I", d, off)[0]
+        return off + 4, fmt, ">" if fmt & 4 else "<"
+
+    off, fmt, e = table(4)  # metrics: lsb, rsb, width, ascent, descent
+    if fmt & 0x100:
+        n = struct.unpack_from(e + "H", d, off)[0]
+        met = [[b - 0x80 for b in d[off + 2 + i * 5:off + 7 + i * 5]] for i in range(n)]
+    else:
+        n = struct.unpack_from(e + "I", d, off)[0]
+        met = [struct.unpack_from(e + "5h", d, off + 4 + i * 12) for i in range(n)]
+    off, fmt, e = table(8)  # bitmaps
+    n = struct.unpack_from(e + "I", d, off)[0]
+    offs = struct.unpack_from(e + "%dI" % n, d, off + 4)
+    pad, msbit, data = 1 << (fmt & 3), fmt & 8, off + 4 + n * 4 + 16
+    off, fmt, e = table(32)  # encodings
+    b2lo, b2hi, b1lo, b1hi, _ = struct.unpack_from(e + "5H", d, off)
+    out = {}
+    for b1 in range(b1lo, b1hi + 1):
+        for b2 in range(b2lo, b2hi + 1):
+            gi = struct.unpack_from(e + "H", d, off + 10 + ((b1 - b1lo) * (b2hi - b2lo + 1) + b2 - b2lo) * 2)[0]
+            if gi == 0xFFFF:
+                continue
+            lsb, rsb, wid, asc, desc = met[gi]
+            stride = ((rsb - lsb + 7) // 8 + pad - 1) // pad * pad
+            im = Image.new("L", (max(wid, 1), max(asc + desc, 1)), 0)
+            for y in range(asc + desc):
+                for x in range(rsb - lsb):
+                    byte = d[data + offs[gi] + y * stride + x // 8]
+                    if (byte >> (7 - x % 8) if msbit else byte >> (x % 8)) & 1 and 0 <= lsb + x < wid:
+                        im.putpixel((lsb + x, y), 255)
+            out[chr(b1 << 8 | b2)] = (im, asc)
+    return out
+
+
+KANJI_S12 = pcf_unicode("/usr/share/fonts/X11/misc/12x13ja.pcf.gz")
 ASCII_S12 = x11_font("/usr/share/fonts/X11/misc/6x12-ISO8859-1.pcf.gz")
 
 chars = sorted(set(chr(c) for c in range(32, 127)) | set(TEXT) - set("\n"))
@@ -62,12 +114,23 @@ for name, path, size, index, thr in FONTS:
             adv = w = 6
             im = Image.new("L", (w + 4, h), 0)
             ImageDraw.Draw(im).text((0, 0), ch, font=ASCII_S12, fill=255)
+        elif name == "S12" and "\u4e00" <= ch <= "\u9fff" and ch in KANJI_S12 and ch not in "槽駆":
+            g, gasc = KANJI_S12[ch]
+            adv = w = g.width
+            im = Image.new("L", (w + 4, h + 2), 0)
+            im.paste(g, (0, asc - gasc))
         else:
             adv = round(f.getlength(ch))
             w = max(adv, 1)
             im = Image.new("L", (w + 4, h), 0)
             ImageDraw.Draw(im).text((0, 0), ch, font=f, fill=255)
-        im = im.point(lambda v: 255 if v > thr else 0)
+        # 110 fills the strokes of dense kanji in at 16 px, and 160 thins
+        # the rest (①②...)
+        cut = 160 if name == "B16" and "\u4e00" <= ch <= "\u9fff" else thr
+        # the thin rings of ①②... break up unless cut low
+        if "\u2460" <= ch <= "\u2473":
+            cut = {"B16": 40, "S12": 70}.get(name, thr)
+        im = im.point(lambda v: 255 if v > cut else 0)
         bbox = im.getbbox()
         if bbox and bbox[2] > w:
             w = min(bbox[2], 32)

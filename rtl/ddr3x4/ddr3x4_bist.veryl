@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+//
+// Ddr3x4Bist: memory test on the user port of Ddr3x4Ctrl (pclk domain).
+//
+// On i_start: i_mode bit 0 = write pass, bit 1 = read / compare pass, over
+// 2^i_log2 bursts from i_base (sequential burst addresses, wrapping in the
+// address space). The data is a pseudo-random stream (four xorshift32
+// lanes seeded from i_seed), advanced once per burst, so the read pass
+// regenerates exactly what the write pass sent when the seed is the same.
+// Both passes go at the full request rate (one burst per pclk when the
+// controller takes it), so the cycle counts give the bandwidth.
+//
+// Results (held until the next start):
+//   o_err_cnt   bursts that differ
+//   o_err_addr  first differing burst (all ones if none)
+//   o_err_bits  OR of (read ^ expected) over the run: bit 16 b + i = DQ i in beat b
+//   o_cap       the first burst read in the run (raw, for calibration)
+//   o_wr_cyc / o_rd_cyc  cycles of the two passes (the read pass ends with the last data)
+pub module Ddr3x4Bist #(
+    param ADDR_BITS: u32 = 24,
+) (
+    i_clk: input clock,
+    i_rst: input logic,
+
+    i_start: input logic           , // pulse
+    i_mode : input logic<2>        ,
+    i_log2 : input logic<5>        ,
+    i_base : input logic<ADDR_BITS>,
+    i_seed : input logic<8>        ,
+
+    o_busy    : output logic           ,
+    o_done_cnt: output logic<4>        ,
+    o_err_cnt : output logic<32>       ,
+    o_err_addr: output logic<ADDR_BITS>,
+    o_err_bits: output logic<128>      ,
+    o_cap     : output logic<128>      ,
+    o_wr_cyc  : output logic<32>       ,
+    o_rd_cyc  : output logic<32>       ,
+
+    // to Ddr3x4Ctrl
+    o_req_valid: output logic           ,
+    i_req_ready: input  logic           ,
+    o_req_we   : output logic           ,
+    o_req_addr : output logic<ADDR_BITS>,
+    o_req_wdata: output logic<128>      ,
+    i_rd_valid : input  logic           ,
+    i_rd_data  : input  logic<128>      ,
+) {
+    function xs32 (
+        x: input logic<32>,
+    ) -> logic<32> {
+        var y: logic<32>;
+        y = x ^ (x << 13);
+        y = y ^ (y >> 17);
+        y = y ^ (y << 5);
+        return y;
+    }
+    function seed128 (
+        s: input logic<8>,
+    ) -> logic<128> {
+        return {
+            32'h9E37_79B9 ^ {24'd0, s}, 32'h85EB_CA6B ^ {16'd0, s, 8'd0}, 32'hC2B2_AE35 ^ {8'd0, s, 16'd0},
+            32'h27D4_EB2F ^ {s, 24'd0}
+        };
+    }
+    function step128 (
+        x: input logic<128>,
+    ) -> logic<128> {
+        return {xs32(x[127:96]), xs32(x[95:64]), xs32(x[63:32]), xs32(x[31:0])};
+    }
+
+    enum State: logic<2> {
+        IDLE,
+        WRITE,
+        READ,
+        DRAIN,
+    }
+    var state  : State           ;
+    var mode   : logic<2>        ;
+    var last   : logic<ADDR_BITS>; // count - 1
+    var n_req  : logic<ADDR_BITS>;
+    var n_rsp  : logic<ADDR_BITS>;
+    var base   : logic<ADDR_BITS>;
+    var seed   : logic<8>        ;
+    var wgen   : logic<128>      ;
+    var rgen   : logic<128>      ;
+    var first  : logic           ;
+    var timeout: logic<24>       ;
+    var r1_v   : logic           ;
+    var r1_d   : logic<128>      ;
+    var r1_e   : logic<128>      ;
+    var r1_n   : logic<ADDR_BITS>;
+    var r1_last: logic           ;
+    var r2_v   : logic           ;
+    var r2_x   : logic<128>      ;
+    var r2_n   : logic<ADDR_BITS>;
+    var r2_last: logic           ;
+
+    assign o_busy      = state != State::IDLE;
+    assign o_req_we    = state == State::WRITE;
+    assign o_req_valid = state == State::WRITE || state == State::READ;
+    assign o_req_addr  = base + n_req;
+    assign o_req_wdata = wgen;
+
+    let take: logic = o_req_valid && i_req_ready;
+
+    always_ff {
+        if i_rst {
+            state      = State::IDLE;
+            mode       = 2'd0;
+            last       = 0;
+            n_req      = 0;
+            n_rsp      = 0;
+            base       = 0;
+            seed       = 8'd0;
+            wgen       = 128'd0;
+            rgen       = 128'd0;
+            first      = 1'b0;
+            timeout    = 24'd0;
+            r1_v       = 1'b0;
+            r2_v       = 1'b0;
+            o_done_cnt = 4'd0;
+            o_err_cnt  = 32'd0;
+            o_err_addr = '1;
+            o_err_bits = 128'd0;
+            o_cap      = 128'd0;
+            o_wr_cyc   = 32'd0;
+            o_rd_cyc   = 32'd0;
+        } else {
+            case state {
+                State::IDLE: {
+                    if i_start {
+                        mode       = i_mode;
+                        last       = ((1 as ADDR_BITS) << i_log2) - 1;
+                        base       = i_base;
+                        seed       = i_seed;
+                        wgen       = seed128(i_seed);
+                        rgen       = seed128(i_seed);
+                        n_req      = 0;
+                        n_rsp      = 0;
+                        first      = 1'b1;
+                        timeout    = 24'd0;
+                        o_err_cnt  = 32'd0;
+                        o_err_addr = '1;
+                        o_err_bits = 128'd0;
+                        o_wr_cyc   = 32'd0;
+                        o_rd_cyc   = 32'd0;
+                        state      = if i_mode[0] ? State::WRITE : if i_mode[1] ? State::READ : State::IDLE;
+                    }
+                }
+                State::WRITE: {
+                    o_wr_cyc = o_wr_cyc + 32'd1;
+                    if take {
+                        wgen = step128(wgen);
+                        if n_req == last {
+                            n_req = 0;
+                            if mode[1] {
+                                state = State::READ;
+                            } else {
+                                state      = State::IDLE;
+                                o_done_cnt = o_done_cnt + 4'd1;
+                            }
+                        } else {
+                            n_req = n_req + 1;
+                        }
+                    }
+                }
+                State::READ: {
+                    o_rd_cyc = o_rd_cyc + 32'd1;
+                    if take {
+                        if n_req == last {
+                            state = State::DRAIN;
+                        } else {
+                            n_req = n_req + 1;
+                        }
+                    }
+                }
+                State::DRAIN: {
+                    o_rd_cyc = o_rd_cyc + 32'd1;
+                    timeout  = timeout + 24'd1;
+                    if timeout == '1 {
+                        state      = State::IDLE;
+                        o_done_cnt = o_done_cnt + 4'd1;
+                    }
+                }
+                default: {
+                    state = State::IDLE;
+                }
+            }
+            // read data: compare one cycle after it arrives, account a cycle later
+            r1_v = 1'b0;
+            if i_rd_valid && (state == State::READ || state == State::DRAIN) {
+                r1_v    = 1'b1;
+                r1_d    = i_rd_data;
+                r1_e    = rgen;
+                r1_n    = base + n_rsp;
+                r1_last = n_rsp == last;
+                rgen    = step128(rgen);
+                n_rsp   = n_rsp + 1;
+            }
+            r2_v    = r1_v;
+            r2_x    = r1_d ^ r1_e;
+            r2_n    = r1_n;
+            r2_last = r1_last;
+            if r1_v && first {
+                o_cap = r1_d;
+                first = 1'b0;
+            }
+            if r2_v {
+                if r2_x != 128'd0 {
+                    o_err_cnt  = o_err_cnt + 32'd1;
+                    o_err_bits = o_err_bits | r2_x;
+                    if o_err_addr == '1 {
+                        o_err_addr = r2_n;
+                    }
+                }
+                if r2_last && state == State::DRAIN {
+                    state      = State::IDLE;
+                    o_done_cnt = o_done_cnt + 4'd1;
+                }
+            }
+        }
+    }
+}
