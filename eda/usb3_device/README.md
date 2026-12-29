@@ -45,5 +45,19 @@ make TARGET=slogic32u3 OWNPHY=1 LANE=3 LA=1     # the 32-channel logic analyzer 
   (`-a`..`-d`, `-T`). 2026-12-24: pclk 124.2 MHz (-0.05 ns on one USB setup path), sclk 112.8 MHz, logic 31 %;
   `la_stream -T` 24 of 24 PASS (100 MS/s x 32 ch, 200 x 16, 400 x 8, 800 x 4: 400.6 MB/s), the Pico's 125 kHz PWM on
   CH24..31 reads period 6400 samples at 800 MS/s and duty (k + 1) / 9 on CH24 + k.
+- `LA=1 LA_DDR=1`: the board's DDR3 (256 MiB, Samsung K4B2G1646F x16) behind the group FIFOs, so a capture rate above
+  the USB rate keeps going until the memory fills (`make TARGET=slogic32u3 OWNPHY=1 LANE=3 LA=1 LA_DDR=1`). The
+  controller is our own (`rtl/ddr3x4`, `../slogic32u3_ddr3/src/slogic32u3/ddr3x4_sys.v`, CK 405 MHz from the internal
+  oscillator); `rtl/la` LaDdrBuf keeps one ring per group (the 256 MiB split 1 / 2 / 4 ways by the enabled groups).
+  The memory is off after loading; calibrate it and turn it on over USB, then capture as usual:
+  ```
+  python3 ../slogic32u3_ddr3/host/ddr3x4.py --usb cal                    # read eye, latency, write offsets -> host/ddr3x4_cal.json
+  python3 ../slogic32u3_ddr3/host/ddr3x4.py --usb mem on                 # apply the calibration, LaCore register 0x30 = 1
+  ../slogic16u3_la/host/la_stream ...                                    # as without the memory (mem off: the BSRAM FIFOs only)
+  ```
+  2026-12-25: `la_stream -T` 24 of 24 PASS with and without the memory; 800 MB/s in total (8 ch x 800 MS/s,
+  16 ch x 400 MS/s, 32 ch x 200 MS/s) for 0.6 s (until the 256 MiB are full) with no data errors. Above about 1 GB/s in
+  total the DDR3 bandwidth runs out and the capture overflows. The DDR3 alone: 256 MiB with 0 errors, 1.56 GB/s
+  (`../slogic32u3_ddr3/README.md`).
 - Diagnostics used in the bring-up (`FMEAS`, `CLK_HUNT`, `SSC_MON`, `REFMON`, `P9_*`, `GPIO_REF`, `DRV_PINS`,
   `DDR_HIGH`, `FFE`, `REF_MHZ` pPfN entries): see `Makefile` / `project.tcl`.
