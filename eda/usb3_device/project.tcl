@@ -94,8 +94,11 @@ if {$GEN2 && [info exists ::env(G2_FABRIC_SCR)] && $::env(G2_FABRIC_SCR) eq "1"}
 set DUAL [expr {[info exists ::env(DUAL)] && $::env(DUAL) eq "1"}]
 if {$DUAL} {
     if {!$OWNPHY || $LANE ne "3" || $GEN2} { error "DUAL=1 needs OWNPHY=1 LANE=3 (and not GEN2=1)" }
+    # (DDR_NO_BIST: no DDR3 test engine, for area - the calibration (host ddr3x4.py --usb cal) then cannot run;
+    # G2ONLY=1 has the room for it: G2ONLY sets DDR_BIST=1 unless DDR_BIST=0 is given)
+    set ddr_bist [expr {[info exists ::env(DDR_BIST)] && $::env(DDR_BIST) ne "" ? $::env(DDR_BIST) eq "1" : [info exists ::env(G2ONLY)] && $::env(G2ONLY) eq "1"}]
+    if {!$ddr_bist} { append defs "`define DDR_NO_BIST\n" }
     append defs "`define DUAL_PHY
-`define DDR_NO_BIST
 `define G2_LFPS_BYPASS [expr {[info exists ::env(G2_LFPS_BYPASS)] && $::env(G2_LFPS_BYPASS) eq "1"}]
 "
     append defs "`define G2_RXDET_ASSUME_US [expr {[info exists ::env(G2_RXDET_ASSUME_US)] && $::env(G2_RXDET_ASSUME_US) ne "" ? $::env(G2_RXDET_ASSUME_US) : 0}]

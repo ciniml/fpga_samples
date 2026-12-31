@@ -23,6 +23,9 @@
  * stay put, nothing else reads them), which keeps the FIFO read data ->
  * round robin -> header path in one clock.
  *
+ * W2 = 1: a beat goes out in one clock as two words (o_two: o_tdata_hi is
+ * the word after o_tdata); the header and nothing else is a single word.
+ *
  * An event (LaTrig, i_ev rising; i_ev_data stable while i_ev is high) goes
  * out first, between blocks, as a TRIG block of NEVB = 1 + NG / 2 beats
  * (position, then a 32-bit count per group; a disabled group's count is stale).
@@ -34,21 +37,24 @@ module LaFramer #(
     param LW     : u32 = 12                , // level width
     param SW     : u32 = if NG >: 2 ? 2 : 1, // stream index width
     param NEVB   : u32 = 1 + NG / 2        , // beats of the event block
+    param W2     : bit = 0                 , // two words a clock (a beat at a time)
 ) (
-    i_clk    : input  clock                ,
-    i_rst    : input  reset                ,
-    i_tvalid : input  logic<NG>            ,
-    i_tdata  : input  logic<NG, 64>        ,
-    i_tuser  : input  logic<NG>            ,
-    o_tready : output logic<NG>            ,
-    i_level  : input  logic<LW>        [NG],
-    i_ev     : input  logic                , // trigger event (level, synchronised)
-    i_ev_data: input  logic<NEVB * 64>     , //   its beats (low first)
-    i_capid  : input  logic<8>             ,
-    o_tvalid : output logic                ,
-    o_tdata  : output logic<32>            ,
-    o_tlast  : output logic                ,
-    i_tready : input  logic                ,
+    i_clk     : input  clock                ,
+    i_rst     : input  reset                ,
+    i_tvalid  : input  logic<NG>            ,
+    i_tdata   : input  logic<NG, 64>        ,
+    i_tuser   : input  logic<NG>            ,
+    o_tready  : output logic<NG>            ,
+    i_level   : input  logic<LW>        [NG],
+    i_ev      : input  logic                , // trigger event (level, synchronised)
+    i_ev_data : input  logic<NEVB * 64>     , //   its beats (low first)
+    i_capid   : input  logic<8>             ,
+    o_tvalid  : output logic                ,
+    o_tdata   : output logic<32>            ,
+    o_tdata_hi: output logic<32>            , // W2: the second word (o_two)
+    o_two     : output logic                , // W2: o_tdata_hi is valid too
+    o_tlast   : output logic                ,
+    i_tready  : input  logic                ,
 ) {
     import la_pkg::*;
 
@@ -108,7 +114,7 @@ module LaFramer #(
     let out_free: logic = !o_tvalid || i_tready;
     always_comb {
         for s in 0..NG {
-            o_tready[s] = state == State::Hi && cur == s && out_free && !evb;
+            o_tready[s] = (if W2 ? state == State::Lo : state == State::Hi) && cur == s && out_free && !evb;
         }
     }
 
@@ -123,11 +129,13 @@ module LaFramer #(
                 seq[s] = 0;
                 tmo[s] = 0;
             }
-            evb      = 0;
-            evs      = 0;
-            o_tvalid = 0;
-            o_tdata  = 0;
-            o_tlast  = 0;
+            evb        = 0;
+            evs        = 0;
+            o_tvalid   = 0;
+            o_tdata    = 0;
+            o_tdata_hi = 0;
+            o_two      = 0;
+            o_tlast    = 0;
         } else {
             if o_tvalid && i_tready {
                 o_tvalid = 0;
@@ -183,6 +191,7 @@ module LaFramer #(
                     if out_free {
                         o_tvalid = 1;
                         o_tdata  = hdr;
+                        o_two    = 0;
                         o_tlast  = 0;
                         state    = State::Lo;
                     }
@@ -191,8 +200,16 @@ module LaFramer #(
                     if out_free && (evb || i_tvalid[cur]) {
                         o_tvalid = 1;
                         o_tdata  = cdat[31:0];
-                        o_tlast  = 0;
-                        state    = State::Hi;
+                        if W2 {
+                            o_tdata_hi = cdat[63:32];
+                            o_two      = 1;
+                            o_tlast    = n == 1;
+                            n          = n - 1;
+                            state      = if n == 1 ? State::Gap : State::Lo;
+                        } else {
+                            o_tlast = 0;
+                            state   = State::Hi;
+                        }
                     }
                 }
                 State::Hi: {

@@ -900,16 +900,18 @@ module top (
         else if (prbs_mode && epw_ready && epw_two_ok) begin prbs_s <= prbs_s2; prbs_w <= prbs15_word(prbs_s2); prbs_w2 <= prbs15_word(prbs_s3); end
         else if (prbs_mode && epw_ready) begin prbs_s <= prbs_s1; prbs_w <= prbs15_word(prbs_s1); prbs_w2 <= prbs15_word(prbs_s2); end
     end
-    assign epw_hi  = prbs_w2;
-    assign epw_two = prbs_mode && prbs_mode_d;   // (the LA stream: one word a clock)
 `ifdef SLOGIC_LA
-    // EP1 IN word input: the logic analyzer stream, or the PRBS source while the vendor register is 1
-    wire la_dw_valid; wire [31:0] la_dw_data; wire la_dw_ready = epw_ready && !prbs_mode;
+    // EP1 IN word input: the logic analyzer stream (two words a clock), or the PRBS source while the vendor register is 1
+    wire la_dw_valid, la_dw_two; wire [31:0] la_dw_data, la_dw_hi; wire la_dw_ready = epw_ready && !prbs_mode;
     assign epw_valid   = prbs_mode ? prbs_mode_d : la_dw_valid;
     assign epw_data    = prbs_mode ? prbs_w : la_dw_data;
+    assign epw_hi      = prbs_mode ? prbs_w2 : la_dw_hi;
+    assign epw_two     = prbs_mode ? prbs_mode_d : la_dw_two;
 `else
     assign epw_valid   = prbs_mode && prbs_mode_d;   // (not in the clock that restarts it)
     assign epw_data    = prbs_w;
+    assign epw_hi      = prbs_w2;
+    assign epw_two     = prbs_mode && prbs_mode_d;
 `endif
 `ifdef DUAL_PHY
     // EP1 OUT -> IN loopback through a 2-entry register queue (the direct connection closes a long path from the
@@ -940,7 +942,8 @@ module top (
     // ---------------------------------------------------------------- logic analyzer (src/slogic32u3/la_s32.v)
     la_s32 u_la (.pclk(uclk), .prst(urst), .la_ch(la_ch), .vref_pwm(vref_pwm),
         .reg_wr(reg_wr), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata),
-        .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready), .active(), .s_lock(), .srst()
+        .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready),
+        .dw_two(la_dw_two), .dw_hi(la_dw_hi), .dw_two_ok(epw_two_ok), .active(), .s_lock(), .srst()
 `ifdef LA_DDR
         , .osc(osc), .ddr_addr(ddr_addr), .ddr_ba(ddr_ba), .ddr_cs_n(ddr_cs_n), .ddr_ras_n(ddr_ras_n), .ddr_cas_n(ddr_cas_n),
         .ddr_we_n(ddr_we_n), .ddr_ck(ddr_ck), .ddr_cke(ddr_cke), .ddr_odt(ddr_odt), .ddr_reset_n(ddr_reset_n),

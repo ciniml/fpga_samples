@@ -36,3 +36,17 @@ module la_core_test4_ddr;
     la_core_test_body #(.RUN(1), .NG(4), .DDR(1)) body();
 endmodule
 }}}
+
+#[test(la_core_test4_w2)]
+embed (inline) sv{{{
+module la_core_test4_w2;
+    la_core_test_body #(.RUN(1), .NG(4), .W2(1)) body();
+endmodule
+}}}
+
+#[test(la_core_test4_ddr_w2)]
+embed (inline) sv{{{
+module la_core_test4_ddr_w2;
+    la_core_test_body #(.RUN(1), .NG(4), .DDR(1), .W2(1)) body();
+endmodule
+}}}

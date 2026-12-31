@@ -9,7 +9,7 @@
 //   Threshold: F15's PWM is inverted and filtered on the board into the bank VREFs (VREF ~ 3.3 V x (1 - d),
 //   threshold ~ 6.6 V x (1 - d): 2026-12-24 against sigrok), so LaCore's PWM goes out inverted: register 0x10
 //   then means threshold ~ 6.6 V x duty, as on the SLogic16U3.
-//   Stream (32 bits, pclk) through a 2-entry register slice to Usb3Device's word input.
+//   Stream (two 32-bit words a clock, pclk) through a 4-word queue to Usb3Device's word input.
 //   LA_DDR: LaCore DDR = 1, the group streams through the board's DDR3 (256 MiB; ../slogic32u3_ddr3 ddr3x4_sys.v,
 //   CK 405 MHz from the internal oscillator). Vendor registers: 0x40 W op word [15:0], 0x41 W op word [30:16]
 //   and go (ddr3x4_sys.v operations, host/ddr3x4.py --usb), 0x42 W status word index (0..12); R 0x40..0x4F
@@ -28,6 +28,9 @@ module la_s32 (
     output wire        dw_valid,
     output wire [31:0] dw_data,
     input  wire        dw_ready,
+    output wire        dw_two,      // dw_hi is the word after dw_data (Usb3Device i_txw_two)
+    output wire [31:0] dw_hi,
+    input  wire        dw_two_ok,   // the device takes both words when ready (o_txw_two)
     output wire        active,
     output wire        s_lock,
     output wire        srst
@@ -84,7 +87,7 @@ module la_s32 (
     end
 
     // ---------------------------------------------------------------- core
-    wire la_tvalid, la_tready, la_tlast; wire [31:0] la_tdata;
+    wire la_tvalid, la_tready, la_tlast, la_two; wire [31:0] la_tdata, la_tdata_hi;
     reg [2:0] slock_s = 3'd0;
     always @(posedge pclk) slock_s <= {slock_s[1:0], !srst};
     wire la_pwm;
@@ -139,14 +142,14 @@ module la_s32 (
     wire [127:0] md_data = 128'd0;
     wire mem_en, mq_valid, mq_we; wire [23:0] mq_addr; wire [127:0] mq_wdata;
 `endif
-    LaCore #(.NG(4), .FIFO_AW(11), .BLK(256), .TIMEOUT(`LA_TIMEOUT)
+    LaCore #(.NG(4), .FIFO_AW(11), .BLK(256), .TIMEOUT(`LA_TIMEOUT), .W2(1'b1)
 `ifdef LA_DDR
         , .DDR(1'b1), .ABITS(24)
 `endif
     ) u_la (
         .i_uclk(pclk), .i_urst(prst),
         .i_reg_wr(reg_wr), .i_reg_addr(reg_addr), .i_reg_wdata(reg_wdata), .o_reg_rdata(la_rdata),
-        .o_tvalid(la_tvalid), .o_tdata(la_tdata), .o_tlast(la_tlast), .i_tready(la_tready),
+        .o_tvalid(la_tvalid), .o_tdata(la_tdata), .o_tdata_hi(la_tdata_hi), .o_two(la_two), .o_tlast(la_tlast), .i_tready(la_tready),
         .o_pwm(la_pwm), .o_active(active), .i_salive(slock_s[2]),
         .i_sclk(sclk), .i_srst(srst), .i_raw(raw), .i_ck(ck),
         .i_dclk(dclk), .i_drst(drst), .i_mready(d_ready), .o_mreq_valid(mq_valid), .i_mreq_ready(mq_ready),
@@ -154,20 +157,32 @@ module la_s32 (
         .o_mem_en(mem_en));
     assign vref_pwm = ~la_pwm;
 
-    // register slice (2 entries): Usb3Device's ready does not run through LaFramer into the FIFO pointers
-    reg sk_v = 1'b0, sk2_v = 1'b0; reg [31:0] sk_d = 32'd0, sk2_d = 32'd0;
-    wire sk_up = la_tvalid && !sk2_v;
-    assign la_tready = !sk2_v;
-    assign dw_valid = sk_v;
-    assign dw_data = sk_d;
+    // word queue (4 words): LaCore gives a beat (two words) or a header word a clock, Usb3Device takes two
+    // words or one (o_txw_two: only at an even word of its buffer). LaCore's ready is the registered fill
+    // (room for two), so the device's ready does not run through LaFramer into the FIFO pointers.
+    reg [31:0] wq0 = 32'd0, wq1 = 32'd0, wq2 = 32'd0, wq3 = 32'd0;   // (registers: two writes a clock)
+    reg [1:0] wq_rp = 2'd0, wq_wp = 2'd0; reg [2:0] wq_n = 3'd0;
+    wire wq_push = la_tvalid && la_tready;
+    wire [1:0] wq_pn = !wq_push ? 2'd0 : la_two ? 2'd2 : 2'd1;
+    wire wq_pop = dw_valid && dw_ready;
+    wire [1:0] wq_qn = !wq_pop ? 2'd0 : (dw_two && dw_two_ok) ? 2'd2 : 2'd1;
+    assign la_tready = wq_n <= 3'd2;
+    assign dw_valid = wq_n != 3'd0;
+    assign dw_two = wq_n >= 3'd2;
+    wire [1:0] wq_rp1 = wq_rp + 2'd1, wq_wp1 = wq_wp + 2'd1;
+    assign dw_data = wq_rp == 2'd0 ? wq0 : wq_rp == 2'd1 ? wq1 : wq_rp == 2'd2 ? wq2 : wq3;
+    assign dw_hi = wq_rp1 == 2'd0 ? wq0 : wq_rp1 == 2'd1 ? wq1 : wq_rp1 == 2'd2 ? wq2 : wq3;
     always @(posedge pclk) begin
+        if (wq_push && wq_wp == 2'd0) wq0 <= la_tdata; else if (wq_push && la_two && wq_wp1 == 2'd0) wq0 <= la_tdata_hi;
+        if (wq_push && wq_wp == 2'd1) wq1 <= la_tdata; else if (wq_push && la_two && wq_wp1 == 2'd1) wq1 <= la_tdata_hi;
+        if (wq_push && wq_wp == 2'd2) wq2 <= la_tdata; else if (wq_push && la_two && wq_wp1 == 2'd2) wq2 <= la_tdata_hi;
+        if (wq_push && wq_wp == 2'd3) wq3 <= la_tdata; else if (wq_push && la_two && wq_wp1 == 2'd3) wq3 <= la_tdata_hi;
         if (prst) begin
-            sk_v <= 1'b0; sk2_v <= 1'b0;
-        end else if (!sk_v || dw_ready) begin
-            if (sk2_v) begin sk_v <= 1'b1; sk_d <= sk2_d; sk2_v <= 1'b0; end
-            else begin sk_v <= sk_up; if (sk_up) sk_d <= la_tdata; end
-        end else if (sk_up) begin
-            sk2_v <= 1'b1; sk2_d <= la_tdata;
+            wq_rp <= 2'd0; wq_wp <= 2'd0; wq_n <= 3'd0;
+        end else begin
+            wq_wp <= wq_wp + wq_pn;
+            wq_rp <= wq_rp + wq_qn;
+            wq_n <= wq_n + wq_pn - wq_qn;
         end
     end
 endmodule

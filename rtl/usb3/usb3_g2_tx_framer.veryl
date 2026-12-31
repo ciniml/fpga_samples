@@ -64,7 +64,13 @@ module Usb3G2TxFramer (
 
     var state: State;
 
-    // ---------------------------------------------------------------- symbol shifter
+    // ---------------------------------------------------------------- symbol ring
+    // The buffer is a ring of 8 words (sbuf): a push lands at an absolute
+    // symbol position (wpos, advanced by each push) and the block layer reads
+    // the word at rp, which a pop advances. (It was a shifter that moved down a
+    // word on every pop: the pop then selected all 512 bits and set the
+    // 10 Gb/s clock's critical paths.) Every word read was written in full:
+    // packets start at a word boundary and their last stage pads to one.
     // The block layer takes 8 symbols every clock once a word is offered and
     // transmits Logical Idle otherwise; an Idle word inside a packet would
     // corrupt it. Some stages push fewer than 8 symbols (the tail of a data
@@ -75,7 +81,9 @@ module Usb3G2TxFramer (
     // buffer never runs dry. A new packet is only started with an empty
     // buffer. A push is registered (pend_*) and enters the buffer one
     // clock later, which keeps the request muxes out of the shifter's path.
-    var sbuf      : logic<512>;
+    var sbuf      : logic<512>; // ring of 8 words (word k in [k * 64+:64])
+    var rp        : logic<3>  ; // the word offered next (o_data)
+    var wpos      : logic<6>  ; // absolute symbol position of the next push (= rp * 8 + cnt_pend)
     var cnt       : logic<7>  ; // symbols held (0..64)
     var pop       : logic     ;
     var idle8     : logic<64> ;
@@ -107,16 +115,11 @@ module Usb3G2TxFramer (
     var crc32_b : logic<32>; // crc32 replica for the partial-word trees
     var cnt_eff : logic<7> ; // symbols held after this clock (pop applied, pend2 placed)
     var cnt_pend: logic<7> ; // symbols held plus both pending stages (a register: cnt + pend_n + pend2_n)
-    var cnt_base: logic<7> ; // cnt_pend after this clock's pop
     assign idle8      = {G2_IDLE repeat 8};
     assign pkt_active = state != State::Idle || pend_n != 0 || pend2_n != 0;
     // o_valid is a register (its next value from cnt_eff; pkt_active is one
     // clock stale there, which is safe: a packet is latched only when the
     // buffer is empty, and at its end only the latency of the first word grows).
-    // Replicas per buffer word keep the pop fanout off one net.
-    #[sv("syn_preserve=1")]
-    var ov_w     : logic<8>; // (packed: an unpacked array is merged into one RAM register by Gowin)
-    var pop_w    : logic<8>;
     var o_valid_n: logic   ;
     var started_n: logic   ;
     var empty    : logic   ; // register: nothing held or pending
@@ -124,15 +127,9 @@ module Usb3G2TxFramer (
     assign pop       = o_valid && i_pop;
     assign started_n = (started && !empty) || (pop && pkt_active);
     assign o_valid_n = cnt_eff >= 8 && (started_n || !pkt_active || cnt_eff >= 40);
-    always_comb {
-        for k in 0..8 {
-            pop_w[k] = ov_w[k] && i_pop;
-        }
-    }
-    assign o_data   = if o_valid ? sbuf[63:0] : idle8;
+    assign o_data   = if o_valid ? sbuf[rp * 64+:64] : idle8;
     assign o_busy   = pkt_active || cnt != 0;
     assign cnt_eff  = (if pop ? cnt - 8 : cnt) + {1'b0, pend2_n};
-    assign cnt_base = if pop ? cnt_pend - 8 : cnt_pend;
 
     // chunk to push this clock (up to 12 symbols). The room checks ignore this
     // clock's pop (registers only; the buffer has 8 symbols of slack for it).
@@ -162,11 +159,10 @@ module Usb3G2TxFramer (
             ii      = i;
             mk_n[i] = ii >= {3'b0, pend_lp[2:0]} && ii <: {3'b0, pend_lp[2:0]} + {1'b0, pend_n};
         }
-        ws_n = if pop ? pend_lp[5:3] - 1 : pend_lp[5:3];
+        ws_n = pend_lp[5:3];
     }
 
-    // stage C: the image enters the buffer at its word slot; when the block
-    // layer pops a word this clock the slot and the buffer both move down one word
+    // stage C: the image enters the ring at its word slot (up to three words, wrapping; registers only)
     var buf_nx: logic<512>;
     always_comb {
         for k in 0..8 {
@@ -176,17 +172,10 @@ module Usb3G2TxFramer (
             var hit2: logic    ;
             var base: logic<64>;
             kk   = k;
-            hit0 = if pop_w[k] ? pend2_ws == kk + 1 : pend2_ws == kk;
-            hit1 = if pop_w[k] ? pend2_ws == kk : pend2_ws == kk - 1;
-            hit2 = if pop_w[k] ? pend2_ws == kk - 1 : pend2_ws == kk - 2;
-            if k == 1 && !pop_w[k] {
-                hit2 = 0;
-            }
-            if k == 0 {
-                hit1 = pop_w[k] && pend2_ws == 0;
-                hit2 = 0;
-            }
-            base = if pop_w[k] ? (if k <: 7 ? sbuf[(k + 1) * 64+:64] : 64'd0) : sbuf[k * 64+:64];
+            hit0 = pend2_ws == kk;
+            hit1 = pend2_ws == kk - 3'd1; // (3-bit: the ring wraps)
+            hit2 = pend2_ws == kk - 3'd2;
+            base = sbuf[k * 64+:64];
             for b in 0..8 {
                 buf_nx[(k * 8 + b) * 8+:8] = if hit0 && pend2_mk[b] ?
                     pend2_al[b * 8+:8]
@@ -440,11 +429,12 @@ module Usb3G2TxFramer (
         if_reset {
             state     = State::Idle;
             sbuf      = 0;
+            rp        = 0;
+            wpos      = 0;
             cnt       = 0;
             started   = 0;
             o_valid   = 0;
             empty     = 1;
-            ov_w      = 0;
             pend_d    = 0;
             pend_lp   = 0;
             pend2_al  = 0;
@@ -492,7 +482,11 @@ module Usb3G2TxFramer (
             room12    = room12_n;
             pend_d    = push_d;
             pend_n    = push_n;
-            pend_lp   = cnt_base;
+            pend_lp   = {1'b0, wpos};
+            wpos      = wpos + {1'b0, push_n};
+            if pop {
+                rp = rp + 1;
+            }
             pend_data = push_data;
             pend_crc  = push_crc;
             pend_dn   = dn;
@@ -531,9 +525,10 @@ module Usb3G2TxFramer (
             started = started_n; // (a new packet's first word lands two clocks after an empty buffer at the earliest)
             o_valid = o_valid_n;
             empty   = empty_n;
-            ov_w    = {o_valid_n repeat 8};
             if !i_enable {
                 sbuf     = 0;
+                rp       = 0;
+                wpos     = 0;
                 cnt      = 0;
                 cnt_pend = 0;
                 room8    = 1;
@@ -541,7 +536,6 @@ module Usb3G2TxFramer (
                 started  = 0;
                 o_valid  = 0;
                 empty    = 1;
-                ov_w     = 0;
                 pend_n   = 0;
                 pend2_n  = 0;
                 pend2_mk = 0;

@@ -79,9 +79,11 @@ G2_HDR_REV ?=
 DUAL_NS ?=
 # G2ONLY=1 (with DUAL=1): without the Gen1 core and the PHY's 8b/10b path (10 Gb/s-only test build, less area)
 G2ONLY ?=
+# DDR_BIST=0 / 1 (DUAL=1 LA_DDR=1): without / with the DDR3 test engine (needed by ddr3x4.py --usb cal); default 1 with G2ONLY=1
+DDR_BIST ?=
 # W16=1 (with DUAL=1): lane 3 at 16-bit width from configuration (project.tcl)
 W16 ?=
-export DUAL G2ONLY W16 G2_LFPS_BYPASS G2_RXDET_ASSUME_US G2_MAP G2_HDR_REV DUAL_NS
+export DDR_BIST DUAL G2ONLY W16 G2_LFPS_BYPASS G2_RXDET_ASSUME_US G2_MAP G2_HDR_REV DUAL_NS
 # HOST=1: downstream (host) port on the Gen1 PHY: Usb3Top DOWNSTREAM + Usb3Host driven over JTAG (host/usb3_hostctl.py); use with LANE=3 (port 1P)
 HOST ?=
 export HOST
