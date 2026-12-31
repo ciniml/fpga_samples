@@ -26,7 +26,7 @@
  * handshake code). Timers count microseconds from CLK_HZ.
  */
 module Usb3G2Ltssm #(
-    param RXDET_FOREVER: bit = 1, // keep retrying Rx.Detect instead of SS.Disabled after 8 failures (no USB 2.0 side to reset us, and the host's port power cycle is the only retry we get)
+    param RXDET_FOREVER    : bit      = 1          , // keep retrying Rx.Detect instead of SS.Disabled after 8 failures (no USB 2.0 side to reset us, and the host's port power cycle is the only retry we get)
     param CLK_HZ           : u32      = 156_250_000,
     param DISABLED_RETRY_MS: u32      = 1000       , // 0: stay in eSS.Disabled until VBUS cycles
     param TSEQ_COUNT       : u32      = 524288     , // ordered sets sent in Polling.RxEQ (shorten for simulation)
@@ -34,6 +34,8 @@ module Usb3G2Ltssm #(
     param RXDET_PD         : logic<2> = 2'b10      , // power state while in Rx.Detect
     param RXDET_ASSUME_US  : u32      = 0          , // >0: a far-end receiver is assumed after this many us without a PHY answer
     param LFPS_BYPASS      : bit      = 0          , // diagnostic (SerDes loopback): skip the LFPS handshakes, Polling.LFPS goes straight to Polling.RxEQ
+    param DUAL             : bit      = 0          , // 1: dual-rate PHY: the LFPS states run at 5 Gb/s (pclk CLK_G1_HZ, i_slow), o_rate goes to 1 at the end of Polling.PortConfig, and a partner without SCD1 hands the port over to a Gen1 core (state Gen1, o_gen1)
+    param CLK_G1_HZ        : u32      = CLK_HZ     , // pclk while i_slow (DUAL)
 ) (
     i_clk: input clock,
     i_rst: input reset, // PHY reset released and PCLK stable
@@ -44,11 +46,15 @@ module Usb3G2Ltssm #(
     o_tx_detectrx   : output logic   ,
     o_rx_termination: output logic   ,
     o_rx_polarity   : output logic   , // toggled when the receiver reports inverted blocks while training
-    o_rate          : output logic   , // 1 = 10 Gbps (constant)
+    o_rate          : output logic   , // 1 = 10 Gbps (constant unless DUAL)
+    i_rate_now      : input  logic   , // DUAL: the rate the PHY runs at (follows o_rate)
+    i_slow          : input  logic   , // DUAL: pclk is CLK_G1_HZ now (PHY at rate 0)
+    o_gen1          : output logic   , // DUAL: Gen1 partner, the Gen1 core takes over (until reset)
     i_phy_status    : input  logic   ,
     i_rx_status     : input  logic<3>,
     i_rx_elecidle   : input  logic   , // asynchronous, synchronised here
     i_power_present : input  logic   , // VBUS
+    i_diag          : input  logic<3>, // diagnostics at run time (quasi-static): [0] = LFPS_BYPASS, [1] = a receiver assumed after 200 us (RXDET_ASSUME_US), [2] = DUAL: Gen1 only (plain Polling.LFPS without SCD1, the partner's SCD ignored: the link falls back to 5 Gb/s)
 
     // receive-side observations (Usb3G2RxBlock)
     i_ts_valid : input logic   ,
@@ -108,9 +114,11 @@ module Usb3G2Ltssm #(
         PollingLfpsPlus,
         PollingPortMatch,
         PollingPortConfig,
+        Gen1, // DUAL: handed over to the Gen1 core
     }
 
-    const US_CLKS: u32 = CLK_HZ / 1_000_000;
+    const US_CLKS   : u32 = CLK_HZ / 1_000_000;
+    const US_CLKS_G1: u32 = CLK_G1_HZ / 1_000_000;
 
     var state: State;
     // Fanout relief: a preserved copy of the state register feeds the outputs and the registered decodes
@@ -120,7 +128,10 @@ module Usb3G2Ltssm #(
     assign o_state = state_o;
     #[sv("syn_preserve=1")]
     var state_b: State; // second copy: timers / ordered-set bookkeeping / entry actions (the transitions keep state)
-    assign o_rate  = 1;
+    var rate_r : logic;
+    var rate_go: logic; // PortConfig done: rate 1 requested, waiting for the PHY
+    assign o_rate = if DUAL ? rate_r : 1'b1;
+    assign o_gen1 = state_o == State::Gen1;
 
     // ---------------------------------------------------------------- time base
     var us_div : logic<8>;
@@ -129,7 +140,7 @@ module Usb3G2Ltssm #(
         if_reset {
             us_div  = 0;
             tick_us = 0;
-        } else if us_div == (US_CLKS - 1) as 8 {
+        } else if us_div == (if DUAL && i_slow ? (US_CLKS_G1 - 1) as 8 : (US_CLKS - 1) as 8) {
             us_div  = 0;
             tick_us = 1;
         } else {
@@ -193,29 +204,32 @@ module Usb3G2Ltssm #(
     var mon_low     : logic<9>;
     var mon_period  : logic<9>;
     var mon_end     : logic   ;
+    var tx_burst    : logic   ;
     inst lfps: Usb3G2Lfps #(
-        CLK_HZ: CLK_HZ,
+        CLK_HZ   : CLK_HZ                      ,
+        CLK_G1_HZ: if DUAL ? CLK_G1_HZ : CLK_HZ,
     ) (
-        i_clk                         ,
-        i_rst                         ,
-        i_rx_elecidle  : i_rx_elecidle,
-        i_tx_mode      : lfps_mode    ,
-        i_lbpm_tx      : lbpm_tx      ,
-        o_lfps         : lfps_on      ,
-        o_tx_burst_done: _            ,
-        o_tx_scd_done  : tx_scd_done  ,
-        o_tx_lbpm_done : tx_lbpm_done ,
-        o_rx_present   : rx_present   ,
-        o_rx_burst     : mon_burst    ,
-        o_rx_bit_valid : mon_bit_v    ,
-        o_rx_bit       : mon_bit      ,
-        o_rx_scd1      : rx_scd1      ,
-        o_rx_scd2      : rx_scd2      ,
-        o_rx_lbpm_valid: rx_lbpm_v    ,
-        o_rx_lbpm      : rx_lbpm      ,
-        o_rx_low_t     : mon_low      ,
-        o_rx_period_t  : mon_period   ,
-        o_rx_end       : mon_end      ,
+        i_clk                          ,
+        i_rst                          ,
+        i_slow         : DUAL && i_slow,
+        i_rx_elecidle  : i_rx_elecidle ,
+        i_tx_mode      : lfps_mode     ,
+        i_lbpm_tx      : lbpm_tx       ,
+        o_lfps         : lfps_on       ,
+        o_tx_burst_done: tx_burst      ,
+        o_tx_scd_done  : tx_scd_done   ,
+        o_tx_lbpm_done : tx_lbpm_done  ,
+        o_rx_present   : rx_present    ,
+        o_rx_burst     : mon_burst     ,
+        o_rx_bit_valid : mon_bit_v     ,
+        o_rx_bit       : mon_bit       ,
+        o_rx_scd1      : rx_scd1       ,
+        o_rx_scd2      : rx_scd2       ,
+        o_rx_lbpm_valid: rx_lbpm_v     ,
+        o_rx_lbpm      : rx_lbpm       ,
+        o_rx_low_t     : mon_low       ,
+        o_rx_period_t  : mon_period    ,
+        o_rx_end       : mon_end       ,
     );
     assign o_lfps_mon = {mon_end, mon_burst, mon_bit_v, mon_bit, rx_scd1, rx_scd2, rx_lbpm_v, mon_period, mon_low};
     var scd_rx    : logic   ; // an SCD1 or SCD2 was received in this state
@@ -224,6 +238,9 @@ module Usb3G2Ltssm #(
     var lbpm_cnt  : logic<2>; // consecutive matching LBPMs received (saturating at 2)
     var lbpm_sent : logic<3>; // LBPMs sent after lbpm_cnt reached 2 (saturating at 4)
     var lbpm_ready: logic   ; // debug: a PHY Ready LBPM was seen
+    var g1_tx     : logic<5>; // DUAL Gen1 fallback: Polling.LFPS bursts sent (saturating at 16)
+    var g1_rx     : logic<4>; // bursts received (saturating at 15)
+    var g1_after  : logic<3>; // bursts sent after the first one received (saturating at 4)
     assign o_lfps_dbg = {scd_rx, scd2_rx, lbpm_cnt == 2, lbpm_ready, scd_sent};
 
     // ---------------------------------------------------------------- training set bookkeeping
@@ -299,7 +316,8 @@ module Usb3G2Ltssm #(
     }
     assign o_in_u0 = in_u0_r;
     var tx_idle_c: logic;
-    assign tx_idle_c = state_o == State::PollingIdle || state_o == State::RecoveryIdle || state_o == State::HotResetExit;
+    assign tx_idle_c = state_o == State::PollingIdle || state_o == State::RecoveryIdle || state_o
+        == State::HotResetExit;
     always_ff {
         if_reset {
             o_tx_idle = 0;
@@ -348,7 +366,7 @@ module Usb3G2Ltssm #(
         lbpm_tx_c   = LBPM_PHY_CAP_GEN2X1;
         if !pd_wait && !st_chg {
             case state_o {
-                State::PollingLfps      : lfps_mode_c = 2;
+                State::PollingLfps      : lfps_mode_c = if DUAL && i_diag[2] ? 1 : 2;
                 State::PollingLfpsPlus  : lfps_mode_c = 3;
                 State::PollingPortMatch : lfps_mode_c = 4;
                 State::PollingPortConfig: {
@@ -412,6 +430,11 @@ module Usb3G2Ltssm #(
             lbpm_cnt        = 0;
             lbpm_sent       = 0;
             lbpm_ready      = 0;
+            g1_tx           = 0;
+            g1_rx           = 0;
+            g1_after        = 0;
+            rate_r          = 0;
+            rate_go         = 0;
             ts_cfg_tx       = 0;
             ts_sent         = 0;
             tseq_cnt        = 0;
@@ -479,6 +502,32 @@ module Usb3G2Ltssm #(
             }
             if (state_b == State::PollingLfps || state_b == State::PollingLfpsPlus) && !scd_rx {
                 scd_sent = 0; // "two SCD transmitted after one received": count from the first received
+            }
+            if state_b != State::PollingLfps {
+                g1_tx    = 0;
+                g1_rx    = 0;
+                g1_after = 0;
+            } else {
+                if tx_burst && g1_tx != 16 {
+                    g1_tx += 1;
+                }
+                if tx_burst && g1_rx != 0 && g1_after != 4 {
+                    g1_after += 1;
+                }
+                if mon_burst && g1_rx != 15 {
+                    g1_rx += 1;
+                }
+            }
+            // rate (DUAL): 1 from the end of Polling.PortConfig through the data states, 0 in the LFPS / detection states
+            if st_chg {
+                rate_go = 0;
+            }
+            case state_b {
+                State::PhyWait, State::Disabled, State::Inactive, State::RxDetectReset, State::RxDetectActive,
+                State::RxDetectQuiet, State::PollingLfps, State::PollingLfpsPlus, State::PollingPortMatch,
+                State::Gen1: rate_r = 0;
+                State::PollingPortConfig: rate_r = rate_go;
+                default                 : rate_r = 1;
             }
             if rx_lbpm_v {
                 var want: logic<8>;
@@ -576,7 +625,7 @@ module Usb3G2Ltssm #(
             }
 
             // ---- transitions (none in the first clock of a state: the entry clears below land then)
-            if st_chg {} else if i_power_present == 0 && state != State::PhyWait {
+            if st_chg || state == State::Gen1 {} else if i_power_present == 0 && state != State::PhyWait {
                 ns = State::Disabled;
             } else if warm_reset && state != State::PhyWait { // also from eSS.Disabled: a Warm Reset from the host (its port power cycle) restarts the link (7.5.2.2)
                 ns           = State::RxDetectReset;
@@ -613,10 +662,11 @@ module Usb3G2Ltssm #(
                     }
                     State::RxDetectActive: {
                         pd = RXDET_PD;
-                        if !det_req && !pd_wait && !det_done && t_us >= 2 && !st_chg {
+                        if !det_req && !pd_wait && !det_done && t_us >= 2 && !st_chg && !(DUAL && i_rate_now) {
                             det_req = 1;
                         }
-                        if RXDET_ASSUME_US != 0 && det_req && t_us >= RXDET_ASSUME_US as 20 {
+                        if (RXDET_ASSUME_US != 0 && det_req && t_us >= RXDET_ASSUME_US as 20)
+                            || (i_diag[1] && det_req && t_us >= 200) {
                             det_req   = 0;
                             det_done  = 1;
                             det_found = 1;
@@ -643,11 +693,15 @@ module Usb3G2Ltssm #(
                     State::PollingLfps: {
                         // SCD1 handshake: two SCD1 sent after one SCD1/SCD2 received
                         pd = LOW_PD;
-                        if LFPS_BYPASS && !pd_wait {
+                        if (LFPS_BYPASS || i_diag[0]) && !pd_wait {
                             ns = State::PollingRxEq;
                         } else if !pd_wait {
-                            if scd_rx && scd_sent >= 2 && !lfps_on {
+                            if scd_rx && scd_sent >= 2 && !lfps_on && !(DUAL && i_diag[2]) {
                                 ns = State::PollingLfpsPlus;
+                            } else if DUAL && (!scd_rx || i_diag[2]) && g1_tx == 16 && g1_rx >= 12 && g1_after == 4 && !lfps_on {
+                                // a SuperSpeed (Gen1) partner: its Polling.LFPS carries no SCD1 (the Gen1
+                                // exit conditions of Polling.LFPS hold); the Gen1 core continues from Polling.RxEQ
+                                ns = State::Gen1;
                             } else if tmo[6] {
                                 ns = State::Disabled; // no SuperSpeedPlus partner (Gen1 fallback not available)
                             }
@@ -671,8 +725,10 @@ module Usb3G2Ltssm #(
                     }
                     State::PollingPortConfig: {
                         pd = LOW_PD;
-                        if lbpm_sent >= 4 {
+                        if lbpm_sent >= 4 && (!DUAL || i_rate_now) {
                             ns = State::PollingRxEq;
+                        } else if lbpm_sent >= 4 {
+                            rate_go = 1; // the PHY changes the rate (the timeout keeps running)
                         } else if tmo[5] {
                             ns = State::Disabled;
                         }

@@ -13,7 +13,7 @@ module usb3_g2_lfps_test_body #(parameter bit RUN = 0);
     logic [7:0] lbpm_tx = 8'h04;
     logic lfps, burst_done, scd_done, lbpm_done, present, rx_burst, bit_valid, bit_v, scd1, scd2, lbpm_valid;
     logic [7:0] lbpm_rx;
-    Usb3G2Lfps dut(.i_clk(clk), .i_rst(rst), .i_rx_elecidle(~lfps), .i_tx_mode(mode), .i_lbpm_tx(lbpm_tx),
+    Usb3G2Lfps dut(.i_clk(clk), .i_rst(rst), .i_slow(1'b0), .i_rx_elecidle(~lfps), .i_tx_mode(mode), .i_lbpm_tx(lbpm_tx),
         .o_lfps(lfps), .o_tx_burst_done(burst_done), .o_tx_scd_done(scd_done), .o_tx_lbpm_done(lbpm_done),
         .o_rx_present(present), .o_rx_burst(rx_burst), .o_rx_bit_valid(bit_valid), .o_rx_bit(bit_v),
         .o_rx_scd1(scd1), .o_rx_scd2(scd2), .o_rx_lbpm_valid(lbpm_valid), .o_rx_lbpm(lbpm_rx));

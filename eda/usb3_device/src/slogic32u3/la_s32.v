@@ -104,7 +104,11 @@ module la_s32 (
     wire [415:0] d_status;
     wire dclk, drst, d_ready, mem_en, mq_valid, mq_ready, mq_we, md_valid;
     wire [23:0] mq_addr; wire [127:0] mq_wdata, md_data;
+`ifdef DDR_NO_BIST
+    ddr3x4_sys #(.NO_BIST(1)) u_ddr (   // (a parameter: ddr3x4_sys.v is compiled before defines_gen.v)
+`else
     ddr3x4_sys u_ddr (
+`endif
         .osc(osc), .pll_ref(osc), .i_op_t(op_t), .i_op_w(op_w), .o_status(d_status),
         .o_pclk(dclk), .o_rst(drst), .o_ready(d_ready),
         .i_user(mem_en), .i_req_valid(mq_valid), .o_req_ready(mq_ready), .i_req_we(mq_we), .i_req_addr(mq_addr),

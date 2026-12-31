@@ -48,8 +48,8 @@ module usb3_device_test_body #(parameter bit RUN = 0);
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
         .o_configured(link_configured));
 
-    Usb3Device #(.STREAM_FLUSH_US(20)) dev(.i_clk(clk), .i_rst(rst),
-        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+    Usb3Device #(.STREAM_FLUSH_US(20)) dev(.i_clk(clk), .i_rst(rst), .i_rclk(clk),
+        .i_ssp(1'b0), .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
@@ -59,7 +59,7 @@ module usb3_device_test_body #(parameter bit RUN = 0);
         .o_reg_wr(reg_wr), .o_reg_addr(reg_addr), .o_reg_wdata(reg_wdata), .i_reg_rdata(reg_rdata),
         .o_rx_valid(app_rx_valid), .o_rx_data(app_rx_data), .i_rx_ready(app_rx_ready),
         .i_tx_valid(app_tx_valid), .i_tx_data(app_tx_data), .o_tx_ready(app_tx_ready),
-        .i_txw_valid(app_txw_valid), .i_txw_data(app_txw_data), .o_txw_ready(app_txw_ready));
+        .i_txw_valid(app_txw_valid), .i_txw_data(app_txw_data), .o_txw_ready(app_txw_ready), .i_txw_two(1'b0), .i_txw_hi(32'd0), .o_txw_two());
 
     usb3_host_bfm host(.clk(clk), .rst(rst),
         .d_tx_data(tx_data), .d_tx_k(tx_k), .d_tx_elecidle(tx_elecidle), .d_tx_detectrx(tx_detectrx),
@@ -354,6 +354,35 @@ module usb3_device_test_body #(parameter bit RUN = 0);
             if (res != 0 || d.size() != 15660) fail($sformatf("burst 16 #%0d: res %0d len %0d", r, res, d.size()));
             else for (int i = 0; i < 15660; i++) if (d[i] != q[i]) begin fail($sformatf("burst 16 #%0d data at %0d", r, i)); break; end
         end
+        if (host.proto_err != 0) fail($sformatf("host protocol errors %0d", host.proto_err));
+        // ClearFeature(ENDPOINT_HALT) on EP1 IN while packets are in flight (sent, never acknowledged: a
+        // transfer the host gave up on): the host starts again at SeqNum 0 and gets the same packets.
+        // (The device kept its in-flight count, found the packets "already sent" and answered the ACK
+        // for 0 with neither a DP nor an NRDY: on hardware, the pipe stayed dead after an error.)
+        stage = "clear halt in flight";
+        q.delete(); for (int i = 0; i < 4096; i++) q.push_back(8'(i * 13 + 7));
+        app_send_words(q);
+        wait_clk(125 * 30);
+        host.send_hp(host.h_tp(4'b0001, 1, 1, 5'd4, host.ep1_in_seq));
+        wait_clk(125 * 20);
+        if (host.rx_tp.size() == 0) fail("clear halt: no packets sent");
+        while (host.rx_tp.size() != 0) begin
+            if (host.rx_tp[0][4:0] == 5'b01000 && host.dpq_len.size() != 0) begin
+                int m = host.dpq_len.pop_front(); void'(host.dpq_ok.pop_front());
+                repeat (m) void'(host.dpq_bytes.pop_front());
+            end
+            void'(host.rx_tp.pop_front());
+        end
+        d.delete();
+        host.control_xfer(8'h02, 8'h01, 16'h0000, 16'h0081, 0, d, res);
+        if (res != 0) fail($sformatf("clear halt: CLEAR_FEATURE res %0d", res));
+        host.ep1_in_seq = 0; host.ep1_in_eob = 0;
+        host.bulk_in_burst(4, 4, -1, d, res);
+        if (res != 0 || d.size() != 4096) fail($sformatf("clear halt: res %0d len %0d", res, d.size()));
+        else for (int i = 0; i < 4096; i++) if (d[i] != q[i]) begin fail($sformatf("clear halt data at %0d", i)); break; end
+        wait_clk(125 * 30);
+        host.bulk_in(d, res);       // the ZLP after the idle full packets
+        if (res != 0 || d.size() != 0) fail($sformatf("clear halt zlp: res %0d len %0d", res, d.size()));
         if (host.proto_err != 0) fail($sformatf("host protocol errors %0d", host.proto_err));
         // SeqNum wraps 31 -> 0: 34 more IN transfers (the device ignored the ACK with SeqNum 0
         // after 31 - a widened "seq + 1" compare - and the host timed out on the 33rd packet)

@@ -127,7 +127,7 @@ module usb3_softphy #(
 `ifdef OWNPHY_FFE
         , .FFE_P0(`OWNPHY_FFE)
 `endif
-    ) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req),
+    ) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(PowerDown), .i_det_req(det_req), .i_rate(1'b0), .o_rate(),
         .i_rxdet(serdes_rxdet_result_i), .o_det_done(det_done), .o_det_res(det_res), .o_rd_last(),
         .o_wren(serdes_upar_wren_o), .o_rden(serdes_upar_rden_o), .o_addr(serdes_upar_addr_o),
         .o_wrdata(serdes_upar_wrdata_o), .o_strb(serdes_upar_strb_o),

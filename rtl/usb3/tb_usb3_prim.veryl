@@ -87,6 +87,41 @@ module usb3_host;
 endmodule
 }}}
 
+#[test(usb3_dual)]
+embed (inline) sv{{{
+module usb3_dual;
+    usb3_dual_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_cdc)]
+embed (inline) sv{{{
+module usb3_dual_cdc;
+    usb3_dual_test_body #(.RUN(1), .CDC(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop)]
+embed (inline) sv{{{
+module usb3_dual_loop;
+    usb3_dual_loop_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop_g2only)]
+embed (inline) sv{{{
+module usb3_dual_loop_g2only;
+    usb3_dual_loop_test_body #(.RUN(1), .G1(0)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop_bypass)]
+embed (inline) sv{{{
+module usb3_dual_loop_bypass;
+    usb3_dual_loop_test_body #(.RUN(1), .G1(0), .DIAG(3'b011)) body();
+endmodule
+}}}
+
 #[test(usb3_g2_dpp_adapt)]
 embed (inline) sv{{{
 module usb3_g2_dpp_adapt;

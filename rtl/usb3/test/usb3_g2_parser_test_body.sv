@@ -114,6 +114,19 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
         for (int k = 0; k < 20; k++) begin send_hp(dph(1024 - k, k), k, 1, 1024 - k); send_lc(k); if (k % 2 == 0) send_hp(96'hF00000000000000000000080 | (k << 8), k, 0, 0); end
         compare_all("misaligned + stalls");
         check("dpp start", n_start, 20, 20); check("dpp end", n_end, 20, 20); check("dpp err", n_err, 0, 0); check("overflow", n_ovf, 0, 0);
+        // back-to-back link command pairs (LGOOD_n + LCRD1_x, as a host answers a header) at every word alignment,
+        // also right after a header packet and around one
+        ins_mode = 1;
+        for (int k = 0; k < 64; k++) begin
+            send_lc(11'(k % 16)); send_lc(11'h080 + 11'(k % 4));
+            if (k % 4 == 1) begin send_hp(96'hA00000000000000000000004 | (k << 8), 11'(k), 0, 0); send_lc(11'(k % 16)); send_lc(11'h084 + 11'(k % 4)); end
+            if (k % 4 == 2) begin send_lc(11'h400); send_lc(11'(k % 16)); send_lc(11'h080 + 11'(k % 4)); end
+            repeat ($urandom % 3) @(posedge clk);
+        end
+        compare_all("back-to-back link commands");
+        ins_mode = 2;
+        for (int k = 0; k < 64; k++) begin send_lc(11'(k % 16)); send_lc(11'h080 + 11'(k % 4)); send_lc(11'h084 + 11'(k % 4)); end
+        compare_all("back-to-back link commands + stalls");
         // a corrupted payload byte: CRC-32 fails
         ins_mode = 0; n_err = 0; n_end = 0; corrupt = 30;
         send_hp(dph(64, 1), 11'h001, 1, 64); settle();

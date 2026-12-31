@@ -44,6 +44,7 @@ module Usb3Ltssm #(
     param RXDET_ASSUME_US   : u32      = 0    , // >0: a far-end receiver is assumed after this many us without a PHY answer (PHY without working detection)
     param DOWNSTREAM        : bit      = 0    , // downstream (host) port: eSS.Inactive ends in a Warm Reset (LFPS tReset) and Rx.Detect instead of waiting for software
     param POLL_LFPS_BLIND_US: u32      = 0    , // >0: leave Polling.LFPS for RxEQ after this many us of LFPS transmission even without received LFPS (receiver that cannot detect the host's LFPS)
+    param START_RXEQ        : bit      = 0    , // 1: out of reset straight into Polling.RxEQ (dual-rate device: the Gen2 LTSSM did Rx.Detect and Polling.LFPS and found a Gen1 partner)
 ) (
     i_clk: input clock,
     i_rst: input reset, // PHY reset released and PCLK stable
@@ -598,7 +599,9 @@ module Usb3Ltssm #(
                 case state {
                     State::PhyWait: {
                         pd = LOW_PD;
-                        if phy_ready || tmo[1] {
+                        if START_RXEQ {
+                            ns = State::PollingRxEq;
+                        } else if phy_ready || tmo[1] {
                             ns = State::RxDetectActive;
                         }
                     }

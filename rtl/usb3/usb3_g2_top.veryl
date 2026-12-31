@@ -21,6 +21,8 @@ module Usb3G2Top #(
     param LFPS_BYPASS      : bit      = 0          ,
     param PHY_SCRAMBLE     : u32      = 1          , // 1: the PHY scrambles / descrambles everything (LTSSM_is_Training held 1); 2: control blocks only (LTSSM_is_Training 0), data blocks in the fabric
     param PIPE_SYM0_MSB    : bit      = 1          , // symbol 0 of a word is PipeData[63:56] (Gowin USB 3.1 PHY IP)
+    param DUAL             : bit      = 0          , // dual-rate PHY (see Usb3G2Ltssm): LFPS states at 5 Gb/s, Gen1 partners handed over (o_gen1)
+    param CLK_G1_HZ        : u32      = CLK_HZ     , // pclk at rate 0 (DUAL)
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -51,6 +53,10 @@ module Usb3G2Top #(
     o_dbg_link   : output logic<8> , // Usb3Link o_dbg (live)
     o_dbg_lc     : output logic<11>, // parser link command word (valid with o_dbg_parser[3])
     o_dbg_parser : output logic<6> , // {adapter overflow, parser overflow, lc_valid, hp_valid, hp_valid && crc ok, link go_recovery} (one clock each)
+    o_dbg_rec    : output logic<4> , // Usb3Link o_dbg_rec: the cause of a go_recovery (one clock)
+    o_dbg_txlc   : output logic<12>, // {valid, word}: a link command handed to the framer (one clock)
+    o_dbg_txhp   : output logic<97>, // {valid, header}: a header packet handed to the framer (LMPs and retransmissions included)
+    o_dbg_rxhp   : output logic<98>, // {valid, crc ok, header}: a header packet out of the parser (before the link's checks)
 
     // PIPE (64-bit, 128b/132b)
     o_tx_data       : output logic<64>,
@@ -67,10 +73,15 @@ module Usb3G2Top #(
     o_rx_termination: output logic    ,
     o_rx_polarity   : output logic    ,
     o_rate          : output logic    ,
+    i_rate_now      : input  logic    , // DUAL: the PHY's current rate
+    i_slow          : input  logic    , // DUAL: pclk is CLK_G1_HZ now
+    o_gen1          : output logic    , // DUAL: Gen1 partner (hand over to the Gen1 core)
     i_phy_status    : input  logic    ,
     i_rx_status     : input  logic<3> ,
     i_rx_elecidle   : input  logic    ,
     i_power_present : input  logic    ,
+    i_diag          : input  logic<3> , // Usb3G2Ltssm i_diag
+    i_no_credit_tmo : input  logic<2> , // Usb3Link diagnostics: [0] CREDIT_HP_TIMER timeouts ignored, [1] Type 1 sent without credits
 
     // observations
     o_ltssm_state: output logic<5> ,
@@ -132,6 +143,47 @@ module Usb3G2Top #(
     var from_recovery: logic    ;
     var fr_data      : logic<64>;
     var data_pop     : logic    ;
+    // framer -> block: a 4-entry word queue between the block's pop and the framer (the framer advances while
+    // the queue had room in the last clock; it emits a word every time it advances, Logical Idle between
+    // packets, so once filled the queue holds 2 or 3 words and never runs dry inside a packet). It moves the
+    // block's pop (a decision on the 128b/132b block and SKP schedule) off the framer's 512-bit shifter:
+    // the shifter's own select stays the critical path, but the build with it (t36) ran 10 Gb/s at 871 MB/s
+    // for 7 minutes with no Recovery, against Recoveries every few tens of seconds without it (t34, t37).
+    var fq_word : logic<64> [4];
+    var fq_rp   : logic<2>      ;
+    var fq_wp   : logic<2>      ;
+    var fq_n    : logic<3>      ;
+    var fq_room : logic         ; // register: at most 2 words after the last clock
+    var fq_push : logic         ;
+    var fq_pop  : logic         ;
+    var fr_out  : logic<64>     ; // the framer's word
+    assign fq_push = fq_room && in_data;
+    assign fq_pop  = data_pop && fq_n != 0;
+    assign fr_data = if fq_n != 0 ? fq_word[fq_rp] : {G2_IDLE repeat 8};
+    always_ff {
+        if_reset {
+            fq_word = '{0, 0, 0, 0};
+            fq_rp   = 0;
+            fq_wp   = 0;
+            fq_n    = 0;
+            fq_room = 1;
+        } else if !in_data {
+            fq_rp   = 0;
+            fq_wp   = 0;
+            fq_n    = 0;
+            fq_room = 1;
+        } else {
+            if fq_push {
+                fq_word[fq_wp] = fr_out;
+                fq_wp          = fq_wp + 1;
+            }
+            if fq_pop {
+                fq_rp = fq_rp + 1;
+            }
+            fq_n    = fq_n + fq_push - fq_pop;
+            fq_room = fq_n + fq_push - fq_pop <= 2;
+        }
+    }
 
     inst u_ltssm: Usb3G2Ltssm #(
         CLK_HZ           : CLK_HZ           ,
@@ -141,9 +193,14 @@ module Usb3G2Top #(
         RXDET_PD         : RXDET_PD         ,
         RXDET_ASSUME_US  : RXDET_ASSUME_US  ,
         LFPS_BYPASS      : LFPS_BYPASS      ,
+        DUAL             : DUAL             ,
+        CLK_G1_HZ        : CLK_G1_HZ        ,
     ) (
         i_clk                          ,
         i_rst                          ,
+        i_rate_now                     ,
+        i_slow                         ,
+        o_gen1                         ,
         o_power_down                   ,
         o_tx_elecidle                  ,
         o_tx_detectrx                  ,
@@ -154,6 +211,7 @@ module Usb3G2Top #(
         i_rx_status                    ,
         i_rx_elecidle                  ,
         i_power_present                ,
+        i_diag                         ,
         i_ts_valid      : ts_valid     ,
         i_ts_type       : ts_type      ,
         i_ts_cfg        : ts_cfg_rx    ,
@@ -257,6 +315,7 @@ module Usb3G2Top #(
     var f_lc_valid   : logic    ;
     var f_lc_word    : logic<11>;
     var f_lc_ready   : logic    ;
+    assign o_dbg_txlc = {f_lc_valid && f_lc_ready, f_lc_word};
     var f_hp_valid   : logic    ;
     var f_hp_hdr     : logic<96>;
     var f_hp_lcw     : logic<11>;
@@ -269,6 +328,8 @@ module Usb3G2Top #(
     assign o_dpp_addr   = f_dpp_addr;
     assign o_dbg_lc     = p_lc_word;
     assign o_dbg_parser = {a_overflow, p_overflow, p_lc_valid, p_hp_valid, p_hp_valid && p_hp_crc_ok, go_recovery};
+    assign o_dbg_txhp = {f_hp_valid && f_hp_ready, f_hp_hdr};
+    assign o_dbg_rxhp = {p_hp_valid, p_hp_crc_ok, p_hp_hdr};
 
     if PHY_ONLY == 0 :g_link {
         inst u_parser: Usb3G2RxParser (
@@ -293,6 +354,20 @@ module Usb3G2Top #(
             o_dpp_err  : p_dpp_err  ,
             o_overflow : p_overflow ,
         );
+
+        // link commands one clock later into the link (timing: the parser's output into the link's
+        // queue / offer logic; a link command's handling is not tied to the header stream)
+        var l_lc_valid: logic    ;
+        var l_lc_word : logic<11>;
+        always_ff {
+            if_reset {
+                l_lc_valid = 0;
+                l_lc_word  = 0;
+            } else {
+                l_lc_valid = p_lc_valid;
+                l_lc_word  = p_lc_word;
+            }
+        }
 
         inst u_adapt: Usb3G2DppAdapt (
             i_clk                  ,
@@ -321,12 +396,13 @@ module Usb3G2Top #(
             i_in_u0        : o_in_u0      ,
             i_u0_entry     : o_u0_entry   ,
             i_from_recovery: from_recovery,
+            i_no_credit_tmo               ,
             o_go_recovery  : go_recovery  ,
             o_go_u3        : go_u3        ,
             o_go_inactive  : go_inactive  ,
             o_go_disabled  : go_disabled  ,
-            i_lc_valid     : p_lc_valid   ,
-            i_lc_word      : p_lc_word    ,
+            i_lc_valid     : l_lc_valid   ,
+            i_lc_word      : l_lc_word    ,
             i_hp_valid     : p_hp_valid   ,
             i_hp_hdr       : p_hp_hdr     ,
             i_hp_lcw       : p_hp_lcw     ,
@@ -354,36 +430,37 @@ module Usb3G2Top #(
             o_configured                  ,
             o_force_pm     : _            ,
             o_dbg          : o_dbg_link   ,
+            o_dbg_rec                     ,
         );
 
         inst u_framer: Usb3G2TxFramer (
-            i_clk                             ,
-            i_rst                             ,
-            i_enable     : in_data            ,
-            i_pop        : data_pop           ,
-            i_lc_valid   : f_lc_valid         ,
-            i_lc_word    : f_lc_word          ,
-            o_lc_ready   : f_lc_ready         ,
-            i_hp_valid   : f_hp_valid         ,
-            i_hp_hdr     : f_hp_hdr           ,
-            i_hp_lcw     : f_hp_lcw           ,
-            i_hp_dpp     : f_hp_dpp           ,
-            i_hp_dpp_len : f_hp_dpp_len       ,
-            i_hp_dpp_base: f_hp_dpp_base      ,
-            o_hp_ready   : f_hp_ready         ,
-            o_dpp_rd     : o_dpp_rd           ,
-            o_dpp_addr   : f_dpp_addr         ,
-            i_dpp_data                        ,
-            o_data       : fr_data            ,
-            o_valid      : _                  ,
-            o_busy       : f_busy             ,
+            i_clk                       ,
+            i_rst                       ,
+            i_enable     : in_data      ,
+            i_pop        : fq_push      ,
+            i_lc_valid   : f_lc_valid   ,
+            i_lc_word    : f_lc_word    ,
+            o_lc_ready   : f_lc_ready   ,
+            i_hp_valid   : f_hp_valid   ,
+            i_hp_hdr     : f_hp_hdr     ,
+            i_hp_lcw     : f_hp_lcw     ,
+            i_hp_dpp     : f_hp_dpp     ,
+            i_hp_dpp_len : f_hp_dpp_len ,
+            i_hp_dpp_base: f_hp_dpp_base,
+            o_hp_ready   : f_hp_ready   ,
+            o_dpp_rd     : o_dpp_rd     ,
+            o_dpp_addr   : f_dpp_addr   ,
+            i_dpp_data                  ,
+            o_data       : fr_out       ,
+            o_valid      : _            ,
+            o_busy       : f_busy       ,
         );
     } else {
         assign go_recovery   = 0;
         assign go_u3         = 0;
         assign go_inactive   = 0;
         assign go_disabled   = 0;
-        assign fr_data       = 0;
+        assign fr_out        = 0;
         assign p_lc_valid    = 0;
         assign p_hp_valid    = 0;
         assign p_overflow    = 0;
@@ -401,5 +478,6 @@ module Usb3G2Top #(
         assign o_tx_hp_idle  = 1;
         assign o_configured  = 0;
         assign o_dpp_rd      = 0;
+        assign o_dbg_rec     = 0;
     }
 }

@@ -107,6 +107,7 @@ module Usb3G2RxBlock #(
     var advance: logic    ;
     var init   : logic    ;
     var d_data : logic<64>;
+    var d_mask : logic<64>;
     always_comb {
         bypass  = 0;
         advance = 1;
@@ -147,7 +148,20 @@ module Usb3G2RxBlock #(
         i_data   : r_data           ,
         o_data   : d_data           ,
         o_lfsr   : _                ,
+        o_mask   : d_mask           ,
     );
+    // symbol classes of both candidates (as received, descrambled), picked per symbol at the end: the
+    // block kind (r_data compare) does not sit in front of the compares
+    var cls_raw: logic<64>;
+    var cls_scr: logic<64>;
+    var cls_n  : logic<64>;
+    always_comb {
+        for i in 0..8 {
+            cls_raw[i * 8+:8] = g2_sym_class(r_data[i * 8+:8]);
+            cls_scr[i * 8+:8] = g2_sym_class(r_data[i * 8+:8] ^ d_mask[i * 8+:8]);
+            cls_n[i * 8+:8]   = if (bypass_eff[i] || !advance) ? cls_raw[i * 8+:8] : cls_scr[i * 8+:8];
+        }
+    }
 
     // stage 2: outputs
     var ts_kind: logic<2>;
@@ -189,6 +203,8 @@ module Usb3G2RxBlock #(
                     inv_cnt = 0;
                 }
             }
+            // symbol classes every clock (meaningful with o_valid only; no enable on the compare path)
+            o_cls      = cls_n;
             o_ts_valid = 0;
             o_sync     = 0;
             o_skp      = 0;
@@ -216,9 +232,6 @@ module Usb3G2RxBlock #(
                     Kind::Data: {
                         o_valid = 1;
                         o_data  = d_data;
-                        for i in 0..8 {
-                            o_cls[i * 8+:8] = g2_sym_class(d_data[i * 8+:8]);
-                        }
                     }
                     Kind::Ts: {
                         // lane quality: TS1/TS2 symbols 1..3 and 6..13 repeat the identifier (TSEQ not checked)

@@ -30,14 +30,29 @@ module Usb3G2Scrambler (
     i_data   : input  logic<64>,
     o_data   : output logic<64>,
     o_lfsr   : output logic<23>, // state before this word (SKP OS seed bytes, debug)
+    o_mask   : output logic<64>, // this word's keystream (registered: from the state)
 ) {
     import usb3_g2_pkg::*;
 
     var lfsr: logic<23>;
     assign o_lfsr = lfsr;
 
+    // the keystream of the state, kept in registers beside it (no XOR network in front of the data path)
     var mask: logic<64>;
-    assign mask = lfsr23_mask64(lfsr);
+    assign o_mask = mask;
+    var lfsr_n  : logic<23>;
+    var mask_adv: logic<64>;
+    assign mask_adv = lfsr23_mask64(lfsr23_adv64(lfsr));
+    always_comb {
+        lfsr_n = lfsr;
+        if i_valid {
+            if i_init {
+                lfsr_n = LFSR23_INIT;
+            } else if i_advance {
+                lfsr_n = lfsr23_adv64(lfsr);
+            }
+        }
+    }
     always_comb {
         for i in 0..8 {
             o_data[i * 8+:8] = if (i_bypass[i] || !i_advance) ? i_data[i * 8+:8] : i_data[i * 8+:8] ^ mask[i * 8+:8];
@@ -47,11 +62,14 @@ module Usb3G2Scrambler (
     always_ff {
         if_reset {
             lfsr = LFSR23_INIT;
-        } else if i_valid {
-            if i_init {
-                lfsr = LFSR23_INIT;
-            } else if i_advance {
-                lfsr = lfsr23_adv64(lfsr);
+            mask = lfsr23_mask64(LFSR23_INIT);
+        } else {
+            lfsr = lfsr_n;
+            // both candidates from the state register, picked by the controls at the end
+            if i_valid && i_init {
+                mask = lfsr23_mask64(LFSR23_INIT);
+            } else if i_valid && i_advance {
+                mask = mask_adv;
             }
         }
     }

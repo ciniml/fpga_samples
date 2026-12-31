@@ -411,8 +411,11 @@ module usb3_host_bfm #(
                 send_hp({32'h0, 32'h0001_0004, 32'h0000_0280});          // host Port Capability (DFP)
                 send_hp({32'h0, 32'h0, 32'h0000_02A0});                  // Port Configuration, Gen1
             end
+        end else if (h.hdr[4:0] == 5'b00100 && h.hdr[35:32] == 4'b0110) begin
+            dev_notif.push_back(h.hdr);   // Device Notification TP (Sublink Speed after SET_ADDRESS at SuperSpeedPlus): not part of a transaction
         end else rx_tp.push_back(h.hdr);
     endtask
+    logic [95:0] dev_notif[$];
     logic lmp_auto = 1;
     int   port_cfg_rsp = 0;
     always @(posedge clk) if (ev_hp.size() != 0) begin

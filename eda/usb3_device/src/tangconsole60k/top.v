@@ -402,7 +402,33 @@ module top (
         .USB3_1_PHY_Top_Rate(g2_rate),
         .USB3_1_PHY_Top_LTSSM_is_Training(g2_training));
 `else
+`ifdef DUAL_PHY
+    // DUAL=1: our dual-rate PHY (usb3_dualphy.v) with Usb3DualTop: the Gen2 core negotiates (SCD1/SCD2/LBPM at 5 Gb/s,
+    // then 10 Gb/s), a Gen1 partner gets the Gen1 core; G2_i / G2_o carry the Gen2 data and the rate (see usb3_dualphy.v)
+    wire [63:0] g2_rx_data, g2_tx_data; wire [3:0] g2_rx_synchead, g2_tx_synchead; wire g2_rx_startblock, g2_tx_startblock, g2_tx_datavalid;
+    wire g2_rate, g2_rate_now, g2_locked, g2_underrun, g2_gen1; wire [7:0] g2_slips; wire [3:0] g2_overruns; wire [4:0] g2_state;
+    wire [7:0] g2_lfps_dbg; wire [24:0] g2_lfps_mon;
+    wire [9:0] g2_diag_ctl;   // run-time diagnostics (ER2 command, see the trace section): [0] LFPS bypass, [1] receiver assumed,
+                              // [2] block header bit order reversed (XOR G2_HDR_REV), [3] the other 80-bit word layout (XOR G2_MAP),
+                              // [4] raw 10 Gb/s receive words in the trace (usb3_dualphy.v u_eb2; the trace triggers on the rate change),
+                              // [5] the PHY held at 10 Gb/s whatever the LTSSM asks, [6] the quad's lane resets held (fabric, PCS TX / RX),
+                              // [7] Gen2 link: a CREDIT_HP_TIMER timeout does not start Recovery, [8] Type 1 headers sent without credits,
+                              // [9] Gen1 only: plain Polling.LFPS without SCD1 (a 10 Gb/s host falls back to 5 Gb/s; set it, then replug)
+`ifdef G2_HDR_REV
+    wire g2_hdr_rev = !g2_diag_ctl[2];
+`else
+    wire g2_hdr_rev = g2_diag_ctl[2];
+`endif
+    wire [75:0] g2_i = {g2_diag_ctl[6], g2_diag_ctl[5], g2_diag_ctl[4], g2_diag_ctl[3], g2_hdr_rev, g2_rate, g2_tx_datavalid, g2_tx_startblock, g2_tx_synchead, g2_tx_data};
+    wire [101:0] g2_o; wire [15:0] g2_rx_hi;   // (raw words: bits [79:64])
+    assign g2_rx_hi = g2_o[100:85];
+    wire g2_pma_lock = g2_o[101];   // the quad's pma_rx_lock (asynchronous)
+    assign {g2_underrun, g2_overruns, g2_slips, g2_locked, g2_rate_now} = g2_o[84:70];
+    assign {g2_rx_startblock, g2_rx_synchead, g2_rx_data} = g2_o[68:0];
+    wire [3:0] g2_diag = {g2_rate_now, g2_gen1, g2_locked, g2_lfps_dbg[7]};   // status word [109:106] (usb3_status.py --dual; [7]: SCD received in the current state)
+`else
     wire [3:0] g2_diag = 4'd0;
+`endif
 `ifdef QUAD_XDRP
     // OWNPHY (NOARB): the JTAG register channel goes to the quad through quad_drp_mux (XDRP_i {req, wr, addr, wdata}
     // / XDRP_o {init_done, done, rdata}, toggle request / toggle done in the quad's life clock = dbg_drp_clk here)
@@ -430,6 +456,9 @@ module top (
 `endif
 `ifdef QUAD_XDRP
         .XDRP_i(xdrp_i), .XDRP_o(xdrp_o),
+`endif
+`ifdef DUAL_PHY
+        .G2_i(g2_i), .G2_o(g2_o),
 `endif
 `ifdef FREF_SEL
         // FREF_SEL: fabric reference clock (PLLA 125 MHz from sys_clk) into the quad's REFCLK1 fabric inputs
@@ -477,6 +506,103 @@ module top (
         else if (!prst_cnt[12]) prst_cnt <= prst_cnt + 13'd1;
     end
     wire prst = !prst_cnt[12];
+`ifdef DUAL_PHY
+    // protocol layer (Usb3Device, EP1 loopback, the logic analyzer) on uclk, the link on pclk (125 / 156.25 MHz,
+    // following the rate), crossed by Usb3ProtoCdc. uclk = 125 MHz from the quad's reference clock output (CMU0
+    // ck_ref, 200 MHz from REFCLK1; project.tcl routes it to dbg_life_clk): exact (the LA's sample clock comes
+    // from it) and independent of the rate. Reset: prst synchronised into uclk
+    wire uclk, uclk_lock;
+    PLLA u_pll_u (
+        .LOCK(uclk_lock), .CLKOUT0(uclk), .CLKOUT1(), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+        .CLKFBOUT(), .MDRDO(), .CLKIN(dbg_life_clk), .CLKFB(gw_gnd), .RESET(gw_gnd), .PLLPWD(gw_gnd), .RESET_I(gw_gnd), .RESET_O(gw_gnd),
+        .PSSEL(3'b0), .PSDIR(gw_gnd), .PSPULSE(gw_gnd), .SSCPOL(gw_gnd), .SSCON(gw_gnd), .SSCMDSEL(7'b0), .SSCMDSEL_FRAC(3'b0),
+        .MDCLK(gw_gnd), .MDOPC(2'b0), .MDAINC(gw_gnd), .MDWDI(8'b0));
+    // (PFD 50 MHz (19..87.5), VCO 1000 MHz, / 8 = 125 MHz)
+    defparam u_pll_u.FCLKIN = "200";
+    defparam u_pll_u.IDIV_SEL = 4;
+    defparam u_pll_u.FBDIV_SEL = 1;
+    defparam u_pll_u.CLKFB_SEL = "INTERNAL";
+    defparam u_pll_u.ODIV0_SEL = 8;
+    defparam u_pll_u.ODIV0_FRAC_SEL = 0;
+    defparam u_pll_u.ODIV1_SEL = 8;
+    defparam u_pll_u.ODIV2_SEL = 8;
+    defparam u_pll_u.ODIV3_SEL = 8;
+    defparam u_pll_u.ODIV4_SEL = 8;
+    defparam u_pll_u.ODIV5_SEL = 8;
+    defparam u_pll_u.ODIV6_SEL = 8;
+    defparam u_pll_u.MDIV_SEL = 20;
+    defparam u_pll_u.MDIV_FRAC_SEL = 0;
+    defparam u_pll_u.CLKOUT0_EN = "TRUE";
+    defparam u_pll_u.CLKOUT1_EN = "FALSE";
+    defparam u_pll_u.CLKOUT2_EN = "FALSE";
+    defparam u_pll_u.CLKOUT3_EN = "FALSE";
+    defparam u_pll_u.CLKOUT4_EN = "FALSE";
+    defparam u_pll_u.CLKOUT5_EN = "FALSE";
+    defparam u_pll_u.CLKOUT6_EN = "FALSE";
+    defparam u_pll_u.CLKOUT0_DT_DIR = 1'b1;
+    defparam u_pll_u.CLKOUT1_DT_DIR = 1'b1;
+    defparam u_pll_u.CLKOUT2_DT_DIR = 1'b1;
+    defparam u_pll_u.CLKOUT3_DT_DIR = 1'b1;
+    defparam u_pll_u.CLKOUT0_DT_STEP = 0;
+    defparam u_pll_u.CLKOUT1_DT_STEP = 0;
+    defparam u_pll_u.CLKOUT2_DT_STEP = 0;
+    defparam u_pll_u.CLKOUT3_DT_STEP = 0;
+    defparam u_pll_u.CLK0_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK0_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK1_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK1_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK2_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK2_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK3_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK3_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK4_IN_SEL = 2'b00;
+    defparam u_pll_u.CLK4_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK5_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK5_OUT_SEL = 1'b0;
+    defparam u_pll_u.CLK6_IN_SEL = 1'b0;
+    defparam u_pll_u.CLK6_OUT_SEL = 1'b0;
+    defparam u_pll_u.DYN_DPA_EN = "FALSE";
+    defparam u_pll_u.CLKOUT0_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT0_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT1_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT1_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT2_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT2_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT3_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT3_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT4_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT4_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT5_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT5_PE_FINE = 0;
+    defparam u_pll_u.CLKOUT6_PE_COARSE = 0;
+    defparam u_pll_u.CLKOUT6_PE_FINE = 0;
+    defparam u_pll_u.DYN_PE0_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE1_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE2_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE3_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE4_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE5_SEL = "FALSE";
+    defparam u_pll_u.DYN_PE6_SEL = "FALSE";
+    defparam u_pll_u.DE0_EN = "FALSE";
+    defparam u_pll_u.DE1_EN = "FALSE";
+    defparam u_pll_u.DE2_EN = "FALSE";
+    defparam u_pll_u.DE3_EN = "FALSE";
+    defparam u_pll_u.DE4_EN = "FALSE";
+    defparam u_pll_u.DE5_EN = "FALSE";
+    defparam u_pll_u.DE6_EN = "FALSE";
+    defparam u_pll_u.RESET_I_EN = "FALSE";
+    defparam u_pll_u.RESET_O_EN = "FALSE";
+    defparam u_pll_u.ICP_SEL = 6'bXXXXXX;
+    defparam u_pll_u.LPF_RES = 3'bXXX;
+    defparam u_pll_u.LPF_CAP = 2'b00;
+    defparam u_pll_u.SSC_EN = "FALSE";
+    reg [2:0] urst_s = 3'b111;
+    always @(posedge uclk) urst_s <= {urst_s[1:0], prst || !uclk_lock};
+    wire urst = urst_s[2];
+`else
+    wire uclk = pclk;
+    wire urst = prst;
+`endif
 
     // ---------------------------------------------------------------- link + protocol
     wire rx_hp_valid; wire [95:0] rx_hp_hdr;
@@ -491,6 +617,7 @@ module top (
     wire dev_configured, dev_reset, dbg_event, dbg_strobe; wire [63:0] dbg_state; wire [6:0] dev_address; wire [15:0] vendor_reg;
     wire ep_rx_valid, ep_rx_ready, ep_tx_valid, ep_tx_ready; wire [7:0] ep_rx_data, ep_tx_data;
     wire epw_valid, epw_ready; wire [31:0] epw_data;
+    wire epw_two, epw_two_ok; wire [31:0] epw_hi;   // a second word (Usb3Device i_txw_two; the main instance only)
     wire reg_wr; wire [7:0] reg_addr; wire [15:0] reg_wdata; wire [31:0] reg_rdata;   // vendor requests 0x03 / 0x04 (SLOGIC_LA)
 
 `ifdef GEN2_PHY
@@ -503,7 +630,8 @@ module top (
         .o_tx_data(g2_tx_data), .o_tx_synchead(g2_tx_synchead), .o_tx_startblock(g2_tx_startblock), .o_tx_datavalid(g2_tx_datavalid),
         .i_rx_data(g2_rx_data), .i_rx_synchead(g2_rx_synchead), .i_rx_startblock(g2_rx_startblock), .i_rx_datavalid(rx_valid),
         .o_power_down(g2_power_down), .o_tx_elecidle(g2_tx_elecidle), .o_tx_detectrx(g2_tx_detectrx), .o_rx_termination(g2_rx_termination), .o_rx_polarity(g2_rx_polarity), .o_rate(g2_rate),
-        .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1),
+        .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1), .i_diag(3'b000),
+        .i_rate_now(1'b1), .i_slow(1'b0), .o_gen1(),
         .o_ltssm_state(g2_ltssm_state), .o_in_u0(g2_in_u0), .o_lfps_dbg(g2_lfps_dbg), .o_lfps_mon(g2_lfps_mon),
         .o_rx_valid(g2_rx_valid), .o_rx_word(), .o_rx_cls(), .o_rx_ts_valid(g2_rx_ts_valid), .o_rx_ts_type(g2_rx_ts_type), .o_rx_ts_cfg(g2_rx_ts_cfg),
         .o_rx_sync(g2_rx_sync), .o_rx_skp(g2_rx_skp), .o_rx_sds(g2_rx_sds), .o_rx_bad(g2_rx_bad), .o_rx_ts_word(g2_ts_word), .o_rx_ts_err(g2_ts_err),
@@ -524,8 +652,8 @@ module top (
     assign vendor_reg = 16'd0; assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0; assign dpp_rdata64 = 64'd0;
     assign tx_hp_valid = 1'b0; assign tx_hp_hdr = 96'd0; assign tx_dpp = 1'b0; assign tx_dpp_len = 11'd0; assign tx_dpp_base = 13'd0;
 `else
-    Usb3Device #(.CLK_PER_US(156), .STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
-        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+    Usb3Device #(.CLK_PER_US(156), .STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst), .i_rclk(pclk),
+        .i_ssp(1'b1), .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
@@ -535,8 +663,51 @@ module top (
         .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
-        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready), .i_txw_two(epw_two), .i_txw_hi(epw_hi), .o_txw_two(epw_two_ok));
 `endif
+`else
+`ifdef DUAL_PHY
+    // pclk is 125 MHz at 5 Gb/s and 156.25 MHz at 10 Gb/s (the PHY switches it; each core has its own rate)
+    wire [3:0] g2_rec_why;   // the Gen2 link's go_recovery cause (one clock)
+    wire [11:0] g2_dbg_txlc; // the Gen2 link's transmitted link commands {valid, word}
+    wire [96:0] g2_dbg_txhp; wire [97:0] g2_dbg_rxhp;   // framer / parser header packets (header log)
+    Usb3DualTop #(.CLK_HZ(156_250_000),
+`ifdef OWNPHY_W16
+        .CLK_G1_HZ(156_250_000), // W16: 16-bit width at both rates, pclk 156.25 MHz at 5 Gb/s too (and always with W16=2)
+`else
+        .CLK_G1_HZ(125_000_000),
+`endif
+         .LFPS_BYPASS(`G2_LFPS_BYPASS), .RXDET_ASSUME_US(`G2_RXDET_ASSUME_US)
+`ifdef G2_ONLY
+        , .G1(1'b0)   // G2ONLY=1: no Gen1 core (10 Gb/s-only test build)
+`endif
+    ) u_usb3 (
+        .i_clk(pclk), .i_rst(prst),
+        .o_rx_hp_valid(l_rx_hp_valid), .o_rx_hp_hdr(l_rx_hp_hdr),
+        .o_dpp_start(l_dpp_start), .o_dpp_valid(l_dpp_valid), .o_dpp_data(l_dpp_data), .o_dpp_be(l_dpp_be), .o_dpp_end(l_dpp_end), .o_dpp_err(l_dpp_err),
+        .i_tx_hp_valid(l_tx_hp_valid), .i_tx_hp_hdr(l_tx_hp_hdr), .i_tx_dpp(l_tx_dpp), .i_tx_dpp_len(l_tx_dpp_len), .i_tx_dpp_base(l_tx_dpp_base),
+        .o_tx_hp_ready(l_tx_hp_ready), .o_tx_hp_idle(tx_hp_idle),
+        .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data64(dpp_rdata64),
+        .o_u0_entry(u0_entry), .o_hot_reset(l_hot_reset), .o_warm_reset(l_warm_reset), .o_configured(link_configured), .o_in_u0(l_in_u0),
+        .o_g1_tx_data(u3_tx_data), .o_g1_tx_k(u3_tx_k), .i_g1_rx_data(rx_data), .i_g1_rx_k(rx_k), .i_g1_rx_valid(rx_valid),
+        .o_g2_tx_data(g2_tx_data), .o_g2_tx_synchead(g2_tx_synchead), .o_g2_tx_startblock(g2_tx_startblock), .o_g2_tx_datavalid(g2_tx_datavalid),
+        .i_g2_rx_data(g2_rx_data), .i_g2_rx_synchead(g2_rx_synchead), .i_g2_rx_startblock(g2_rx_startblock), .i_g2_rx_datavalid(rx_valid),
+        .o_power_down(u3_power_down), .o_tx_elecidle(u3_tx_elecidle), .o_tx_detectrx(u3_tx_detectrx), .o_rx_termination(u3_rx_termination),
+        .o_rx_polarity(u3_rx_polarity), .o_rate(g2_rate), .i_rate_now(g2_diag_ctl[5] ? g2_rate : g2_rate_now),   // (held at 10 Gb/s: the LTSSM sees its own request)
+        .i_phy_status(phy_status), .i_rx_status(rx_status), .i_rx_elecidle(rx_elecidle_eff), .i_power_present(1'b1), .i_diag({g2_diag_ctl[9], g2_diag_ctl[1:0]}), .i_no_credit_tmo({g2_diag_ctl[8], g2_diag_ctl[7]}),
+        .o_gen1(g2_gen1), .o_ltssm_state(ltssm_state), .o_g2_state(g2_state), .o_lfps_dbg(g2_lfps_dbg), .o_lfps_mon(g2_lfps_mon),
+        .o_dbg_link(link_dbg), .o_dbg_lc(g2_dbg_lc), .o_dbg_parser(g2_dbg_parser), .o_dbg_rec(g2_rec_why), .o_dbg_txlc(g2_dbg_txlc), .o_dbg_txhp(g2_dbg_txhp), .o_dbg_rxhp(g2_dbg_rxhp));
+    wire l_rx_hp_valid, l_dpp_start, l_dpp_valid, l_dpp_end, l_dpp_err, l_tx_hp_valid, l_tx_dpp, l_tx_hp_ready, l_hot_reset, l_warm_reset, l_in_u0, cdc_ovf;
+    wire [95:0] l_rx_hp_hdr, l_tx_hp_hdr; wire [31:0] l_dpp_data; wire [3:0] l_dpp_be; wire [10:0] l_tx_dpp_len; wire [12:0] l_tx_dpp_base;
+    Usb3ProtoCdc u_cdc (.i_lclk(pclk), .i_lrst(prst), .i_dclk(uclk), .i_drst(urst),
+        .i_rx_hp_valid(l_rx_hp_valid), .i_rx_hp_hdr(l_rx_hp_hdr), .i_dpp_start(l_dpp_start), .i_dpp_valid(l_dpp_valid), .i_dpp_data(l_dpp_data),
+        .i_dpp_be(l_dpp_be), .i_dpp_end(l_dpp_end), .i_dpp_err(l_dpp_err), .i_hot_reset(l_hot_reset), .i_warm_reset(l_warm_reset), .i_in_u0(l_in_u0),
+        .o_tx_hp_valid(l_tx_hp_valid), .o_tx_hp_hdr(l_tx_hp_hdr), .o_tx_dpp(l_tx_dpp), .o_tx_dpp_len(l_tx_dpp_len), .o_tx_dpp_base(l_tx_dpp_base),
+        .i_tx_hp_ready(l_tx_hp_ready), .o_overflow(cdc_ovf),
+        .o_rx_hp_valid(rx_hp_valid), .o_rx_hp_hdr(rx_hp_hdr), .o_dpp_start(dpp_start), .o_dpp_valid(dpp_valid), .o_dpp_data(dpp_data),
+        .o_dpp_be(dpp_be), .o_dpp_end(dpp_end), .o_dpp_err(dpp_err), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_in_u0(in_u0),
+        .i_tx_hp_valid(tx_hp_valid), .i_tx_hp_hdr(tx_hp_hdr), .i_tx_dpp(tx_dpp), .i_tx_dpp_len(tx_dpp_len), .i_tx_dpp_base(tx_dpp_base),
+        .o_tx_hp_ready(tx_hp_ready));
 `else
     Usb3Top #(
 `ifdef LTSSM_LOW_PD
@@ -559,11 +730,12 @@ module top (
         .o_dpp_rd(dpp_rd), .o_dpp_addr(dpp_addr), .i_dpp_data(dpp_rdata),
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
         .o_configured(link_configured), .o_dbg_link(link_dbg));
+`endif
 
 `ifdef HOST_LN3
     // HOST=1 LANE=2ln: the device stays on lane 2 (port 2P), a second core on lane 3 (port 1P, pclk3) is the host
-    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
-        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst), .i_rclk(pclk),
+        .i_ssp(1'b0), .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
@@ -573,7 +745,7 @@ module top (
         .o_reg_wr(), .o_reg_addr(), .o_reg_wdata(), .i_reg_rdata(32'd0),
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
-        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready), .i_txw_two(epw_two), .i_txw_hi(epw_hi), .o_txw_two(epw_two_ok));
     wire h_rx_hp_valid; wire [95:0] h_rx_hp_hdr; wire h_dpp_start, h_dpp_valid, h_dpp_end, h_dpp_err; wire [31:0] h_dpp_data; wire [3:0] h_dpp_be;
     wire h_tx_hp_valid, h_tx_dpp, h_tx_hp_ready; wire [95:0] h_tx_hp_hdr; wire [10:0] h_tx_dpp_len; wire [12:0] h_tx_dpp_base;
     wire h_dpp_rd; wire [12:0] h_dpp_addr; wire [31:0] h_dpp_rdata; wire h_in_u0, h_link_configured; wire [4:0] h_ltssm_state;
@@ -607,12 +779,29 @@ module top (
     assign vendor_reg = 16'd0; assign ep_rx_valid = 1'b0; assign ep_rx_data = 8'd0; assign ep_tx_ready = 1'b0; assign epw_ready = 1'b0;
 `define HOST_ANY
 `else
-    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
-        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+`ifdef DUAL_PHY
+    // SuperSpeedPlus indication for the protocol layer (uclk; quasi-static while in U0): the PHY's rate
+    reg  [1:0] ssp_u = 2'd0;
+    always @(posedge uclk) ssp_u <= {ssp_u[0], g2_rate_now};
+    wire dev_ssp = ssp_u[1];
+`else
+    wire dev_ssp = 1'b0;
+`endif
+    Usb3Device #(.STREAM_FLUSH_US(1000)
+`ifdef G2_ONLY
+        , .RD_ALWAYS(1)   // the read word every clock (Usb3G2Top's framer takes it the clock after a read; the Gen1 core is absent)
+`endif
+    ) u_dev (.i_clk(uclk), .i_rst(urst), .i_rclk(pclk),
+        .i_ssp(dev_ssp), .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
+`ifdef DUAL_PHY
+        // one read port (64 bits) for both cores: a second one stops the BSRAM inference of the EP1 IN buffers
+        .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(), .o_dpp_data64(dpp_rdata64),
+`else
         .i_tx_hp_ready(tx_hp_ready), .i_dpp_rd(dpp_rd), .i_dpp_addr(dpp_addr), .o_dpp_data(dpp_rdata), .o_dpp_data64(),
+`endif
         .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(dbg_event), .o_dbg_strobe(dbg_strobe), .o_dbg_state(dbg_state),
 `ifdef SLOGIC_LA
         .o_vendor_reg(vendor_reg), .i_vendor_status({8'h55, 3'b0, ltssm_state, 7'b0, link_configured, 8'h04}),
@@ -623,7 +812,7 @@ module top (
 `endif
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(ep_rx_ready),
         .i_tx_valid(ep_tx_valid), .i_tx_data(ep_tx_data), .o_tx_ready(ep_tx_ready),
-        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready));
+        .i_txw_valid(epw_valid), .i_txw_data(epw_data), .o_txw_ready(epw_ready), .i_txw_two(epw_two), .i_txw_hi(epw_hi), .o_txw_two(epw_two_ok));
 `endif
 `ifdef HOST_ANY
     // ---------------------------------------------------------------- host (HOST=1): Usb3Host driven over JTAG
@@ -694,15 +883,25 @@ module top (
             prbs15_word = b;
         end
     endfunction
+`ifdef DUAL_PHY
+    reg        prbs_mode = 1'b0;                     // (registered: the compare stays off the EP1 handshakes)
+    always @(posedge uclk) prbs_mode <= vendor_reg == 16'h0001;
+`else
     wire       prbs_mode = vendor_reg == 16'h0001;   // (exactly 1: usb_echo.py writes 0x5AA5 as a register test)
+`endif
     reg        prbs_mode_d = 1'b0;
     reg [14:0] prbs_s = 15'h7FFF;
     reg [31:0] prbs_w = 32'd0;            // registered word (keeps the 32-step XOR network off the RAM write)
-    always @(posedge pclk) begin
+    reg [31:0] prbs_w2 = 32'd0;           // the word after it (two words a clock: epw_two)
+    wire [14:0] prbs_s1 = prbs15_adv32(prbs_s), prbs_s2 = prbs15_adv32(prbs_s1), prbs_s3 = prbs15_adv32(prbs_s2);
+    always @(posedge uclk) begin
         prbs_mode_d <= prbs_mode;
-        if (prbs_mode && !prbs_mode_d) begin prbs_s <= 15'h7FFF; prbs_w <= prbs15_word(15'h7FFF); end
-        else if (prbs_mode && epw_ready) begin prbs_s <= prbs15_adv32(prbs_s); prbs_w <= prbs15_word(prbs15_adv32(prbs_s)); end
+        if (prbs_mode && !prbs_mode_d) begin prbs_s <= 15'h7FFF; prbs_w <= prbs15_word(15'h7FFF); prbs_w2 <= prbs15_word(prbs15_adv32(15'h7FFF)); end
+        else if (prbs_mode && epw_ready && epw_two_ok) begin prbs_s <= prbs_s2; prbs_w <= prbs15_word(prbs_s2); prbs_w2 <= prbs15_word(prbs_s3); end
+        else if (prbs_mode && epw_ready) begin prbs_s <= prbs_s1; prbs_w <= prbs15_word(prbs_s1); prbs_w2 <= prbs15_word(prbs_s2); end
     end
+    assign epw_hi  = prbs_w2;
+    assign epw_two = prbs_mode && prbs_mode_d;   // (the LA stream: one word a clock)
 `ifdef SLOGIC_LA
     // EP1 IN word input: the logic analyzer stream, or the PRBS source while the vendor register is 1
     wire la_dw_valid; wire [31:0] la_dw_data; wire la_dw_ready = epw_ready && !prbs_mode;
@@ -712,13 +911,34 @@ module top (
     assign epw_valid   = prbs_mode && prbs_mode_d;   // (not in the clock that restarts it)
     assign epw_data    = prbs_w;
 `endif
+`ifdef DUAL_PHY
+    // EP1 OUT -> IN loopback through a 2-entry register queue (the direct connection closes a long path from the
+    // OUT buffer's read pointer to the IN buffer's write enable through both of Usb3Device's endpoint handshakes)
+    reg [7:0] lb_d0 = 8'd0, lb_d1 = 8'd0; reg [1:0] lb_n = 2'd0;
+    wire lb_in = ep_rx_valid && ep_rx_ready && !prbs_mode, lb_out = ep_tx_valid && ep_tx_ready;
+    always @(posedge uclk) begin
+        if (urst) lb_n <= 2'd0;
+        else begin
+            case ({lb_in, lb_out})
+                2'b10: begin if (lb_n == 2'd0) lb_d0 <= ep_rx_data; else lb_d1 <= ep_rx_data; lb_n <= lb_n + 2'd1; end
+                2'b01: begin lb_d0 <= lb_d1; lb_n <= lb_n - 2'd1; end
+                2'b11: begin if (lb_n == 2'd1) lb_d0 <= ep_rx_data; else begin lb_d0 <= lb_d1; lb_d1 <= ep_rx_data; end end
+                default: ;
+            endcase
+        end
+    end
+    assign ep_tx_valid = lb_n != 2'd0;
+    assign ep_tx_data  = lb_d0;
+    assign ep_rx_ready = prbs_mode ? 1'b1 : lb_n != 2'd2;
+`else
     assign ep_tx_valid = prbs_mode ? 1'b0 : ep_rx_valid;
     assign ep_tx_data  = ep_rx_data;
     assign ep_rx_ready = prbs_mode ? 1'b1 : ep_tx_ready;
+`endif
 
 `ifdef SLOGIC_LA
     // ---------------------------------------------------------------- logic analyzer (src/slogic32u3/la_s32.v)
-    la_s32 u_la (.pclk(pclk), .prst(prst), .la_ch(la_ch), .vref_pwm(vref_pwm),
+    la_s32 u_la (.pclk(uclk), .prst(urst), .la_ch(la_ch), .vref_pwm(vref_pwm),
         .reg_wr(reg_wr), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata),
         .dw_valid(la_dw_valid), .dw_data(la_dw_data), .dw_ready(la_dw_ready), .active(), .s_lock(), .srst()
 `ifdef LA_DDR
@@ -731,6 +951,7 @@ module top (
     // ---------------------------------------------------------------- statistics (pclk)
     reg [15:0] cnt_u0 = 16'd0, cnt_hp = 16'd0, cnt_reset = 16'd0, cnt_dpp_err = 16'd0, cnt_physt = 16'd0;
     reg [31:0] cnt_bytes = 32'd0;
+    reg [1:0]  pma_s = 2'd0;
     reg [15:0] ts_err_acc = 16'd0;
     reg [4:0]  st_max = 5'd0, st_d = 5'd0;
     reg [31:0] st_seen = 32'd0;
@@ -746,6 +967,12 @@ module top (
         if (g2_dbg_parser[1]) cnt_reset <= cnt_reset + 16'd1;
         if (g2_dbg_parser[0]) cnt_dpp_err[15:8] <= cnt_dpp_err[15:8] + 8'd1;
         if (g2_dbg_parser[3] && g2_dbg_lc == 11'h180) cnt_dpp_err[7:0] <= cnt_dpp_err[7:0] + 8'd1;   // LBAD received (our headers corrupted at the host)
+`elsif DUAL_PHY
+        // DUAL (pclk side): hp = headers the link accepted, rst = hot / warm resets, dppErr = {link go_recovery[7:0], LBAD received[7:0]}
+        if (l_rx_hp_valid) cnt_hp <= cnt_hp + 16'd1;
+        if (l_hot_reset || l_warm_reset) cnt_reset <= cnt_reset + 16'd1;
+        if (g2_dbg_parser[0] && cnt_dpp_err[15:8] != 8'hFF) cnt_dpp_err[15:8] <= cnt_dpp_err[15:8] + 8'd1;
+        if (g2_dbg_parser[3] && g2_dbg_lc == 11'h180 && cnt_dpp_err[7:0] != 8'hFF) cnt_dpp_err[7:0] <= cnt_dpp_err[7:0] + 8'd1;
 `else
         if (rx_hp_valid) cnt_hp <= cnt_hp + 16'd1;
         if (hot_reset || warm_reset) cnt_reset <= cnt_reset + 16'd1;
@@ -759,6 +986,18 @@ module top (
             cnt_bytes[15:0] <= cnt_bytes[15:0] + 16'd1;
             if (cnt_bytes[15:0] == 16'hFFFF) begin cnt_bytes[31:16] <= ts_err_acc + {12'd0, g2_ts_err}; ts_err_acc <= 16'd0; end
             else if (ts_err_acc < 16'hFFF0) ts_err_acc <= ts_err_acc + {12'd0, g2_ts_err};
+        end
+`elsif DUAL_PHY
+        // DUAL: Gen2 receive diagnostics instead of a byte count: {PHY RX bit-phase slips, overruns, pma_rx_lock now,
+        // pma_rx_lock seen at 10 Gb/s, locked at 10 Gb/s seen, 10 Gb/s seen, clocks locked at 10 Gb/s (saturating)}
+        cnt_bytes[31:20] <= {g2_slips, g2_overruns};
+        pma_s <= {pma_s[0], g2_pma_lock};
+        cnt_bytes[19] <= pma_s[1];
+        if (g2_rate_now && pma_s[1]) cnt_bytes[18] <= 1'b1;
+        if (g2_rate_now) cnt_bytes[16] <= 1'b1;
+        if (g2_rate_now && g2_locked) begin
+            cnt_bytes[17] <= 1'b1;
+            if (cnt_bytes[15:0] != 16'hFFFF) cnt_bytes[15:0] <= cnt_bytes[15:0] + 16'd1;
         end
 `else
         if (ep_rx_valid && ep_rx_ready) cnt_bytes <= cnt_bytes + 32'd1;
@@ -888,6 +1127,8 @@ module top (
         dbg_upar[5], dbg_upar[2], 2'b0, fd_st, dbg_rxdet, fd_detrx, c_swren, // [111:96]
 `elsif GEN2_PHY
         dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], g2_dbg_link, // [111:96] (GEN2: [103:96] live Usb3Link state {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt})
+`elsif DUAL_PHY
+        dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], link_dbg, // [111:96] (DUAL: [103:96] live Usb3Link state {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt})
 `else
         dbg_upar[5], dbg_upar[2], g2_diag, usb_dm_s[1], usb_dp_s[1], c_swren, // [111:96] (upar diag: ready levels, GEN2 PHY sticky flags [109:106], D-/D+ levels [105:104], master writes)
 `endif
@@ -955,6 +1196,16 @@ module top (
     wire [431:0] cap = {cnt_disp, cnt_dec, cnt_com, up, snap, pf, pads_s, phy_resetn, ref_lock, 16'h5B31};
 `endif
     // ---------------------------------------------------------------- packet trace (ER2)
+    // header handshakes as the trace / header log see them: in DUAL builds the device side (rx_hp_*, tx_hp_*) runs
+    // on uclk, so the pclk-side logs take the link side of Usb3ProtoCdc instead (sampling uclk pulses at pclk tore
+    // the entries and doubled / dropped headers)
+`ifdef DUAL_PHY
+    wire        t_rx_hp_valid = l_rx_hp_valid;      wire [95:0] t_rx_hp_hdr = l_rx_hp_hdr;
+    wire        t_tx_hp_valid = l_tx_hp_valid && l_tx_hp_ready; wire [95:0] t_tx_hp_hdr = l_tx_hp_hdr;
+`else
+    wire        t_rx_hp_valid = rx_hp_valid;        wire [95:0] t_rx_hp_hdr = rx_hp_hdr;
+    wire        t_tx_hp_valid = tx_hp_valid && tx_hp_ready; wire [95:0] t_tx_hp_hdr = tx_hp_hdr;
+`endif
     // 1024 pclk words of {RxStatus, RxValid, RxDataK, RxData, TxDataK, TxData} in a ring that runs
     // until a trigger, then 'post' more words and frozen; the write pointer is then the oldest entry.
     // Trigger modes (ER2 write with bit 30 = re-arm, bits 29:28 = mode; default mode 1 after reset):
@@ -969,6 +1220,21 @@ module top (
     reg         tsel = 1'b0;               // bit 26 (GEN2): read the transmit-stream buffer instead of the receive one (both are always logged)
     //                                       bit 25: select only (no re-arm)
     reg  [3:0]  tnth = 4'd0;               // bits 23:20 on arming: mode 0 triggers on the (tnth+1)-th addressed SETUP
+`ifdef DUAL_PHY
+`ifndef HOST_ANY
+    // DUAL: ER2 write with bit 30 = 0, bit 27 = 0, bit 26 = 1, [25:24] = 0: run-time diagnostics [4:0] (usb3_drp.py --diag;
+    // [0] LFPS bypass for a SerDes loopback at 10 Gb/s, [1] a far-end receiver assumed after 200 us, [2] / [3] the Gen2
+    // block header bit order / 80-bit word layout of usb3_dualphy.v inverted, [4] raw 10 Gb/s receive words in the trace,
+    // [5] PHY held at 10 Gb/s, [6] lane resets held, [7] Gen2 CREDIT_HP_TIMER timeouts ignored, [8] Type 1 sent without credits, [9] Gen1 only)
+    reg  [9:0]  diag_o = 10'd0;
+    always @(posedge osc) if (w2 && !w2_data[30] && !w2_data[27] && w2_data[26] && w2_data[25:24] == 2'd0) diag_o <= w2_data[9:0];
+    reg  [9:0]  diag_p0 = 10'd0, diag_p1 = 10'd0;   // (quasi-static: set while the link is down)
+    always @(posedge pclk) begin diag_p0 <= diag_o; diag_p1 <= diag_p0; end
+    assign g2_diag_ctl = diag_p1;
+`else
+    assign g2_diag_ctl = 10'd0;
+`endif
+`endif
     always @(posedge osc) if (w2 && w2_data[30]) begin tsel <= w2_data[26]; if (!w2_data[25]) begin tmode <= w2_data[29:28]; tnth <= w2_data[23:20]; rearm_t <= ~rearm_t; end end
     reg  [2:0]  rearm_s = 3'd0;
     always @(posedge pclk) rearm_s <= {rearm_s[1:0], rearm_t};
@@ -979,7 +1245,7 @@ module top (
     always @(posedge pclk) begin
         st_q <= ltssm_state;
         if (rearm) begin dph_seen <= 1'b0; tmode_p <= tmode; end
-        else if (rx_hp_valid && rx_hp_hdr[4:0] == 5'h08) dph_seen <= 1'b1;
+        else if (t_rx_hp_valid && t_rx_hp_hdr[4:0] == 5'h08) dph_seen <= 1'b1;
     end
 `ifdef GEN2_PHY
     // GEN2 builds: mode 3 triggers on the first control block received in Polling.Active (after the receive polarity
@@ -989,10 +1255,20 @@ module top (
     always @(posedge pclk) st_prev_t <= ltssm_state;
     wire t_ev3 = ltssm_state == 5'd10 && st_prev_t != 5'd10;   // Polling.Idle entry (511 before / 511 after)
 `elsif SLOGIC32U3
-    // SLogic32U3 bring-up: mode 3 = Polling.Active -> Polling.Configuration (256 words before, 767 after)
     reg [4:0] st_prev_t = 5'd0;
     always @(posedge pclk) st_prev_t <= ltssm_state;
+`ifdef DUAL_PHY
+    // DUAL: mode 3 = the first U0 -> Recovery.Active after a U0 entry from Polling (the header log as a ring of all
+    // headers and link events, frozen 64 entries later)
+    reg  t3_fresh = 1'b0;
+    always @(posedge pclk)
+        if (st_prev_t == 5'd10 && ltssm_state == 5'd11) t3_fresh <= 1'b1;
+        else if (st_prev_t == 5'd11 && ltssm_state == 5'd14) t3_fresh <= 1'b0;
+    wire t_ev3 = t3_fresh && st_prev_t == 5'd11 && ltssm_state == 5'd14;
+`else
+    // SLogic32U3 bring-up: mode 3 = Polling.Active -> Polling.Configuration (256 words before, 767 after)
     wire t_ev3 = st_prev_t != 5'd9 && ltssm_state == 5'd9;
+`endif
 `else
     wire t_ev3 = dbg_event;
 `endif
@@ -1003,6 +1279,14 @@ module top (
         if (ltssm_state <= 5'd10 || (ltssm_state >= 5'd19 && ltssm_state <= 5'd21)) from_rec_p <= 1'b0;
         else if (ltssm_state >= 5'd14 && ltssm_state <= 5'd16) from_rec_p <= 1'b1;
     wire t_ev2 = ltssm_state == 5'd11 && st_prev_t == 5'd16;    // U0 entry from Recovery.Idle (256 before / 767 after: both advertisements; was: Polling.Config entry)
+`elsif DUAL_PHY
+    // DUAL: mode 2 = the first DP header received since arming (any address: SETUP to address 0 and our ACK),
+    // or with --nth 16 the U0 entry from Polling (our Port Capability / Configuration Response LMPs); 256 before,
+    // 767 after. At 10 Gb/s the trace then logs the Gen2 transmit stream (scrambled 128b/132b words).
+    reg  t2_dp_seen = 1'b0;
+    always @(posedge pclk) if (rearm) t2_dp_seen <= 1'b0; else if (t_rx_hp_valid && t_rx_hp_hdr[4:0] == 5'h08) t2_dp_seen <= 1'b1;
+    wire t_ev2 = tnth == 4'd15 ? (st_prev_t == 5'd10 && ltssm_state == 5'd11)
+                               : (t_rx_hp_valid && t_rx_hp_hdr[4:0] == 5'h08 && !t2_dp_seen);
 `else
     wire t_ev2 = dpp_err;
 `endif
@@ -1015,7 +1299,7 @@ module top (
 `endif
     // mode 0: the (tnth+1)-th DP header (SETUP) to a non-zero address since arming (usb3_trace.py --nth; the
     // control transfer the host abandoned in r55 was the 4th; 256 before / 767 after)
-    wire   setup_addr = rx_hp_valid && rx_hp_hdr[4:0] == 5'h08 && rx_hp_hdr[31:25] != 7'd0;
+    wire   setup_addr = t_rx_hp_valid && t_rx_hp_hdr[4:0] == 5'h08 && t_rx_hp_hdr[31:25] != 7'd0;
     reg  [3:0] setup_cnt = 4'd0;
     always @(posedge pclk) if (rearm) setup_cnt <= 4'd0; else if (setup_addr && setup_cnt != 4'd15) setup_cnt <= setup_cnt + 4'd1;
     wire t_ev = tmode_p == 2'd0 ? (setup_addr && setup_cnt == tnth) :
@@ -1026,12 +1310,19 @@ module top (
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : tmode_p == 2'd3 ? 10'd511 : tmode_p == 2'd2 ? 10'd767 : 10'd511;   // mode 3: mostly the partner's TS1 after Polling.Active entry; mode 2: U0 from its entry
 `else
 `ifdef SLOGIC32U3
-    wire [9:0] t_post = tmode_p == 2'd0 || tmode_p == 2'd3 ? 10'd767 : 10'd255;
+    wire [9:0] t_post = tmode_p == 2'd0 || tmode_p == 2'd3 || tmode_p == 2'd2 ? 10'd767 : 10'd255;
 `else
     wire [9:0] t_post = tmode_p == 2'd0 ? 10'd767 : 10'd255;
 `endif
 `endif
+`ifdef DUAL_PHY
+    reg  [80:0] tbuf [0:1023];      // DUAL: raw 10 Gb/s receive words {valid, bits [79:0]} with g2_diag_ctl[4]
+    reg         raw_rq = 1'b0;
+    always @(posedge pclk) raw_rq <= g2_rate_now;
+    wire        t_raw = g2_rate_now && !raw_rq;   // raw mode: the trigger is the change to 10 Gb/s (256 words before, 767 after)
+`else
     reg  [75:0] tbuf [0:1023];
+`endif
     reg  [69:0] tbuf_tx [0:1023];   // GEN2: {TxDataValid, TxStartBlock, TxSyncHead, TxData[63:0]} logged alongside
     reg  [9:0]  twp = 10'd0, tpost = 10'd0;
     reg         ttrig = 1'b0, tfull = 1'b0;
@@ -1056,10 +1347,21 @@ module top (
                 else ttrig <= 1'b1;
             end
 `else
+`ifdef DUAL_PHY
+            // mode 2 at 10 Gb/s: the Gen2 transmit words in the layout usb3_trace.py --gen2 reads as a receive stream
+            // ({valid, startblock, synchead} at [72:67], again at [65:64])
+            tbuf[twp] <= g2_diag_ctl[4] ? {rx_valid, g2_rx_hi, g2_rx_data} :
+                         (tmode_p == 2'd2 && g2_rate_now) ? {8'd0, g2_tx_datavalid, g2_tx_startblock, g2_tx_synchead, 1'b0, g2_tx_datavalid, g2_tx_startblock, g2_tx_data} :
+                         {5'd0, rx_status, rx_valid, rx_k, rx_data, tx_k, tx_data};
+            twp <= twp + 10'd1;
+            if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == (g2_diag_ctl[4] ? 10'd767 : t_post)) tfull <= 1'b1; end
+            else if (g2_diag_ctl[4] ? (g2_diag_ctl[5] ? rx_valid : t_raw) : t_ev) ttrig <= 1'b1;   // (held at 10 Gb/s: the first word received)
+`else
             tbuf[twp] <= {rx_status, rx_valid, rx_k, rx_data, tx_k, tx_data};
             twp <= twp + 10'd1;
             if (ttrig) begin tpost <= tpost + 10'd1; if (tpost == t_post) tfull <= 1'b1; end
             else if (t_ev) ttrig <= 1'b1;
+`endif
 `endif
 `endif
         end
@@ -1073,11 +1375,58 @@ module top (
     reg          hrun = 1'b0, hwrap = 1'b0, htrig = 1'b0, hfrz = 1'b0;
     reg  [6:0]   hpost = 7'd0;
     wire         hring = tmode_p == 2'd3;     // ring mode: frozen 64 entries after the trigger
+`ifdef DUAL_PHY
+    wire         dbg_strobe_t = 1'b0;         // (uclk)
+`else
+    wire         dbg_strobe_t = dbg_strobe;
+`endif
     // ITPs (every 125 us) are not logged; in ring mode only EP1 IN traffic (DW1 direction 1, endpoint 1)
-    wire         hin_rx = rx_hp_hdr[39] && rx_hp_hdr[43:40] == 4'd1;
-    wire         hin_tx = tx_hp_hdr[39] && tx_hp_hdr[43:40] == 4'd1;
-    wire         hev_rx = rx_hp_valid && rx_hp_hdr[4:0] != 5'h0C && (!hring || hin_rx);
-    wire         hev_tx = tx_hp_valid && tx_hp_ready && (!hring || hin_tx);
+`ifdef DUAL_PHY
+    wire         hin_rx = 1'b1;   // DUAL: the ring logs every header (mode 3 = U0 -> Recovery, see t_ev3)
+    wire         hin_tx = 1'b1;
+`else
+    wire         hin_rx = t_rx_hp_hdr[39] && t_rx_hp_hdr[43:40] == 4'd1;
+    wire         hin_tx = t_tx_hp_hdr[39] && t_tx_hp_hdr[43:40] == 4'd1;
+`endif
+`ifdef DUAL_PHY
+    // DUAL ring mode (mode 3): the parser's / framer's header packets (LMPs, retransmissions and headers the link
+    // drops included; ITPs left out) and link events, all through one register stage (timing): entries of type
+    // 1Bh (go_recovery, DW1 = cause, Usb3Link o_dbg_rec), 1Ch (a header with a bad CRC, DW1 = its DW0),
+    // 1Dh (a link command other than LUP / LDN, DW1 = word, bit 16 = transmitted), 1Eh (LTSSM state, DW1).
+    // Transmitted LGOOD_n / LCRD1_x are left out (the answers to the ITPs every 125 us would fill the ring).
+    reg          hr_rxv = 1'b0, hr_rxok = 1'b0, hr_txv = 1'b0, hr_lcv = 1'b0;
+    reg  [95:0]  hr_rxh = 96'd0, hr_txh = 96'd0;
+    reg  [3:0]   hr_rec = 4'd0;
+    reg  [11:0]  hr_tlc = 12'd0;
+    reg  [10:0]  hr_lc = 11'd0;
+    reg  [4:0]   hr_st = 5'd0, hx_st = 5'd0;
+    always @(posedge pclk) begin
+        hr_rxv <= g2_dbg_rxhp[97]; hr_rxok <= g2_dbg_rxhp[96]; hr_rxh <= g2_dbg_rxhp[95:0];
+        hr_txv <= g2_dbg_txhp[96]; hr_txh <= g2_dbg_txhp[95:0];
+        hr_rec <= g2_rec_why; hr_tlc <= g2_dbg_txlc; hr_lcv <= g2_dbg_parser[3]; hr_lc <= g2_dbg_lc;
+        hr_st <= ltssm_state; hx_st <= hr_st;
+    end
+    wire         hev_rx = hring ? hr_rxv && hr_rxok && hr_rxh[4:0] != 5'h0C : t_rx_hp_valid && t_rx_hp_hdr[4:0] != 5'h0C;
+    wire         hev_tx = hring ? hr_txv : t_tx_hp_valid;
+    wire [95:0]  hev_rxh = hring ? hr_rxh : t_rx_hp_hdr;
+    wire [95:0]  hev_txh = hring ? hr_txh : t_tx_hp_hdr;
+    wire         hx_rec = hr_rec != 4'd0;
+    wire         hx_stc = hr_st != hx_st;
+    wire         hx_crc = hr_rxv && !hr_rxok;
+    wire         hx_lc  = hr_lcv && hr_lc != 11'h400 && hr_lc != 11'h580;
+    wire         hx_tlc = hr_tlc[11] && hr_tlc[10:0] != 11'h400 && hr_tlc[10:0] != 11'h580 &&
+                          hr_tlc[10:4] != 7'h00 && hr_tlc[10:2] != 9'h020;
+    wire         hx_v   = hring && (hx_rec || hx_stc || hx_crc || hx_lc || hx_tlc);
+    wire [95:0]  hx_e   = hx_rec ? {32'd0, 28'd0, hr_rec, 32'h1B} : hx_stc ? {32'd0, 27'd0, hr_st, 32'h1E} :
+                          hx_crc ? {32'd0, hr_rxh[31:0], 32'h1C} : hx_lc ? {32'd0, 21'd0, hr_lc, 32'h1D} : {32'd0, 15'd0, 1'b1, 5'd0, hr_tlc[10:0], 32'h1D};
+`else
+    wire         hev_rx = t_rx_hp_valid && t_rx_hp_hdr[4:0] != 5'h0C && (!hring || hin_rx);
+    wire         hev_tx = t_tx_hp_valid && (!hring || hin_tx);
+    wire [95:0]  hev_rxh = t_rx_hp_hdr;
+    wire [95:0]  hev_txh = t_tx_hp_hdr;
+    wire         hx_v   = 1'b0;
+    wire [95:0]  hx_e   = 96'd0;
+`endif
     always @(posedge pclk) begin
         hts <= hts + 24'd1;
         if (in_u0) hrun <= 1'b1;
@@ -1086,9 +1435,9 @@ module top (
             if (hring && t_ev) htrig <= 1'b1;
             // ring mode also logs Usb3Device's EP1 IN state at every ACK it handles / packet it issues:
             // an entry of type 5'h1F with the state in DW1
-            if (hrun && !hfrz && (hring || !hwp[7]) && (hev_rx || hev_tx || (hring && dbg_strobe))) begin
-                hlog[hwp[6:0]] <= hev_rx ? {1'b0, hts, rx_hp_hdr} : (hring && dbg_strobe) ? {1'b1, hts, dbg_state, 32'h1F} :
-                                  {1'b1, hts, tx_hp_hdr};
+            if (hrun && !hfrz && (hring || !hwp[7]) && (hev_rx || hev_tx || (hring && dbg_strobe_t) || hx_v)) begin
+                hlog[hwp[6:0]] <= hev_rx ? {1'b0, hts, hev_rxh} : hev_tx ? {1'b1, hts, hev_txh} :
+                                  (hring && dbg_strobe_t) ? {1'b1, hts, dbg_state, 32'h1F} : {1'b0, hts, hx_e};
                 hwp <= {1'b0, hwp[6:0] + 7'd1} | {hring ? 1'b0 : hwp[6:0] == 7'd127, 7'd0};
                 if (hring && hwp[6:0] == 7'd127) hwrap <= 1'b1;
                 if (hring && htrig) begin hpost <= hpost + 7'd1; if (hpost == 7'd63) hfrz <= 1'b1; end

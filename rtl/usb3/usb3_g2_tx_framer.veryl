@@ -89,6 +89,9 @@ module Usb3G2TxFramer (
     var pend_n   : logic<5>  ; // 0..12
     var pend_lp  : logic<7>  ; // where it lands (symbols, in the next clock's buffer coordinates)
     var pend_data: logic     ; // the push is payload: fold it into the CRC-32
+    var crc32    : logic<32> ; // the CRC-32 of the payload pushed so far
+    var pend_crc : logic     ; // the push is the CRC-32: its bytes are ~crc32 (final by then), filled in at stage B
+    var push_crc : logic     ;
     var pend_dn  : logic<4>  ;
     var pend2_al : logic<192>; // the push shifted to its offset within a word
     var pend2_mk : logic<24> ;
@@ -143,6 +146,8 @@ module Usb3G2TxFramer (
     var room12    : logic     ;
     var pad_n     : logic<4>  ; // Idle symbols that complete the word after a 4-symbol push
     var cnt_pend_n: logic<7>  ;
+    var room8_n   : logic     ; // next room8 / room12 (cnt_pend_n <= 56 / 52), compared per push class
+    var room12_n  : logic     ;
     assign pad_n   = {1'b0, 3'd4 - cnt_pend[2:0]}; // a pop changes cnt by 8: [2:0] unaffected
     assign empty_n = cnt_eff == 0 && pend_n == 0 && push_n == 0;
 
@@ -151,7 +156,7 @@ module Usb3G2TxFramer (
     var mk_n: logic<24> ;
     var ws_n: logic<3>  ;
     always_comb {
-        al_n = {64'd0, pend_d} << {pend_lp[2:0], 3'b0};
+        al_n = {64'd0, pend_d | (if pend_crc ? {96'd0, ~crc32} : 128'd0)} << {pend_lp[2:0], 3'b0};
         for i in 0..24 {
             var ii     : logic<7>;
             ii      = i;
@@ -203,7 +208,6 @@ module Usb3G2TxFramer (
     var has_dpp: logic    ;
     var remain : logic<11>; // payload bytes not yet pushed
     var crc16  : logic<16>;
-    var crc32  : logic<32>;
 
     // CRC-32 update in two register stages (the CRC is linear: w(crc, d) = w(crc, 0) ^ w(0, d)):
     // the data half of the pushed bytes first (gsel, from pend_d / fin), then the
@@ -213,29 +217,31 @@ module Usb3G2TxFramer (
     var crc32_n: logic<32>;
     var gsel_n : logic<32>;
     always_comb {
-        var b8: logic<32>;
-        var b4: logic<32>;
-        var b3: logic<32>;
-        var b2: logic<32>;
-        var b1: logic<32>;
-        var a8: logic<32>;
-        var a4: logic<32>;
-        var a3: logic<32>;
-        var a2: logic<32>;
-        var a1: logic<32>;
-        b8     = crc32_w8(32'd0, pend_d[63:0]);
-        b4     = crc32_w4(32'd0, fin);
-        b3     = crc32_w3(32'd0, fin[23:0]);
-        b2     = crc32_w2(32'd0, fin[15:0]);
-        b1     = crc32_w1(32'd0, fin[7:0]);
-        gsel_n = (if csel[4] ? b8 : 32'd0) | (if csel[3] ? b4 : 32'd0) | (if csel[2] ? b3 : 32'd0) | (if csel[1] ? b2 : 32'd0) | (if csel[0] ? b1 : 32'd0);
-        a8     = crc32_w8(crc32, 64'd0);
-        a4     = crc32_w4(crc32_b, 32'd0);
-        a3     = crc32_w3(crc32_b, 24'd0);
-        a2     = crc32_w2(crc32_b, 16'd0);
-        a1     = crc32_w1(crc32_b, 8'd0);
+        var b8     : logic<32>;
+        var b4     : logic<32>;
+        var b3     : logic<32>;
+        var b2     : logic<32>;
+        var b1     : logic<32>;
+        var a8     : logic<32>;
+        var a4     : logic<32>;
+        var a3     : logic<32>;
+        var a2     : logic<32>;
+        var a1     : logic<32>;
+        b8      = crc32_w8(32'd0, pend_d[63:0]);
+        b4      = crc32_w4(32'd0, fin);
+        b3      = crc32_w3(32'd0, fin[23:0]);
+        b2      = crc32_w2(32'd0, fin[15:0]);
+        b1      = crc32_w1(32'd0, fin[7:0]);
+        gsel_n  = (if csel[4] ? b8 : 32'd0) | (if csel[3] ? b4 : 32'd0) | (if csel[2] ? b3 : 32'd0)
+            | (if csel[1] ? b2 : 32'd0) | (if csel[0] ? b1 : 32'd0);
+        a8      = crc32_w8(crc32, 64'd0);
+        a4      = crc32_w4(crc32_b, 32'd0);
+        a3      = crc32_w3(crc32_b, 24'd0);
+        a2      = crc32_w2(crc32_b, 16'd0);
+        a1      = crc32_w1(crc32_b, 8'd0);
         crc32_n = ((if csel2 == 0 ? crc32 : 32'd0) | (if csel2[4] ? a8 : 32'd0) | (if csel2[3] ? a4 : 32'd0)
-            | (if csel2[2] ? a3 : 32'd0) | (if csel2[1] ? a2 : 32'd0) | (if csel2[0] ? a1 : 32'd0)) ^ (if csel2 != 0 ? gsel : 32'd0);
+                | (if csel2[2] ? a3 : 32'd0) | (if csel2[1] ? a2 : 32'd0) | (if csel2[0] ? a1 : 32'd0))
+            ^ (if csel2 != 0 ? gsel : 32'd0);
     }
 
     var addr   : logic<13>;
@@ -259,8 +265,9 @@ module Usb3G2TxFramer (
     assign dsrc   = d0;
     assign dsrc_v = v0;
     assign occ    = {1'b0, v0} + {1'b0, v1} + {1'b0, rd_pend};
-    var dn: logic<4>; // bytes of it that belong to the payload (1..8)
-    assign dn = if remain >= 8 ? 4'd8 : remain[3:0];
+    var dn  : logic<4>; // bytes of it that belong to the payload (1..8)
+    var dn_r: logic<4>; // = min(remain, 8), kept with remain (off the room8 path)
+    assign dn = dn_r;
 
     // next cnt_pend: the sum for this clock's push class (all sums from registers)
     always_comb {
@@ -280,6 +287,20 @@ module Usb3G2TxFramer (
         sum        = (if pk == 0 ? cnt_pend : 6'd0) | (if pk[0] ? s8 : 6'd0) | (if pk[1] ? s12 : 6'd0)
             | (if pk[2] ? s4p : 6'd0) | (if pk[3] ? sdn : 6'd0) | (if pk[4] ? s4 : 6'd0) | (if pk[5] ? sfl : 6'd0);
         cnt_pend_n = if pop ? sum - 8 : sum; // (pop arrives late from the block layer: one level at the end)
+        // the room checks per class (constant sums compare cnt_pend itself), pk and pop select at the end
+        var le56: logic<7>;
+        var le64: logic<7>;
+        var le52: logic<7>;
+        var le60: logic<7>;
+        le56 = {s4 <= 56, sdn <= 56, s4p <= 56, s12 <= 56, s8 <= 56, sfl <= 56, cnt_pend <= 56};
+        le64 = {s4 <= 64, sdn <= 64, s4p <= 64, s12 <= 64, s8 <= 64, sfl <= 64, cnt_pend <= 64};
+        le52 = {s4 <= 52, sdn <= 52, s4p <= 52, s12 <= 52, s8 <= 52, sfl <= 52, cnt_pend <= 52};
+        le60 = {s4 <= 60, sdn <= 60, s4p <= 60, s12 <= 60, s8 <= 60, sfl <= 60, cnt_pend <= 60};
+        // index: 0 none, 1 flush, 2 8, 3 12, 4 4 + pad, 5 dn, 6 4
+        var ksel    : logic<7>;
+        ksel     = {pk[4], pk[3], pk[2], pk[1], pk[0], pk[5], pk == 0};
+        room8_n  = if pop ? |(ksel & le64) : |(ksel & le56);
+        room12_n = if pop ? |(ksel & le60) : |(ksel & le52);
     }
 
     function crc32_wn (
@@ -310,6 +331,7 @@ module Usb3G2TxFramer (
         pk         = 0;
         push_d     = 0;
         push_data  = 0;
+        push_crc   = 0;
         o_lc_ready = 0;
         o_hp_ready = 0;
         o_dpp_rd   = 0;
@@ -381,10 +403,11 @@ module Usb3G2TxFramer (
                 // (csel2 may still hold the last update: crc32_n is then the final value, pushed
                 // without waiting a clock, which the stream cannot afford)
                 if room8 && !pend_data && fold2 == 0 && csel == 0 {
-                    adv    = 1;
-                    push_n = 4;
-                    pk     = 6'b010000;
-                    push_d = {96'd0, ~crc32_n};
+                    adv      = 1;
+                    push_n   = 4;
+                    pk       = 6'b010000;
+                    push_d   = 0; // (stage B puts ~crc32 in: crc32 is crc32_n of this clock then)
+                    push_crc = 1;
                 }
             }
             State::DppEnd: {
@@ -430,6 +453,7 @@ module Usb3G2TxFramer (
             pend2_n   = 0;
             pend_n    = 0;
             pend_data = 0;
+            pend_crc  = 0;
             pend_dn   = 0;
             cnt_pend  = 0;
             room8     = 1;
@@ -446,6 +470,7 @@ module Usb3G2TxFramer (
             lc_w      = 0;
             has_dpp   = 0;
             remain    = 0;
+            dn_r      = 0;
             crc16     = 0;
             crc32     = 0;
             addr      = 0;
@@ -457,18 +482,19 @@ module Usb3G2TxFramer (
             rem_rd    = 0;
             words     = 0;
         } else {
-            sbuf      = buf_nx;
-            cnt       = cnt_eff;
-            cnt_pend  = cnt_pend_n;
+            sbuf     = buf_nx;
+            cnt      = cnt_eff;
+            cnt_pend = cnt_pend_n;
             // (64 symbols: with 48 the tail of a 17..32-byte payload -- the last partial word,
             // the CRC-32 fold, CRC and END -- was held by the room checks while the output had
             // already started at 40 and the stream ran dry: an Idle word inside the packet, r53)
-            room8     = cnt_pend_n <= 56;
-            room12    = cnt_pend_n <= 52;
+            room8     = room8_n;
+            room12    = room12_n;
             pend_d    = push_d;
             pend_n    = push_n;
             pend_lp   = cnt_base;
             pend_data = push_data;
+            pend_crc  = push_crc;
             pend_dn   = dn;
             pend2_al  = al_n;
             pend2_mk  = mk_n;
@@ -494,9 +520,9 @@ module Usb3G2TxFramer (
                 :
                     5'b00001
                 ;
-                fin    = push_d[31:0];
+                fin    = dsrc[31:0]; // (= push_d: a data push is the payload word; push_d's other cases stay off fin)
                 fold2  = if dn >= 4 && dn != 8 ? dn[1:0] : 2'd0;
-                fold_d = push_d[63:32];
+                fold_d = dsrc[63:32];
             } else if fold2 != 0 {
                 csel  = if fold2 == 3 ? 5'b00100 : if fold2 == 2 ? 5'b00010 : 5'b00001;
                 fin   = fold_d;
@@ -562,6 +588,7 @@ module Usb3G2TxFramer (
                         lcw     = lcw_make(i_hp_lcw);
                         has_dpp = i_hp_dpp;
                         remain  = i_hp_dpp_len;
+                        dn_r    = if i_hp_dpp_len >= 8 ? 4'd8 : i_hp_dpp_len[3:0];
                         words   = (i_hp_dpp_len + 7) >> 3;
                         rem_rd  = (i_hp_dpp_len + 7) >> 3;
                         crc16   = crc16_w4(16'hFFFF, i_hp_hdr[31:0]);
@@ -597,6 +624,7 @@ module Usb3G2TxFramer (
                 State::DppData: {
                     if adv {
                         remain = remain - {7'd0, dn};
+                        dn_r   = if remain >= 16 ? 4'd8 : if remain >= 8 ? {1'b0, remain[2:0]} : 4'd0;
                         if remain == {7'd0, dn} {
                             state = State::DppCrc;
                         }

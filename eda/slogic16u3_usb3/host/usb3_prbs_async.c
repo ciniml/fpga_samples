@@ -5,8 +5,10 @@
  * a request scheduled, and checks every byte against PRBS15 (same source and bit order as usb3_prbs.py).
  *
  *     cc -O2 -o usb3_prbs_async usb3_prbs_async.c -lusb-1.0
- *     usb3_prbs_async [-s SECONDS] [-q QUEUE] [-b SIZE] [-m MODE] [-n]   (-n: no check; -m 2: the source at
- *         the logic analyzer's 400.7 MB/s through a modelled LA FIFO, see usb3_status.py)
+ *     usb3_prbs_async [-s SECONDS] [-q QUEUE] [-b SIZE] [-m MODE] [-n] [-r]   (-n: no check; -m 2: the source at
+ *         the logic analyzer's 400.7 MB/s through a modelled LA FIFO, see usb3_status.py; -r: after a failed
+ *         transfer, cancel the others, clear the endpoint halt (ClearFeature) and go on; the check finds the
+ *         PRBS phase again after the gap, the count of these restarts is printed)
  */
 #include <libusb-1.0/libusb.h>
 #include <stdio.h>
@@ -17,7 +19,7 @@
 
 #define PERIOD 32767
 static unsigned char tab[PERIOD * 2];
-static int phase = -1, nocheck, running = 1, inflight;
+static int phase = -1, nocheck, running = 1, inflight, resync, failed, restarts;
 static unsigned long long total, errs, first_err = ~0ULL;
 
 static void prbs15_table(void) {
@@ -61,12 +63,14 @@ static void check(const unsigned char *d, int n) {
 
 static void LIBUSB_CALL cb(struct libusb_transfer *t) {
     if (t->status != LIBUSB_TRANSFER_COMPLETED) {
-        fprintf(stderr, "transfer status %d after %llu bytes\n", t->status, total);
-        running = 0; inflight--; return;
+        if (t->status != LIBUSB_TRANSFER_CANCELLED)
+            fprintf(stderr, "transfer status %d after %llu bytes\n", t->status, total);
+        if (resync) failed = 1; else running = 0;
+        inflight--; return;
     }
     if (!nocheck) check(t->buffer, t->actual_length);
     total += t->actual_length;
-    if (running && libusb_submit_transfer(t) == 0) return;
+    if (running && !failed && libusb_submit_transfer(t) == 0) return;
     inflight--;
 }
 
@@ -74,13 +78,14 @@ static double now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts
 
 int main(int argc, char **argv) {
     double secs = 10; int queue = 8, size = 1 << 20, mode = 1, o;
-    while ((o = getopt(argc, argv, "s:q:b:m:n")) != -1)
+    while ((o = getopt(argc, argv, "s:q:b:m:nr")) != -1)
         switch (o) {
         case 's': secs = atof(optarg); break;
         case 'q': queue = atoi(optarg); break;
         case 'b': size = atoi(optarg); break;
         case 'm': mode = atoi(optarg); break;
         case 'n': nocheck = 1; break;
+        case 'r': resync = 1; break;
         default: return 2;
         }
     prbs15_table();
@@ -104,7 +109,19 @@ int main(int argc, char **argv) {
         inflight++;
     }
     struct timeval tv = {0, 100000};
-    while (running && now() - t0 < secs) libusb_handle_events_timeout(ctx, &tv);
+    while (running && now() - t0 < secs) {
+        libusb_handle_events_timeout(ctx, &tv);
+        if (failed) {
+            for (int i = 0; i < queue; i++) libusb_cancel_transfer(ts[i]);
+            while (inflight > 0) libusb_handle_events_timeout(ctx, &tv);
+            int r = libusb_clear_halt(h, 0x81);
+            fprintf(stderr, "restart %d at %.2f s (clear halt: %s)\n", ++restarts, now() - t0, libusb_error_name(r));
+            failed = 0; phase = -1;
+            for (int i = 0; i < queue; i++)
+                if (libusb_submit_transfer(ts[i]) == 0) inflight++;
+            if (inflight == 0) { fprintf(stderr, "resubmit failed\n"); break; }
+        }
+    }
     running = 0;
     double dt = now() - t0;
     unsigned long long tot = total;
@@ -115,6 +132,7 @@ int main(int argc, char **argv) {
     if (!nocheck) {
         printf("byte errors %llu", errs);
         if (errs) printf(", first at %llu", first_err);
+        if (resync) printf(", restarts %d", restarts);
         printf("\n");
     }
     libusb_release_interface(h, 0); libusb_close(h); libusb_exit(ctx);

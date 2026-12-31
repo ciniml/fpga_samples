@@ -22,10 +22,12 @@
  * i_tx_mode changes take effect at the next burst / bit boundary.
  */
 module Usb3G2Lfps #(
-    param CLK_HZ: u32 = 125_000_000,
+    param CLK_HZ   : u32 = 125_000_000,
+    param CLK_G1_HZ: u32 = CLK_HZ     , // the clock while i_slow (dual-rate PHY: 5 Gb/s pclk)
 ) (
-    i_clk: input clock,
-    i_rst: input reset,
+    i_clk : input clock,
+    i_rst : input reset,
+    i_slow: input logic, // the clock is CLK_G1_HZ now
 
     i_rx_elecidle: input logic, // PHY RxElecIdle, asynchronous
 
@@ -51,19 +53,21 @@ module Usb3G2Lfps #(
 ) {
     // ---------------------------------------------------------------- 100 ns tick
     // CLK_HZ / 10 MHz clocks per tick as integer + 8-bit fraction (156.25 MHz: 15 + 160/256)
-    const TICK_INT : u32      = CLK_HZ / 10_000_000;
-    const TICK_FRAC: u32      = ((CLK_HZ % 10_000_000) * 256) / 10_000_000;
-    var   tdiv     : logic<6>;
-    var   tfrac    : logic<9>; // [8] = carry: this tick period is one clock longer
-    var   tick     : logic   ;
+    const TICK_INT    : u32      = CLK_HZ / 10_000_000;
+    const TICK_FRAC   : u32      = ((CLK_HZ % 10_000_000) * 256) / 10_000_000;
+    const TICK_INT_G1 : u32      = CLK_G1_HZ / 10_000_000;
+    const TICK_FRAC_G1: u32      = ((CLK_G1_HZ % 10_000_000) * 256) / 10_000_000;
+    var   tdiv        : logic<6>;
+    var   tfrac       : logic<9>; // [8] = carry: this tick period is one clock longer
+    var   tick        : logic   ;
     always_ff {
         if_reset {
             tdiv  = 0;
             tfrac = 0;
             tick  = 0;
         } else if tdiv == 0 {
-            tfrac = {1'b0, tfrac[7:0]} + TICK_FRAC as 9;
-            tdiv  = (TICK_INT - 1) as 6 + {5'b0, tfrac[8]}; // period = tdiv + 1 clocks
+            tfrac = {1'b0, tfrac[7:0]} + (if i_slow ? TICK_FRAC_G1 as 9 : TICK_FRAC as 9);
+            tdiv  = (if i_slow ? (TICK_INT_G1 - 1) as 6 : (TICK_INT - 1) as 6) + {5'b0, tfrac[8]}; // period = tdiv + 1 clocks
             tick  = 1;
         } else {
             tdiv = tdiv - 1;

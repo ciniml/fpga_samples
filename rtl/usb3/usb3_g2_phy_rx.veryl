@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_phy_rx.veryl
+ * @brief Receive half of the soft USB 3.2 Gen2 PHY, in the recovered clock
+ *        of the lane: 64 raw bits a clock (bit 0 first) -> 128b/132b block
+ *        alignment -> 64-bit PIPE words (RxData / RxSyncHeader /
+ *        RxStartBlock, symbol 0 in [7:0]) for the elastic buffer.
+ *
+ * - Polarity (RxPolarity, from pclk, synchronised here) inverts the bits.
+ * - Bit phase: the raw words are shifted by s (0..3) bits; everything after
+ *   that works on nibbles (block headers and SKP ordered sets are all
+ *   multiples of 4 bits apart).
+ * - Gearbox: a window of four words (64 nibbles) plus the newest word, a
+ *   read pointer p in nibbles. A block start takes 17 nibbles (header +
+ *   64 bits), the second half of a block 16. Blocks are 2 words except the
+ *   SKP ordered set (control block, symbol 0 = SKP): 4k SKP symbols, SKPEND
+ *   and 3 more, i.e. 1, 1.5, 2, 2.5 ... words; a half word is padded (its
+ *   upper 32 bits are not meaningful; Usb3G2RxBlock drops SKP words up to
+ *   the next block start anyway) and the next block starts on a fresh word.
+ *   The input brings 16 nibbles a clock and a block start takes 17, so the
+ *   pointer moves up by one nibble every block; when the nibbles left are
+ *   too few a clock passes without a word (RxDataValid 0 after the elastic
+ *   buffer: Usb3G2RxBlock skips such words).
+ * - The decisions need the header and the SKP / SKPEND symbols at the read
+ *   position: a code per nibble position (kind) is worked out one word
+ *   earlier and shifted along with the data, so the loop
+ *   p -> kind[p] -> consumption -> p is a mux, a little logic and an add.
+ * - Alignment: hunting, a block start whose header is neither 0011b nor
+ *   1100b (exactly) is skipped with one nibble more (the next header is
+ *   tried one nibble on); 40 such slips (good headers in between do not
+ *   count: random data passes one in eight) without lock
+ *   move the bit phase s by one (and wait for the window to refill). 32
+ *   good headers in a row = locked. Locked, headers within one bit of a
+ *   valid one are corrected; 8 bad ones within 64 blocks = hunting again.
+ * - With i_hdr_rev the header bits are taken in reverse order (diagnostic).
+ */
+module Usb3G2PhyRx (
+    i_clk     : input  clock    ,
+    i_rst     : input  reset    ,
+    i_rxdata  : input  logic<64>,
+    i_valid   : input  logic    ,
+    i_polarity: input  logic    , // asynchronous (pclk)
+    i_hdr_rev : input  logic    , // asynchronous (static)
+    o_valid   : output logic    ,
+    o_data    : output logic<64>,
+    o_synchead: output logic<4> ,
+    o_start   : output logic    ,
+    o_locked  : output logic    ,
+    o_slips   : output logic<8> , // bit phase changes (diagnostic, wraps)
+    o_overruns: output logic<4> , // window overruns (diagnostic, wraps)
+) {
+    // kind code bits per nibble position i (header = nibble i)
+    const K_HX: u32 = 0; // header exactly 0011b or 1100b
+    const K_HC: u32 = 1; // header within one bit of control
+    const K_HD: u32 = 2; // header within one bit of data
+    const K_SS: u32 = 3; // control block with symbol 0 = SKP and SKPEND at symbol 4 (8-symbol SKP OS)
+    const K_SL: u32 = 4; // control block with symbol 0 = SKP, no SKPEND at symbol 4 (longer SKP OS)
+    const K_E0: u32 = 5; // SKPEND at nibble i (symbol 0 of a following SKP word)
+    const K_E8: u32 = 6; // SKPEND at nibble i + 8 (symbol 4)
+    const KW  : u32 = 7;
+
+    // ---- stage 0: synchronisers, polarity
+    var pol_s1: logic    ;
+    var pol_s2: logic    ;
+    var rev_s1: logic    ;
+    var rev_s2: logic    ;
+    var din   : logic<64>;
+    var v0    : logic    ;
+    // ---- stage 1: bit phase
+    var prev: logic<64>;
+    var s   : logic<2> ;
+    var a   : logic<64>;
+    var va  : logic    ;
+    // ---- stage 2: two words later (the kinds of a word need the next one)
+    var ad1: logic<64>     ;
+    var ad : logic<64>     ;
+    var kd : logic<16 * KW>;
+    var vd : logic         ;
+    #[sv("syn_preserve=1")]
+    var vd_k: logic<5>; // vd replicas, one per word of the kind window select (vd's fanout off the kp loop)
+    // ---- stage 3: window and pointer
+    var w : logic<256>    ;
+    var kw: logic<64 * KW>;
+    var p : logic<7>      ; // 0..64
+    enum St: logic<2>       {
+        Start,
+        Second,
+        Skp,
+    }
+    var st    : St      ;
+    var locked: logic   ;
+    var good  : logic<6>;
+    var slips : logic<6>;
+    var blank : logic<4>;
+    var bwin  : logic<6>; // blocks in the current bad-header window
+    var bad   : logic<4>;
+    var skpw  : logic<3>; // words into a SKP OS
+    var nphase: logic<8>;
+    var novr  : logic<4>; // overruns (diagnostic, wraps)
+    // ---- outputs
+    var e_v : logic    ; // one clock before the outputs
+    var e_sh: logic<4> ;
+    var e_st: logic    ;
+    var ov  : logic    ;
+    var od  : logic<64>;
+    var osh : logic<4> ;
+    var ost : logic    ;
+
+    assign o_valid    = ov;
+    assign o_data     = od;
+    assign o_synchead = osh;
+    assign o_start    = ost;
+    assign o_locked   = locked;
+    assign o_slips    = nphase;
+    assign o_overruns = novr;
+
+    // ---- kinds of the nibbles of ad1 (positions 0..15), with a as the next word
+    function hdr_dist1 (
+        h: input logic<4>,
+        r: input logic<4>,
+    ) -> logic {
+        var x: logic<4>;
+        x = h ^ r;
+        return x == 4'b0000 || x == 4'b0001 || x == 4'b0010 || x == 4'b0100 || x == 4'b1000;
+    }
+    var kn: logic<16 * KW>;
+    always_comb {
+        var nb: logic<128>; // {a, ad}: nibble j = nb[4j+:4]
+        var h : logic<4>  ;
+        var s0: logic<8>  ;
+        var s4: logic<8>  ;
+        var e0: logic<8>  ;
+        var e8: logic<8>  ;
+        nb = {a, ad1};
+        for i in 0..16 {
+            h = nb[i * 4+:4];
+            if rev_s2 {
+                h = {h[0], h[1], h[2], h[3]};
+            }
+            s0                = nb[i * 4 + 4+:8];
+            s4                = nb[i * 4 + 36+:8];
+            e0                = nb[i * 4+:8];
+            e8                = nb[i * 4 + 32+:8];
+            kn[i * KW + K_HX] = h == 4'b0011 || h == 4'b1100;
+            kn[i * KW + K_HC] = hdr_dist1(h, 4'b1100);
+            kn[i * KW + K_HD] = hdr_dist1(h, 4'b0011);
+            kn[i * KW + K_SS] = hdr_dist1(h, 4'b1100) && s0 == 8'hCC && s4 == 8'h33;
+            kn[i * KW + K_SL] = hdr_dist1(h, 4'b1100) && s0 == 8'hCC && s4 != 8'h33;
+            kn[i * KW + K_E0] = e0 == 8'h33;
+            kn[i * KW + K_E8] = e8 == 8'h33;
+        }
+    }
+
+    // ---- read position decision
+    // The loop is kept short: the kind at the read position (kp), whether it is known yet (kv)
+    // and the room for 16 / 17 / 18 nibbles are registers, worked out one clock ahead for each
+    // of the five possible consumptions (0, 8, 16, 17, 18 nibbles); the decision only picks one.
+    // Positions in this clock's coordinates: with vd, the window w (0..63), ad (64..79) and the
+    // word arriving next (80..95, kinds kn, known if va); without vd, ad is already in w and the
+    // next word is at 64..79.
+    var r_nib: logic<384>; // {pad, ad, w}: nibble j = r_nib[4j+:4]
+    var kp   : logic<KW> ; // kind at p
+    var kv   : logic     ; // kp is known
+    var rm16 : logic     ; // p + 16 <= nibbles present
+    var rm17 : logic     ;
+    var rm18 : logic     ;
+    var off  : logic<7>  ; // where the data of the word read this clock starts (p, or p + 1 at a block start)
+    assign r_nib = {64'd0, ad, w};
+
+    var kc  : logic<KW> [5];
+    var kvc : logic     [5];
+    var pc  : logic<7>  [5];
+    var ovc : logic     [5];
+    var r16c: logic     [5];
+    var r17c: logic     [5];
+    var r18c: logic     [5];
+    always_comb {
+        var rk1 : logic<144 * KW>;
+        var rk0 : logic<144 * KW>;
+        var rg  : logic<48 * KW> ;
+        var ix  : logic<6>       ;
+        var ab  : logic<7>       ;
+        var top : logic<7>       ;
+        var limn: logic<7>       ;
+        var pn  : logic<8>       ;
+        // (the word arriving next is left out: a position in it waits a clock, kv = 0; the read
+        // would wait for room there anyway)
+        rk1 = {448'd0, kd, kw}; // 448 = 64 * KW
+        rk0 = {560'd0, kw}; // 560 = 80 * KW
+        // the three words of kinds from word p[6:4] on (positions p + 0 .. p + 18 lie in them)
+        rg = 0;
+        for j in 0..5 {
+            if p[6:4] == j {
+                rg = if vd_k[j] ? rk1[j * 16 * KW+:48 * KW] : rk0[j * 16 * KW+:48 * KW];
+            }
+        }
+        top  = if vd ? 7'd80 : 7'd64;
+        limn = if va ? 7'd80 : 7'd64;
+        for i in 0..5 {
+            ab    = p + (if i == 0 ? 7'd0 : if i == 1 ? 7'd8 : if i == 2 ? 7'd16 : if i == 3 ? 7'd17 : 7'd18);
+            ix    = {2'b00, p[3:0]}
+                + (if i == 0 ? 6'd0 : if i == 1 ? 6'd8 : if i == 2 ? 6'd16 : if i == 3 ? 6'd17 : 6'd18);
+            kc[i] = 0;
+            for j in 0..35 {
+                if ix == j {
+                    kc[i] = rg[j * KW+:KW];
+                }
+            }
+            kvc[i]  = ab <: top;
+            ovc[i]  = vd && ab <: 16;
+            pc[i]   = ab - (if vd ? 7'd16 : 7'd0);
+            pn      = {1'b0, pc[i]};
+            r16c[i] = pn + 16 <= {1'b0, limn};
+            r17c[i] = pn + 17 <= {1'b0, limn};
+            r18c[i] = pn + 18 <= {1'b0, limn};
+        }
+    }
+
+    // consumption this clock (cs: candidate index) and what goes out
+    var cs   : logic<3>;
+    var emit : logic   ;
+    var est  : logic   ;
+    var slip : logic   ;
+    var bslip: logic   ;
+    var ns   : St      ;
+    var hbad : logic   ;
+    always_comb {
+        cs    = 0;
+        emit  = 0;
+        est   = 0;
+        slip  = 0;
+        bslip = 0;
+        ns    = st;
+        hbad  = 0;
+        if !kv {
+            // the kind at p is not in yet: wait
+        } else if blank != 0 {
+            // after a bit phase step: let the old words go by
+            if rm16 {
+                cs = 2;
+            }
+            ns = St::Start;
+        } else {
+            case st {
+                St::Start: {
+                    if rm18 {
+                        hbad = if locked ? !(kp[K_HC] || kp[K_HD]) : !kp[K_HX];
+                        if !locked && hbad {
+                            // skip this block and one nibble more: the next header is tried one nibble on
+                            cs   = 4;
+                            slip = 1;
+                            ns   = St::Second;
+                            if slips == 39 {
+                                bslip = 1;
+                            }
+                        } else {
+                            cs   = 3;
+                            emit = 1;
+                            est  = 1;
+                            ns   = if kp[K_SS] ? St::Start : if kp[K_SL] ? St::Skp : St::Second;
+                        }
+                    }
+                }
+                St::Second: {
+                    if rm16 {
+                        cs   = 2;
+                        emit = 1;
+                        ns   = St::Start;
+                    }
+                }
+                default: {
+                    // SKP OS continues: SKPEND at symbol 0 = half word, at symbol 4 = full word, else more SKP
+                    if rm16 {
+                        emit = 1;
+                        if kp[K_E0] {
+                            cs = 1;
+                            ns = St::Start;
+                        } else {
+                            cs = 2;
+                            ns = if kp[K_E8] || skpw == 7 ? St::Start : St::Skp;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // output data in two steps: word off[6:4] and the next (this clock), then the nibble off[3:0]
+    // in them (the next clock)
+    var pr  : logic<128>;
+    var pr_r: logic<128>;
+    var pn_r: logic<4>  ;
+    var dsel: logic<64> ;
+    always_comb {
+        pr = 0;
+        for j in 0..5 {
+            if off[6:4] == j {
+                pr = r_nib[j * 64+:128];
+            }
+        }
+        dsel = 0;
+        for j in 0..16 {
+            if pn_r == j {
+                dsel = pr_r[j * 4+:64];
+            }
+        }
+    }
+
+    var sh: logic<128>;
+    always_comb {
+        sh = {din, prev} >> s;
+    }
+
+    unsafe (cdc) {
+        always_ff {
+            if_reset {
+                pol_s1 = 0;
+                pol_s2 = 0;
+                rev_s1 = 0;
+                rev_s2 = 0;
+                din    = 0;
+                v0     = 0;
+            } else {
+                pol_s1 = i_polarity;
+                pol_s2 = pol_s1;
+                rev_s1 = i_hdr_rev;
+                rev_s2 = rev_s1;
+                din    = if pol_s2 ? ~i_rxdata : i_rxdata;
+                v0     = i_valid;
+            }
+        }
+    }
+
+    always_ff {
+        if_reset {
+            prev   = 0;
+            ad1    = 0;
+            s      = 0;
+            a      = 0;
+            va     = 0;
+            ad     = 0;
+            kd     = 0;
+            vd     = 0;
+            vd_k   = 0;
+            w      = 0;
+            kw     = 0;
+            p      = 64;
+            kp     = 0;
+            kv     = 0;
+            rm16   = 0;
+            rm17   = 0;
+            rm18   = 0;
+            off    = 64;
+            st     = St::Start;
+            locked = 0;
+            good   = 0;
+            slips  = 0;
+            blank  = 0;
+            bwin   = 0;
+            bad    = 0;
+            skpw   = 0;
+            nphase = 0;
+            novr   = 0;
+            ov     = 0;
+            e_v    = 0;
+            e_sh   = 0;
+            e_st   = 0;
+            pr_r   = 0;
+            pn_r   = 0;
+            od     = 0;
+            osh    = 0;
+            ost    = 0;
+        } else {
+            // stage 1
+            va = v0;
+            if v0 {
+                prev = din;
+                a    = sh[63:0];
+            }
+            // stage 2
+            vd   = va;
+            vd_k = {va repeat 5};
+            if va {
+                ad  = ad1;
+                kd  = kn;
+                ad1 = a;
+            }
+            // stage 3: the window shift and the pointer (an overrun = unread nibbles leaving the
+            // window, only with SKP half words much more often than a link sends them: start over)
+            if vd {
+                w  = {ad, w[255:64]};
+                kw = {kd, kw[64 * KW - 1:16 * KW]};
+            }
+            if ovc[cs] {
+                p      =  64;
+                kv     =  0;
+                off    =  64;
+                locked =  0;
+                good   =  0;
+                novr   += 1;
+                st     =  St::Start;
+            } else {
+                p    = pc[cs];
+                kp   = kc[cs];
+                kv   = kvc[cs];
+                rm16 = r16c[cs];
+                rm17 = r17c[cs];
+                rm18 = r18c[cs];
+                off  = pc[cs] + (if ns == St::Start ? 7'd1 : 7'd0);
+                st   = ns;
+            }
+            if blank != 0 {
+                blank -= 1;
+            }
+            if st != St::Skp {
+                skpw = 0;
+            } else if emit {
+                skpw += 1;
+            }
+            // alignment state
+            if slip {
+                good = 0;
+                if bslip {
+                    s      += 1;
+                    slips  =  0;
+                    blank  =  8;
+                    nphase += 1;
+                } else {
+                    slips += 1;
+                }
+            } else if est {
+                if !locked {
+                    if good == 31 {
+                        slips  = 0;
+                        locked = 1;
+                        bwin   = 0;
+                        bad    = 0;
+                    } else {
+                        good += 1;
+                    }
+                } else {
+                    bwin += 1;
+                    if hbad {
+                        bad += 1;
+                    }
+                    if bad == 8 {
+                        locked = 0;
+                        good   = 0;
+                    } else if bwin == 63 {
+                        bad = 0;
+                    }
+                }
+            }
+            // outputs
+            e_v  = emit && locked;
+            pr_r = pr;
+            pn_r = off[3:0];
+            if emit {
+                e_sh = if kp[K_HC] ? 4'b1100 : if kp[K_HD] ? 4'b0011 : 4'b0000; // corrected (in the order PIPE gives it)
+                e_st = est;
+            }
+            ov = e_v;
+            if e_v {
+                od  = dsel;
+                osh = e_sh;
+                ost = e_st;
+            }
+        }
+    }
+}

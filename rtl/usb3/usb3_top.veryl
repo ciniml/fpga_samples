@@ -27,6 +27,7 @@ module Usb3Top #(
     param POLL_LFPS_P2      : bit      = 1          ,
     param POLL_LFPS_BLIND_US: u32      = 0          ,
     param DOWNSTREAM        : bit      = 0          , // host (downstream) port: see Usb3Ltssm / Usb3Link
+    param START_RXEQ        : bit      = 0          , // see Usb3Ltssm (dual-rate device)
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -212,6 +213,7 @@ module Usb3Top #(
         POLL_LFPS_P2      : POLL_LFPS_P2      ,
         POLL_LFPS_BLIND_US: POLL_LFPS_BLIND_US,
         DOWNSTREAM        : DOWNSTREAM        ,
+        START_RXEQ        : START_RXEQ        ,
     ) (
         i_clk                          ,
         i_rst                          ,
@@ -273,6 +275,7 @@ module Usb3Top #(
         i_in_u0        : in_u0        ,
         i_u0_entry     : u0_entry     ,
         i_from_recovery: from_recovery,
+        i_no_credit_tmo: 2'b00        ,
         o_go_recovery  : go_recovery  ,
         o_go_u3        : go_u3        ,
         o_go_inactive  : go_inactive  ,
@@ -306,6 +309,7 @@ module Usb3Top #(
         o_configured                  ,
         o_force_pm     : _            ,
         o_dbg          : o_dbg_link   ,
+        o_dbg_rec      : _            ,
     );
 
     // ---------------------------------------------------------------- transmit

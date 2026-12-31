@@ -74,8 +74,8 @@ module usb3_host_test_body #(parameter bit RUN = 0);
         .o_ltssm_state(d_state), .o_in_u0(d_in_u0), .o_u0_entry(d_u0_entry), .o_hot_reset(d_hot_reset), .o_warm_reset(d_warm_reset),
         .o_configured(d_configured));
 
-    Usb3Device #(.STREAM_FLUSH_US(20)) dev(.i_clk(clk), .i_rst(rst),
-        .i_in_u0(d_in_u0), .i_hot_reset(d_hot_reset), .i_warm_reset(d_warm_reset),
+    Usb3Device #(.STREAM_FLUSH_US(20)) dev(.i_clk(clk), .i_rst(rst), .i_rclk(clk),
+        .i_ssp(1'b0), .i_in_u0(d_in_u0), .i_hot_reset(d_hot_reset), .i_warm_reset(d_warm_reset),
         .i_rx_hp_valid(d_rx_hp_valid), .i_rx_hp_hdr(d_rx_hp_hdr),
         .i_dpp_start(d_dpp_start), .i_dpp_valid(d_dpp_valid), .i_dpp_data(d_dpp_data), .i_dpp_be(d_dpp_be), .i_dpp_end(d_dpp_end), .i_dpp_err(d_dpp_err),
         .o_tx_hp_valid(d_tx_hp_valid), .o_tx_hp_hdr(d_tx_hp_hdr), .o_tx_dpp(d_tx_dpp), .o_tx_dpp_len(d_tx_dpp_len), .o_tx_dpp_base(d_tx_dpp_base),
@@ -85,7 +85,7 @@ module usb3_host_test_body #(parameter bit RUN = 0);
         .o_reg_wr(reg_wr), .o_reg_addr(reg_addr), .o_reg_wdata(reg_wdata), .i_reg_rdata(32'd0),
         .o_rx_valid(app_rx_valid), .o_rx_data(app_rx_data), .i_rx_ready(app_rx_ready),
         .i_tx_valid(app_tx_valid), .i_tx_data(app_tx_data), .o_tx_ready(app_tx_ready),
-        .i_txw_valid(1'b0), .i_txw_data(32'd0), .o_txw_ready());
+        .i_txw_valid(1'b0), .i_txw_data(32'd0), .o_txw_ready(), .i_txw_two(1'b0), .i_txw_hi(32'd0), .o_txw_two());
     // EP1 loopback through a queue, released loop_delay clocks after the first byte arrives
     // (a long delay makes the device answer a bulk IN with NRDY first, then ERDY)
     logic [7:0] loop_q[$]; int loop_delay = 0, loop_wait = 0;

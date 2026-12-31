@@ -523,6 +523,7 @@ module Usb3G2RxParser (
     var c16w    : logic<32> ;
     var c16p    : logic     ;
     var remain  : logic<11> ; // payload bytes not yet delivered (data side)
+    var rmn_ge8 : logic     ; // remain >= 8 (kept with remain: the compare is off the data path's enables)
     var crc32   : logic<32> ;
     var cd      : logic<64> ; // a full payload word to fold
     var csel    : logic<5>  ; // one-hot: this clock's CRC-32 update is w8 (of cd) / w4 / w3 / w2 / w1 (of fin)
@@ -612,6 +613,7 @@ module Usb3G2RxParser (
             c16w        = 0;
             c16p        = 0;
             remain      = 0;
+            rmn_ge8     = 0;
             crc32       = 0;
             cd          = 0;
             csel        = 0;
@@ -738,9 +740,6 @@ module Usb3G2RxParser (
                         is_dp   = f_kind == 1;
                         skip_lc = f_kind == 2;
                         skip_n  = f_off4;
-                        if f_found {
-                            state = State::Skip;
-                        }
                     }
                     State::DppData: {
                         if rem_ge8 && avail_e >= 8 {
@@ -751,9 +750,8 @@ module Usb3G2RxParser (
                     }
                     default: {}
                 }
-                if pop != 0 {
-                    state = nstate;
-                }
+                // (nstate moves only with a pop, or Search -> Skip as above: no pop != 0 in front of the state)
+                state = nstate;
             }
 
             // data side (pop_d is 0 after a disable)
@@ -766,11 +764,13 @@ module Usb3G2RxParser (
                             c16w     = v_r[63:32];
                             c16p     = 1;
                             remain   = v_r[58:48]; // Data Length (DW1[31:16], 0..1024)
+                            rmn_ge8  = v_r[58:48] >= 8;
                             rem_d    = v_r[58:48];
                             rem_ge8  = v_r[58:48] >= 8;
                             rem_ge16 = v_r[58:48] >= 16;
                             if v_r[63:59] != 0 {
                                 remain   = 11'h7FF; // invalid length (> 1024): the DPP will fail
+                                rmn_ge8  = 1;
                                 rem_d    = 11'h7FF;
                                 rem_ge8  = 1;
                                 rem_ge16 = 1;
@@ -796,13 +796,14 @@ module Usb3G2RxParser (
                                 lc_p = 1;
                             }
                         }
-                        State::DppData, State::DppTail: if st_d == State::DppData && remain >= 8 {
+                        State::DppData, State::DppTail: if st_d == State::DppData && rmn_ge8 {
                             d_valid = 1;
                             d_data  = v_r[63:0];
                             d_be    = 8'hFF;
                             cd      = v_r[63:0];
                             csel    = 5'b10000;
                             remain  = remain - 8;
+                            rmn_ge8 = remain >= 16;
                         } else {
                             var r: logic<4>;
                             r = remain[3:0];
