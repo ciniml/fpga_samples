@@ -115,6 +115,10 @@ def main():
         l = s['link']   # t21 and later: pclk-side counters (hp = headers accepted, rst = hot / warm resets, dppErr = {go_recovery, LBAD rx})
         print(f"dual link (t21+): go_recovery={s['dpp_err'] >> 8}{'+' if s['dpp_err'] >> 8 == 255 else ''} LBAD_rx={s['dpp_err'] & 0xFF} | live adv_rx={l >> 5 & 1} "
               f"cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7}")
+        e = s['lfps']   # t45 and later (DUAL): error counters in place of the LFPS count (saturating)
+        print(f"dual errors (t45+, lfps field): ACK_retry_rx={e & 255}{'+' if e & 255 == 255 else ''}"
+              f" LC_ignored={e >> 13}{'+' if e >> 13 == 7 else ''} HP_crc_bad={e >> 10 & 7}{'+' if e >> 10 & 7 == 7 else ''}"
+              f" block_bad_in_U0_seen={e >> 9 & 1} rx_queue_ovf_seen={e >> 8 & 1}")
     elif s['g2']:
         g = s['g2']
         print(f"gen2 lfps (this state): scd_rx={g >> 3 & 1} scd2_rx={g >> 2 & 1} lbpm_match={g >> 1 & 1} phy_ready_seen={g & 1}")

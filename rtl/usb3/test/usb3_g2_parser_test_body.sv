@@ -48,7 +48,7 @@ module usb3_g2_parser_test_body #(parameter bit RUN = 0);
     logic [10:0] lc_w; logic [95:0] hp_h; logic [15:0] hp_l; logic [63:0] d_data; logic [7:0] d_be;
     Usb3G2RxParser dut(.i_clk(clk), .i_rst(rst), .i_enable(1'b1), .i_valid(p_valid), .i_data(p_data), .i_cls(p_cls),
         .o_lc_valid(lc_v), .o_lc_word(lc_w), .o_hp_valid(hp_v), .o_hp_hdr(hp_h), .o_hp_lcw(hp_l), .o_hp_crc_ok(hp_ok), .o_hp_dp(hp_dp),
-        .o_dpp_start(d_start), .o_dpp_valid(d_valid), .o_dpp_data(d_data), .o_dpp_be(d_be), .o_dpp_end(d_end), .o_dpp_err(d_err), .o_overflow(ovf));
+        .o_dpp_start(d_start), .o_dpp_valid(d_valid), .o_dpp_data(d_data), .o_dpp_be(d_be), .o_dpp_end(d_end), .o_dpp_err(d_err), .o_overflow(ovf), .o_lc_bad());
 
     // ---- collected events
     int n_lc = 0, n_hp = 0, n_hp_bad = 0, n_dp = 0, n_start = 0, n_end = 0, n_err = 0, n_ovf = 0;

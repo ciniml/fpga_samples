@@ -609,7 +609,7 @@ module top (
     wire dpp_start, dpp_valid, dpp_end, dpp_err; wire [31:0] dpp_data; wire [3:0] dpp_be;
     wire [7:0] link_dbg;
     wire tx_hp_valid, tx_dpp, tx_hp_ready, tx_hp_idle; wire [95:0] tx_hp_hdr; wire [10:0] tx_dpp_len; wire [12:0] tx_dpp_base;
-    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [5:0] g2_dbg_parser; wire [7:0] g2_dbg_link; wire [10:0] g2_dbg_lc;
+    wire dpp_rd; wire [12:0] dpp_addr; wire [31:0] dpp_rdata; wire [63:0] dpp_rdata64; wire [7:0] g2_dbg_parser; wire [7:0] g2_dbg_link; wire [10:0] g2_dbg_lc;
     wire [4:0] ltssm_state; wire in_u0, u0_entry, hot_reset, warm_reset, link_configured;
 `ifdef RX_MON
     always @(posedge pclk) rxm_p <= (ltssm_state == 5'd8 || ltssm_state == 5'd9) && rx_valid;
@@ -1010,7 +1010,21 @@ module top (
         st_d <= ltssm_state;
         if (ltssm_state != st_d) begin st_trace <= {st_trace[74:0], ltssm_state}; cnt_trans <= cnt_trans + 8'd1; end
         elec_d <= rx_elecidle;
+`ifdef DUAL_PHY
+        // DUAL: error counters in place of the LFPS count (saturating): {link commands ignored (LCW pair not
+        // identical / invalid) [15:13], header packets with a bad CRC-16 / CRC-5 [12:10], a receive block with a bad
+        // header / control symbol in U0 seen [9], parser / DPP adapter queue overflow seen [8], ACK TPs with Retry
+        // set received (the host found one of our DPs corrupt) [7:0]}
+        if (g2_dbg_parser[6] && cnt_lfps[15:13] != 3'd7) cnt_lfps[15:13] <= cnt_lfps[15:13] + 3'd1;
+        if (g2_dbg_parser[2] && !g2_dbg_parser[1] && cnt_lfps[12:10] != 3'd7) cnt_lfps[12:10] <= cnt_lfps[12:10] + 3'd1;
+        if (g2_dbg_parser[7] && l_in_u0) cnt_lfps[9] <= 1'b1;
+        if (g2_dbg_parser[4] || g2_dbg_parser[5]) cnt_lfps[8] <= 1'b1;
+        // ACK TP (type 4, subtype 1) with RTY (DW1 bit 6), good CRC
+        if (g2_dbg_rxhp[97] && g2_dbg_rxhp[96] && g2_dbg_rxhp[4:0] == 5'h04 && g2_dbg_rxhp[35:32] == 4'd1 && g2_dbg_rxhp[38]
+            && cnt_lfps[7:0] != 8'hFF) cnt_lfps[7:0] <= cnt_lfps[7:0] + 8'd1;
+`else
         if (elec_d && !rx_elecidle) cnt_lfps <= cnt_lfps + 16'd1;
+`endif
     end
 
     reg [1:0] usb_dp_s = 2'd0, usb_dm_s = 2'd0;   // D+ / D- levels for the status word

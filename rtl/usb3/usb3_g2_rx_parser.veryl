@@ -36,6 +36,7 @@ module Usb3G2RxParser (
 
     o_lc_valid: output logic    ,
     o_lc_word : output logic<11>,
+    o_lc_bad  : output logic    , // one clock: LCSTART framed but the LCW pair was not identical / valid (ignored, 7.3.5)
 
     o_hp_valid : output logic    ,
     o_hp_hdr   : output logic<96>, // header bytes 0..11, byte 0 = [7:0]
@@ -630,6 +631,7 @@ module Usb3G2RxParser (
             lc_d        = 0;
             o_lc_valid  = 0;
             o_lc_word   = 0;
+            o_lc_bad    = 0;
             o_hp_valid  = 0;
             o_hp_hdr    = 0;
             o_hp_lcw    = 0;
@@ -643,6 +645,7 @@ module Usb3G2RxParser (
             o_dpp_err   = 0;
         } else {
             o_lc_valid  = 0;
+            o_lc_bad    = 0;
             o_hp_valid  = 0;
             o_dpp_start = 0;
             o_dpp_valid = 0;
@@ -708,6 +711,8 @@ module Usb3G2RxParser (
                 if lc_d[15:0] == lc_d[31:16] && lcw_ok(lc_d[15:0]) {
                     o_lc_valid = 1;
                     o_lc_word  = lc_d[10:0];
+                } else {
+                    o_lc_bad = 1;
                 }
             }
             chk3 = chk2;

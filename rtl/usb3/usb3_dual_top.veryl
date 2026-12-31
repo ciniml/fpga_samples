@@ -98,7 +98,7 @@ module Usb3DualTop #(
     o_lfps_mon   : output logic<25>,
     o_dbg_link   : output logic<8> ,
     o_dbg_lc     : output logic<11>,
-    o_dbg_parser : output logic<6> ,
+    o_dbg_parser : output logic<8> ,
     o_dbg_rec    : output logic<4> , // the Gen2 link's go_recovery cause (Usb3Link o_dbg_rec, one clock)
     o_dbg_txlc   : output logic<12>, // the Gen2 link's transmitted link commands {valid, word}
     o_dbg_txhp   : output logic<97>, // the Gen2 framer's header packets {valid, header}

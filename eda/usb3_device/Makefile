@@ -2,6 +2,10 @@ PROJECT_NAME := usb3_device
 
 TARGET ?= tangconsole60k
 # PLACE_OPT / ROUTE_OPT / PNR_EXTRA / TAG: PnR options (project.tcl), suffixed to the build directory when given
+# SLogic32U3 at 10 Gb/s (DUAL=1 G2ONLY=1 W16=2 LA=1 LA_DDR=1): PLACE_OPT=2 ROUTE_OPT=1 closes every clock (pclk / rx_clk
+# 156.25, uclk 125, dclk 101.2 MHz; t47, 2027-01-01: PRBS 871 MB/s for 7 min with no Recovery, la_stream -T 24/24 with and
+# without the DDR3). Builds that miss 156.25 MHz work or fail by placement (Recovery from spurious link timers), so check
+# the Fmax of every build. PLACE_OPT=4 and DUAL_NS=6.0 (over-constraining) were worse (131 / 143 MHz).
 # REF=1: Gowin's reference device controller on the same PHY (top_ref.v, cross-check)
 REF ?=
 export REF

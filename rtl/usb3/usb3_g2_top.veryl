@@ -52,7 +52,7 @@ module Usb3G2Top #(
     o_configured : output logic    ,
     o_dbg_link   : output logic<8> , // Usb3Link o_dbg (live)
     o_dbg_lc     : output logic<11>, // parser link command word (valid with o_dbg_parser[3])
-    o_dbg_parser : output logic<6> , // {adapter overflow, parser overflow, lc_valid, hp_valid, hp_valid && crc ok, link go_recovery} (one clock each)
+    o_dbg_parser : output logic<8> , // {receive block bad, link command ignored (LCW pair bad), adapter overflow, parser overflow, lc_valid, hp_valid, hp_valid && crc ok, link go_recovery} (one clock each)
     o_dbg_rec    : output logic<4> , // Usb3Link o_dbg_rec: the cause of a go_recovery (one clock)
     o_dbg_txlc   : output logic<12>, // {valid, word}: a link command handed to the framer (one clock)
     o_dbg_txhp   : output logic<97>, // {valid, header}: a header packet handed to the framer (LMPs and retransmissions included)
@@ -311,6 +311,7 @@ module Usb3G2Top #(
     var p_dpp_end    : logic    ;
     var p_dpp_err    : logic    ;
     var p_overflow   : logic    ;
+    var p_lc_bad     : logic    ;
     var a_overflow   : logic    ;
     var f_lc_valid   : logic    ;
     var f_lc_word    : logic<11>;
@@ -327,7 +328,7 @@ module Usb3G2Top #(
     var f_dpp_addr   : logic<13>;
     assign o_dpp_addr   = f_dpp_addr;
     assign o_dbg_lc     = p_lc_word;
-    assign o_dbg_parser = {a_overflow, p_overflow, p_lc_valid, p_hp_valid, p_hp_valid && p_hp_crc_ok, go_recovery};
+    assign o_dbg_parser = {o_rx_bad, p_lc_bad, a_overflow, p_overflow, p_lc_valid, p_hp_valid, p_hp_valid && p_hp_crc_ok, go_recovery};
     assign o_dbg_txhp = {f_hp_valid && f_hp_ready, f_hp_hdr};
     assign o_dbg_rxhp = {p_hp_valid, p_hp_crc_ok, p_hp_hdr};
 
@@ -353,6 +354,7 @@ module Usb3G2Top #(
             o_dpp_end  : p_dpp_end  ,
             o_dpp_err  : p_dpp_err  ,
             o_overflow : p_overflow ,
+            o_lc_bad   : p_lc_bad   ,
         );
 
         // link commands one clock later into the link (timing: the parser's output into the link's
@@ -464,6 +466,7 @@ module Usb3G2Top #(
         assign p_lc_valid    = 0;
         assign p_hp_valid    = 0;
         assign p_overflow    = 0;
+        assign p_lc_bad      = 0;
         assign a_overflow    = 0;
         assign f_dpp_addr    = 0;
         assign o_rx_hp_valid = 0;

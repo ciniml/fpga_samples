@@ -127,7 +127,10 @@ module Usb3Link #(
     // lcq_hv is 0 for the one clock in which the head slot itself is being written
     var lcq_head: logic<11>;
     var lcq_hv  : logic    ;
-    assign o_lc_valid = lcq_cnt != 0 && in_u0 && lcq_hv;
+    // o_lc_valid (= lcq_cnt != 0 && in_u0 && lcq_hv) is worked out one clock ahead, so the pop is two registers
+    // and the framer's ready (timing at 156.25 MHz: the pop fans out to the queue, the head mux and the timers)
+    var lcq_v: logic;
+    assign o_lc_valid = lcq_v;
     assign o_lc_word  = lcq_head;
     assign lcq_pop    = o_lc_valid && i_lc_ready;
 
@@ -138,12 +141,14 @@ module Usb3Link #(
             lcq_cnt  = 0;
             lcq_head = 0;
             lcq_hv   = 0;
+            lcq_v    = 0;
         } else if !in_u0 {
             lcq_wr   = 0;
             lcq_rd   = 0;
             lcq_cnt  = 0;
             lcq_head = 0;
             lcq_hv   = 0;
+            lcq_v    = 0;
         } else {
             var rd_n: logic<3>;
             var hv  : logic   ;
@@ -187,6 +192,7 @@ module Usb3Link #(
             lcq_hv   = hv;
             lcq_wr   = w;
             lcq_cnt  = n;
+            lcq_v    = n != 0 && hv && i_in_u0;
         }
     }
 
