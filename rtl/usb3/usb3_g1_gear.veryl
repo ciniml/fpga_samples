@@ -121,8 +121,9 @@ module Usb3G1GearRx #(
     o_valid: output logic    ,
     o_phase: output logic    ,
 ) {
-    // ---- stage 1: transitions inside the pairs of either phase, the words registered
-    var d1 : logic<64>;
+    // ---- stage 1: transitions inside the pairs of either phase, the words registered (the bit of each pair
+    // that stage 2 takes: selected here with the phase stage 2 will have, phase_n)
+    var s1 : logic<32>;
     var v1 : logic    ;
     var e0 : logic    ; // a transition inside a pair (2i, 2i+1)
     var e1 : logic    ; // inside a pair (2i+1, 2i+2)
@@ -137,11 +138,37 @@ module Usb3G1GearRx #(
         }
     }
     // ---- phase decision
-    var phase: logic    ;
-    var nwin : logic<9> ;
-    var c0   : logic<10>;
-    var c1   : logic<10>;
+    var phase  : logic    ;
+    var phase_n: logic    ; // phase after this clock
+    var nwin   : logic<9> ;
+    var c0     : logic<10>;
+    var c1     : logic<10>;
+    var c0_n   : logic<10>; // c0 / c1 after this clock
+    var c1_n   : logic<10>;
+    var lt0    : logic    ; // c0 + MARGIN < c1 / c1 + MARGIN < c0, registered from c0_n / c1_n (the same as from c0 / c1)
+    var lt1    : logic    ;
     assign o_phase = phase;
+    always_comb {
+        c0_n = c0;
+        c1_n = c1;
+        if v1 {
+            if nwin == (WIN - 1) as 9 {
+                c0_n = 0;
+                c1_n = 0;
+            } else {
+                c0_n = c0 + {9'd0, e0};
+                c1_n = c1 + {9'd0, e1};
+            }
+        }
+        phase_n = phase;
+        if v1 && nwin == (WIN - 1) as 9 {
+            if lt0 {
+                phase_n = 0;
+            } else if lt1 {
+                phase_n = 1;
+            }
+        }
+    }
     // ---- stage 2: one bit of each pair, 32 -> 40
     var sel  : logic<32>;
     var bits  : logic<72>;
@@ -150,11 +177,7 @@ module Usb3G1GearRx #(
     var ovld : logic    ;
     assign o_data  = odata;
     assign o_valid = ovld;
-    always_comb {
-        for i in 0..32 {
-            sel[i] = if phase ? d1[2 * i + 1] : d1[2 * i];
-        }
-    }
+    assign sel = s1;
     // bits with the new 32 bits above the cnt * 8 held
     var nb: logic<72>;
     always_comb {
@@ -169,7 +192,7 @@ module Usb3G1GearRx #(
 
     always_ff {
         if_reset {
-            d1    = 0;
+            s1    = 0;
             v1    = 0;
             e0    = 0;
             e1    = 0;
@@ -177,30 +200,30 @@ module Usb3G1GearRx #(
             nwin  = 0;
             c0    = 0;
             c1    = 0;
+            lt0   = 0;
+            lt1   = 0;
             bits   = 0;
             cnt   = 0;
             odata = 0;
             ovld  = 0;
         } else {
-            d1 = i_data;
+            for i in 0..32 {
+                s1[i] = if phase_n ? i_data[2 * i + 1] : i_data[2 * i];
+            }
             v1 = i_valid;
             e0 = i_valid && x0 != 0;
             e1 = i_valid && x1 != 0;
 
+            phase = phase_n;
+            c0    = c0_n;
+            c1    = c1_n;
+            lt0   = c0_n + MARGIN as 10 <: c1_n;
+            lt1   = c1_n + MARGIN as 10 <: c0_n;
             if v1 {
                 if nwin == (WIN - 1) as 9 {
-                    if c0 + MARGIN as 10 <: c1 {
-                        phase = 0;
-                    } else if c1 + MARGIN as 10 <: c0 {
-                        phase = 1;
-                    }
                     nwin = 0;
-                    c0   = 0;
-                    c1   = 0;
                 } else {
                     nwin += 1;
-                    c0   += {9'd0, e0};
-                    c1   += {9'd0, e1};
                 }
             }
 

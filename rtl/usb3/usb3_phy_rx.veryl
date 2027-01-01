@@ -266,7 +266,11 @@ module Usb3PhyRx (
 
             v3 = v2 && locked;
             if v2 {
-                al = w2[off+:40];
+                // (off is a comma position modulo 10: off[3] picks w2[8+:41] (off 8, 9), then off[2:0] an 8:1 shift;
+                // w2[49:79] unused)
+                var t: logic<47>;
+                t  = if off[3] ? {6'd0, w2[8+:41]} : w2[0+:47];
+                al = t[off[2:0]+:40];
             }
 
             v4 = v3;

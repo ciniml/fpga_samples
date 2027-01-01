@@ -163,3 +163,24 @@ module usb3_dual_ext;
     usb3_dual_test_body #(.RUN(1), .EXT(1)) body();
 endmodule
 }}}
+
+#[test(usb3_device_dg1)]
+embed (inline) sv{{{
+module usb3_device_dg1;
+    usb3_device_test_body #(.RUN(1), .DG1(1)) body();
+endmodule
+}}}
+
+#[test(usb3_device_stress)]
+embed (inline) sv{{{
+module usb3_device_stress;
+    usb3_device_test_body #(.RUN(1), .STRESS(1)) body();
+endmodule
+}}}
+
+#[test(usb3_device_dg1_stress)]
+embed (inline) sv{{{
+module usb3_device_dg1_stress;
+    usb3_device_test_body #(.RUN(1), .DG1(1), .STRESS(1)) body();
+endmodule
+}}}

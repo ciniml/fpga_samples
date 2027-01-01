@@ -1162,7 +1162,7 @@ module top (
     wire [31:0] nd_g1 = 32'd0;
     wire [15:0] nd_g1b = 16'd0;
 `endif
-    wire [307:0] snap = {nd_g1, 80'd0, 32'd0, 32'd0, 16'd0, nd_g1b, 32'd0,   // [351:112] ([175:160]: the Gen1 credit wait diagnostics)
+    wire [307:0] snap = {nd_g1, 80'd0, 32'd0, 32'd0, nd_g1b, 48'd0,   // [351:112] ([175:160]: the Gen1 credit wait diagnostics)
         2'd0, g2_diag, 10'd0,                                   // [111:96]
         8'd0, 1'b0, dev_address, 8'd0, 8'd0,                    // [95:64]
         3'd0, ltssm_state, 8'd0,                                // [63:48]

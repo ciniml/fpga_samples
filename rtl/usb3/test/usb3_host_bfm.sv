@@ -267,6 +267,21 @@ module usb3_host_bfm #(
     logic [7:0]  ts_rx_cfg = 0;
     int          idle_rx = 0;    // consecutive descrambled idle symbols received
     int          lc_count = 0, hp_count = 0, bad_lc = 0;
+    // split_ep: EP1 headers (TPs / DPs) and DPP payloads in rx_tp1 / dpq1_*, EP0 ones as before (for a test running
+    // control transfers while an EP1 stream is going on)
+    logic        split_ep = 0;
+    logic [95:0] rx_tp1[$];
+    int          dpq1_len[$];
+    logic        dpq1_ok[$];
+    logic [7:0]  dpq1_bytes[$];
+    // header buffer credits as a slow host: lcrd_hold defers every LCRD_x (released in order, one per clock, when it
+    // drops), lcrd_keep buffers are never released (their credits lost for good, as the AMD xHC does with some)
+    logic        lcrd_hold = 0;
+    int          lbad_pct = 0, lbad_sent = 0, buf_overrun = 0, kept_total = 0;
+    logic        wait_lrty = 0, hp_dropped = 0, lbad_trace = 0, overrun_drop = 0;
+    int          lcrd_keep = 0, lcrd_owed = 0;
+    int          lcrd_jit = 0;     // LCRD_x sent 0 .. lcrd_jit - 1 clocks after the LGOOD_n (in order)
+    longint      lcrd_rel[$];
 
     // consume one unit (ordered set / link command / header packet + DPP /
     // one idle symbol); progress = 0 when nothing could be consumed
@@ -327,20 +342,28 @@ module usb3_host_bfm #(
             idle_rx = 0;
             // DPP follows a DP header
             if (h.hdr[4:0] == 5'b01000) begin
-                logic [31:0] cc;
-                ev_dpp.delete();
-                ev_dpp_ok = 0;
+                logic [31:0] cc; logic [7:0] pl[$]; logic pok;
+                pl.delete();
+                pok = 0;
                 if (rxq[0] == {1'b1, SDP} && rxq[1] == {1'b1, SDP} && rxq[2] == {1'b1, SDP} && rxq[3] == {1'b1, EPF}) begin
-                    for (int i = 0; i < n; i++) ev_dpp.push_back(rxq[4 + i][7:0]);
+                    for (int i = 0; i < n; i++) pl.push_back(rxq[4 + i][7:0]);
                     cc = {rxq[4 + n + 3][7:0], rxq[4 + n + 2][7:0], rxq[4 + n + 1][7:0], rxq[4 + n][7:0]};
-                    ev_dpp_ok = (cc == crc32_spec(ev_dpp)) && rxq[8 + n] == {1'b1, END} && rxq[9 + n] == {1'b1, END}
-                                && rxq[10 + n] == {1'b1, END} && rxq[11 + n] == {1'b1, EPF};
+                    pok = (cc == crc32_spec(pl)) && rxq[8 + n] == {1'b1, END} && rxq[9 + n] == {1'b1, END}
+                          && rxq[10 + n] == {1'b1, END} && rxq[11 + n] == {1'b1, EPF};
                     repeat (n + 12) begin void'(rxq.pop_front()); void'(rxraw.pop_front()); end
                 end
-                ev_dpp_len = n;
                 ev_dpp_count++;
-                dpq_len.push_back(n); dpq_ok.push_back(ev_dpp_ok);
-                for (int i = 0; i < ev_dpp.size(); i++) dpq_bytes.push_back(ev_dpp[i]);
+                if (hp_dropped) ;   // (its header was dropped)
+                else if (split_ep && h.hdr[43:40] != 0) begin
+                    // split_ep: EP1 data packets to their own queues (EP0's ev_dpp / dpq_* untouched)
+                    dpq1_len.push_back(n); dpq1_ok.push_back(pok && h.crc_ok);
+                    for (int i = 0; i < pl.size(); i++) dpq1_bytes.push_back(pl[i]);
+                end else begin
+                    ev_dpp = pl; ev_dpp_ok = pok;
+                    ev_dpp_len = n;
+                    dpq_len.push_back(n); dpq_ok.push_back(ev_dpp_ok);
+                    for (int i = 0; i < ev_dpp.size(); i++) dpq_bytes.push_back(ev_dpp[i]);
+                end
             end
             progress = 1;
             return;
@@ -387,7 +410,7 @@ module usb3_host_bfm #(
             if (w[1:0] == h_cred_rx) begin h_cred_rx++; h_credits++; dev_lcrd_rx++; end
             else lcrd_err++;
         end else if (w == 11'h180) lbad_rx++;
-        else if (w == 11'h100) lrty_rx++;
+        else if (w == 11'h100) begin lrty_rx++; wait_lrty = 0; if (lbad_trace) $display("t=%0t host: LRTY", $time); end
         else if (w == 11'h300) lxu_rx++;
         else if (w == 11'h280) lau_rx++;
         else if (w == 11'h400) lup_rx++;
@@ -397,12 +420,43 @@ module usb3_host_bfm #(
         $display("t=%0t host: HP %024x lcw %04x ok=%0d from device (exp hsn %0d) crc_rx %04x exp %04x", $time, h.hdr, h.lcw, h.crc_ok, h_rx_hsn, last_crc, last_crc_exp);
 `endif
         last_hp_hdr = h.hdr;
+        hp_dropped = 0;
+        if (wait_lrty) begin hp_dropped = 1; return; end   // after our LBAD: every header dropped until LRTY
         if (!h.crc_ok) begin if (auto_ack) push_lc(11'h180); return; end
         if (h.lcw[2:0] != h_rx_hsn) begin hsn_err++; return; end
+        // lbad_pct (per mille): a good header answered with LBAD as if it were corrupt (the device resends
+        // everything unacknowledged after LRTY)
+        if (auto_ack && lbad_pct != 0 && ($urandom % 1000) < lbad_pct) begin
+            push_lc(11'h180); wait_lrty = 1; hp_dropped = 1; lbad_sent++;
+            if (lbad_trace) $display("t=%0t host: LBAD for %024x (hsn %0d)", $time, h.hdr, h_rx_hsn);
+            return;
+        end
+        // our header buffers: the ones never released + the ones not released yet
+        if (kept_total + lcrd_owed >= 4) begin
+            buf_overrun++; $display("t=%0t host: header buffer overrun (%024x: %0d kept, %0d held)", $time, h.hdr, kept_total, lcrd_owed);
+            // overrun_drop: as the AMD xHC seems to - LGOOD, but the packet is lost (no buffer, so no LCRD_x either)
+            if (overrun_drop && auto_ack) begin
+                push_lc({8'h0, h_rx_hsn});
+                h_rx_hsn++; hp_dropped = 1;
+                return;
+            end
+        end
+        if (lbad_trace) $display("t=%0t host: HP %024x hsn %0d (kept %0d owed %0d hold %0d)", $time, h.hdr, h_rx_hsn, kept_total, lcrd_owed, lcrd_hold);
         if (auto_ack) begin
             push_lc({8'h0, h_rx_hsn});          // LGOOD_n
-            push_lc({9'h020, h_cred_tx});       // LCRD_x
-            h_cred_tx++;
+            if (lcrd_keep > 0) begin lcrd_keep--; kept_total++; end   // this buffer is never released (the credit is lost)
+            else if (lcrd_hold || lcrd_owed > 0 || lcrd_jit != 0) begin   // released later, in order
+                lcrd_owed++;
+                if (lcrd_jit != 0) begin
+                    longint t = bfm_clk + $urandom % lcrd_jit;
+                    if (lcrd_rel.size() != 0 && t < lcrd_rel[$]) t = lcrd_rel[$];
+                    lcrd_rel.push_back(t);
+                end
+            end
+            else begin
+                push_lc({9'h020, h_cred_tx});   // LCRD_x
+                h_cred_tx++;
+            end
         end
         h_rx_hsn++;
         if (h.hdr[4:0] == 5'b00000) begin
@@ -413,8 +467,19 @@ module usb3_host_bfm #(
             end
         end else if (h.hdr[4:0] == 5'b00100 && h.hdr[35:32] == 4'b0110) begin
             dev_notif.push_back(h.hdr);   // Device Notification TP (Sublink Speed after SET_ADDRESS at SuperSpeedPlus): not part of a transaction
-        end else rx_tp.push_back(h.hdr);
+        end else if (split_ep && h.hdr[43:40] != 0) rx_tp1.push_back(h.hdr);
+        else rx_tp.push_back(h.hdr);
     endtask
+    longint bfm_clk = 0;
+    always @(posedge clk) bfm_clk++;
+    always @(posedge clk) if (!lcrd_hold && lcrd_owed > 0 && txq.size() < 64
+                              && (lcrd_rel.size() == 0 || lcrd_rel[0] <= bfm_clk)) begin
+        if (lcrd_rel.size() != 0) void'(lcrd_rel.pop_front());
+        if (lbad_trace) $display("t=%0t host: LCRD %0d released", $time, h_cred_tx);
+        push_lc({9'h020, h_cred_tx});
+        h_cred_tx++;
+        lcrd_owed--;
+    end
     logic [95:0] dev_notif[$];
     logic lmp_auto = 1;
     int   port_cfg_rsp = 0;
@@ -446,13 +511,19 @@ module usb3_host_bfm #(
 
     // ---------------------------------------------------------------- host LTSSM helper
     int link_stage = 0;
-    task automatic link_up(int tseq_sets = 64);
+    // from_rxeq: the device starts in Polling.RxEQ (Usb3Top START_RXEQ: a dual-rate device's Gen2 LTSSM did
+    // Rx.Detect and Polling.LFPS)
+    task automatic link_up(int tseq_sets = 64, bit from_rxeq = 0);
+        if (from_rxeq) begin
+            link_stage = 2;
+            while (!dev_data_on) @(posedge clk);
+        end
         // Rx.Detect: wait for the device's detection request handled by the PHY model
-        link_stage = 1;
-        while (!dev_lfps) @(posedge clk);
+        if (!from_rxeq) link_stage = 1;
+        while (!dev_lfps && !from_rxeq) @(posedge clk);
         // Polling.LFPS: answer every device burst with a burst of our own, 16 times
         link_stage = 2;
-        repeat (20) begin
+        if (!from_rxeq) repeat (20) begin
             while (dev_lfps) @(posedge clk);
             #2000;                       // 2 us after the device burst
             host_lfps(1000);

@@ -134,6 +134,8 @@ module Usb3DualG1 #(
         // t61 2027-01-01, every Recovery was our CREDIT_HP timeout, with no LCRD out of order - as the Gen2 link
         // does for Type 1 since t31, the timeout only stops transmission until the credit comes)
         NO_CREDIT_TMO: 1,
+        // the smaller variants (FPGA area of the fallback: the Tx header buffer in BSRAM, ...)
+        LEAN: 1,
     ) (
         i_clk                                 ,
         i_rst           : g1_rst as reset     ,

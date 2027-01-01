@@ -29,6 +29,7 @@ module Usb3Top #(
     param DOWNSTREAM        : bit      = 0          , // host (downstream) port: see Usb3Ltssm / Usb3Link
     param NO_CREDIT_TMO     : bit      = 0          , // 1: a CREDIT_HP_TIMER timeout does not start Recovery (Usb3Link i_no_credit_tmo[0])
     param START_RXEQ        : bit      = 0          , // see Usb3Ltssm (dual-rate device)
+    param LEAN              : bit      = 0          , // 1: smaller variants (the dual-rate device's Gen1 fallback): the Tx header buffer in BSRAM (Usb3Link TXB_RAM), the parser's header output straight from its header register (Usb3RxParser HDR_DIRECT: Usb3Link takes it with the valid) and passed on as o_rx_hp_hdr (Usb3Link RXH_THRU: o_rx_hp_hdr then is only valid with o_rx_hp_valid), the receive window's class bits worked out in it (Usb3RxFifo CLS_LATE: p_cls unused)
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -134,7 +135,9 @@ module Usb3Top #(
     var f_fill: logic<5>  ;
     var f_adv : logic     ;
 
-    inst u_fifo: Usb3RxFifo (
+    inst u_fifo: Usb3RxFifo #(
+        CLS_LATE: LEAN,
+    ) (
         i_clk            ,
         i_rst            ,
         i_flush: rx_flush,
@@ -164,7 +167,9 @@ module Usb3Top #(
     var hp_lcw      : logic<16>;
     var hp_crc_ok   : logic    ;
 
-    inst u_parser: Usb3RxParser (
+    inst u_parser: Usb3RxParser #(
+        HDR_DIRECT: LEAN,
+    ) (
         i_clk                       ,
         i_rst                       ,
         i_enable      : rx_en       ,
@@ -273,6 +278,8 @@ module Usb3Top #(
     inst u_link: Usb3Link #(
         CLK_HZ    : CLK_HZ    ,
         DOWNSTREAM: DOWNSTREAM,
+        TXB_RAM   : LEAN      ,
+        RXH_THRU  : LEAN      ,
     ) (
         i_clk                                 ,
         i_rst                                 ,
