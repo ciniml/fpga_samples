@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_afifo.veryl
+ * @brief Asynchronous FIFO (gray pointers, 2FF synchronised, as Usb3PhyEb)
+ *        with a registered output stage and a valid / ready read side.
+ *
+ * Write side: i_wv pushes; o_wfull is registered and conservative (it rises
+ * with 4 entries still free and counts the read side's pointer from two
+ * clocks before), so a writer that checks it the clock before may push.
+ * Read side: o_rv / o_rdata hold the oldest entry until i_ready takes it
+ * (the memory read is registered: one BSRAM output stage).
+ */
+module Usb3Afifo #(
+    param DW  : u32 = 32,
+    param AW  : u32 = 4 ,
+    param BRAM: bit = 0 , // 1: the memory in BSRAM whatever its size (GW5A has no LUT RAM: small ones become registers)
+) (
+    i_wclk : input  'w clock    ,
+    i_wrst : input  'w reset    ,
+    i_wv   : input  'w logic    ,
+    i_wdata: input  'w logic<DW>,
+    o_wfull: output 'w logic    ,
+
+    i_rclk : input  'r clock    ,
+    i_rrst : input  'r reset    ,
+    i_ready: input  'r logic    ,
+    o_rv   : output 'r logic    ,
+    o_rdata: output 'r logic<DW>,
+) {
+    const PW: u32 = AW + 1;
+
+    function gray2bin (
+        g: input logic<PW>,
+    ) -> logic<PW> {
+        var b        : logic<PW>;
+        b[PW - 1] = g[PW - 1];
+        for i in 1..PW {
+            b[PW - 1 - i] = b[PW - i] ^ g[PW - 1 - i];
+        }
+        return b;
+    }
+
+    function bin2gray (
+        b: input logic<PW>,
+    ) -> logic<PW> {
+        return (b >> 1) ^ b;
+    }
+
+    var wbin    : 'w logic<PW>;
+    var wgray   : 'w logic<PW>;
+    var rgray_w1: 'w logic<PW>;
+    var rgray_w2: 'w logic<PW>;
+    var wfull   : 'w logic    ;
+    assign o_wfull = wfull;
+
+    var rbin    : 'r logic<PW>;
+    var rgray   : 'r logic<PW>;
+    var wgray_r1: 'r logic<PW>;
+    var wgray_r2: 'r logic<PW>;
+    var rv      : 'r logic    ;
+    var rdata   : 'r logic<DW>;
+    assign o_rv    = rv;
+    assign o_rdata = rdata;
+    let wb_r: 'r logic<PW> = gray2bin(wgray_r2);
+    let load: 'r logic     = wb_r != rbin && (!rv || i_ready);
+
+    unsafe (cdc) {
+        // the memory outside the reset blocks; BRAM = 1 asks for BSRAM (the small ones are registers otherwise;
+        // syn_ramstyle distributed_ram makes registers too: GW5A has no SSRAM, 2027-01-01)
+        var mrd: 'r logic<DW>;
+        if BRAM :g_bram {
+            #[sv("syn_ramstyle = \"block_ram\"")]
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        } else :g_auto {
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        }
+        always_ff (i_wclk, i_wrst) {
+            if_reset {
+                wbin     = 0;
+                wgray    = 0;
+                rgray_w1 = 0;
+                rgray_w2 = 0;
+                wfull    = 0;
+            } else {
+                if i_wv {
+                    wbin  = wbin + 1;
+                    wgray = bin2gray(wbin + 1);
+                }
+                rgray_w1 = rgray;
+                rgray_w2 = rgray_w1;
+                wfull    = (wbin - gray2bin(rgray_w2)) >= (2 ** AW - 4) as PW;
+            }
+        }
+        always_ff (i_rclk, i_rrst) {
+            if_reset {
+                rbin     = 0;
+                rgray    = 0;
+                wgray_r1 = 0;
+                wgray_r2 = 0;
+                rv       = 0;
+            } else {
+                wgray_r1 = wgray;
+                wgray_r2 = wgray_r1;
+                if load {
+                    rdata = mrd;
+                    rbin  = rbin + 1;
+                    rgray = bin2gray(rbin + 1);
+                    rv    = 1;
+                } else if i_ready {
+                    rv = 0;
+                }
+            }
+        }
+    }
+}

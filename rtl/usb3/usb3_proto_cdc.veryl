@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_proto_cdc.veryl
+ * @brief Clock crossing between the link layer (Usb3Top / Usb3G2Top /
+ *        Usb3DualTop, the PHY's pclk, 125 or 156.25 MHz) and the protocol
+ *        layer (Usb3Device on a fixed clock), so that only the link side has
+ *        to run at the 10 Gb/s clock.
+ *
+ * Link -> device: one FIFO for everything received, in order: header packets
+ * (o_rx_hp_*), the DPP stream (start / words / end / error) and the Hot /
+ * Warm Reset pulses; the device takes an entry every clock. Its depth (512)
+ * covers a 1024-byte DPP arriving faster than the device clock.
+ * Device -> link: the transmit requests (header, DPP length / base) through
+ * a 16-entry FIFO with a valid / ready output. in_u0 is a level (2FF).
+ * The DPP payload is not carried: the link reads it from Usb3Device's
+ * buffers through their read port in the link clock (Usb3Device i_rclk).
+ */
+module Usb3ProtoCdc (
+    i_lclk: input 'l clock,
+    i_lrst: input 'l reset,
+    i_dclk: input 'd clock,
+    i_drst: input 'd reset,
+
+    // link side
+    i_rx_hp_valid: input  'l logic    ,
+    i_rx_hp_hdr  : input  'l logic<96>,
+    i_dpp_start  : input  'l logic    ,
+    i_dpp_valid  : input  'l logic    ,
+    i_dpp_data   : input  'l logic<32>,
+    i_dpp_be     : input  'l logic<4> ,
+    i_dpp_end    : input  'l logic    ,
+    i_dpp_err    : input  'l logic    ,
+    i_hot_reset  : input  'l logic    ,
+    i_warm_reset : input  'l logic    ,
+    i_in_u0      : input  'l logic    ,
+    o_tx_hp_valid: output 'l logic    ,
+    o_tx_hp_hdr  : output 'l logic<96>,
+    o_tx_dpp     : output 'l logic    ,
+    o_tx_dpp_len : output 'l logic<11>,
+    o_tx_dpp_base: output 'l logic<13>,
+    i_tx_hp_ready: input  'l logic    ,
+    o_overflow   : output 'l logic    , // sticky: the receive FIFO was full (entries lost)
+
+    // device side
+    o_rx_hp_valid: output 'd logic    ,
+    o_rx_hp_hdr  : output 'd logic<96>,
+    o_dpp_start  : output 'd logic    ,
+    o_dpp_valid  : output 'd logic    ,
+    o_dpp_data   : output 'd logic<32>,
+    o_dpp_be     : output 'd logic<4> ,
+    o_dpp_end    : output 'd logic    ,
+    o_dpp_err    : output 'd logic    ,
+    o_hot_reset  : output 'd logic    ,
+    o_warm_reset : output 'd logic    ,
+    o_in_u0      : output 'd logic    ,
+    i_tx_hp_valid: input  'd logic    ,
+    i_tx_hp_hdr  : input  'd logic<96>,
+    i_tx_dpp     : input  'd logic    ,
+    i_tx_dpp_len : input  'd logic<11>,
+    i_tx_dpp_base: input  'd logic<13>,
+    o_tx_hp_ready: output 'd logic    ,
+) {
+    // ---------------------------------------------------------------- receive: {hot, warm, hp, start, valid, end, err, be, data, hdr}
+    const RW    : u32       = 7 + 4 + 32 + 96;
+    var   r_wv  : 'l logic    ;
+    var   r_wd  : 'l logic<RW>;
+    var   r_full: 'l logic    ;
+    var   r_ovf : 'l logic    ;
+    var   r_rv  : 'd logic    ;
+    var   r_rd  : 'd logic<RW>;
+    always_ff (i_lclk, i_lrst) {
+        if_reset {
+            r_wv  = 0;
+            r_wd  = 0;
+            r_ovf = 0;
+        } else {
+            r_wv = (i_rx_hp_valid || i_dpp_start || i_dpp_valid || i_dpp_end || i_dpp_err || i_hot_reset
+                    || i_warm_reset) && !r_full;
+            r_wd = {
+                i_hot_reset, i_warm_reset, i_rx_hp_valid, i_dpp_start, i_dpp_valid, i_dpp_end, i_dpp_err, i_dpp_be,
+                i_dpp_data, i_rx_hp_hdr
+            };
+            if (i_rx_hp_valid || i_dpp_start || i_dpp_valid || i_dpp_end || i_dpp_err) && r_full {
+                r_ovf = 1;
+            }
+        }
+    }
+    assign o_overflow = r_ovf;
+    inst u_rx: Usb3Afifo #(
+        DW: RW,
+        AW: 9 ,
+    ) (
+        i_wclk : i_lclk,
+        i_wrst : i_lrst,
+        i_wv   : r_wv  ,
+        i_wdata: r_wd  ,
+        o_wfull: r_full,
+        i_rclk : i_dclk,
+        i_rrst : i_drst,
+        i_ready: 1'b1  ,
+        o_rv   : r_rv  ,
+        o_rdata: r_rd  ,
+    );
+    // device side outputs, registered (one entry per clock)
+    var d_ev: 'd logic<7> ;
+    var d_be: 'd logic<4> ;
+    var d_d : 'd logic<32>;
+    var d_h : 'd logic<96>;
+    always_ff (i_dclk, i_drst) {
+        if_reset {
+            d_ev = 0;
+            d_be = 0;
+            d_d  = 0;
+            d_h  = 0;
+        } else {
+            d_ev = if r_rv ? r_rd[RW - 1:RW - 7] : 7'd0;
+            d_be = r_rd[131:128];
+            d_d  = r_rd[127:96];
+            d_h  = r_rd[95:0];
+        }
+    }
+    assign o_hot_reset   = d_ev[6];
+    assign o_warm_reset  = d_ev[5];
+    assign o_rx_hp_valid = d_ev[4];
+    assign o_dpp_start   = d_ev[3];
+    assign o_dpp_valid   = d_ev[2];
+    assign o_dpp_end     = d_ev[1];
+    assign o_dpp_err     = d_ev[0];
+    assign o_dpp_be      = d_be;
+    assign o_dpp_data    = d_d;
+    assign o_rx_hp_hdr   = d_h;
+
+    // in_u0 (a level; it changes only around link state changes)
+    var u0_l: 'l logic; // registered in the link clock (the link's in_u0 is a core-select mux)
+    always_ff (i_lclk, i_lrst) {
+        if_reset {
+            u0_l = 0;
+        } else {
+            u0_l = i_in_u0;
+        }
+    }
+    var u0_s: 'd logic<2>;
+    unsafe (cdc) {
+        always_ff (i_dclk, i_drst) {
+            if_reset {
+                u0_s = 0;
+            } else {
+                u0_s = {u0_s[0], u0_l};
+            }
+        }
+    }
+    assign o_in_u0 = u0_s[1];
+
+    // ---------------------------------------------------------------- transmit requests: {dpp, len, base, hdr}
+    const TW    : u32       = 1 + 11 + 13 + 96;
+    var   t_full: 'd logic    ;
+    var   t_rv  : 'l logic    ;
+    var   t_rd  : 'l logic<TW>;
+    // (taken only in U0, as the link does; entries left when the link leaves U0 are dropped on its side)
+    assign o_tx_hp_ready = !t_full && i_tx_hp_valid && u0_s[1];
+    inst u_tx: Usb3Afifo #(
+        DW: TW,
+        AW: 4 ,
+    ) (
+        i_wclk : i_dclk                                              ,
+        i_wrst : i_drst                                              ,
+        i_wv   : o_tx_hp_ready                                       ,
+        i_wdata: {i_tx_dpp, i_tx_dpp_len, i_tx_dpp_base, i_tx_hp_hdr},
+        o_wfull: t_full                                              ,
+        i_rclk : i_lclk                                              ,
+        i_rrst : i_lrst                                              ,
+        i_ready: i_tx_hp_ready || !u0_l,
+        o_rv   : t_rv                                                ,
+        o_rdata: t_rd                                                ,
+    );
+    assign o_tx_hp_valid = t_rv && u0_l;
+    assign o_tx_dpp      = t_rd[TW - 1];
+    assign o_tx_dpp_len  = t_rd[TW - 2:TW - 12];
+    assign o_tx_dpp_base = t_rd[TW - 13:96];
+    assign o_tx_hp_hdr   = t_rd[95:0];
+}

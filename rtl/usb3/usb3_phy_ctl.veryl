@@ -23,7 +23,12 @@
  *     0x808b34; the result is the quad's rxdet_result pin, seen rising in the
  *     meantime (a level left over from the previous detection does not count); when present: 0x808238 <- 0, 0x8082d8 <- 0, 0x110
  *   entering P0: 0x808238 <- 0x805, 0x8082d8 <- 0, 0x110
- * Requests come from pclk as levels (drive, power state) and a toggle
+ *   rate change (RATE_SW, dual-rate PHY on Q0 lane 3, 2026-12-25): the seven
+ *     registers in which the IDE's CSR for 10 Gb/s raw 16-bit x 1:4 differs
+ *     from the 5 Gb/s 20-bit x 1:2 one (QPLL0 output divider 0x808120, lane
+ *     PCS 0x8085a0 / b8 / c0, 0x809600, 0x808618 / 38), then a settling wait;
+ *     o_rate follows (pclk is then 156.25 MHz instead of 125)
+ * Requests come from pclk as levels (drive, power state, rate) and a toggle
  * (detection); the answer to a detection goes back as a toggle + result.
  */
 module Usb3PhyCtl (
@@ -97,16 +102,28 @@ module Usb3PhyCtl (
 }
 
 module Usb3PhyDrp #(
-    param WAIT_CLKS: u32 = 300, // receiver detection time (~5.4 us at the ~56 MHz DRP clock)
-    param LANE     : u32 = 0  , // quad lane 0..3: PMA registers at 0x8002xx + 0x200 * LANE, PCS at 0x8082xx + 0x100 * LANE
-    param DET_ALWAYS: bit = 0 , // diagnostic: report a receiver whatever the quad's rxdet_result says
+    param WAIT_CLKS : u32       = 300         , // receiver detection time (~5.4 us at the ~56 MHz DRP clock)
+    param LANE      : u32       = 0           , // quad lane 0..3: PMA registers at 0x8002xx + 0x200 * LANE, PCS at 0x8082xx + 0x100 * LANE
+    param DET_ALWAYS: bit       = 0           , // diagnostic: report a receiver whatever the quad's rxdet_result says
     param FFE_P0    : logic<32> = 32'h00000805, // TX FFE written on entering P0 (PCS 0x808238: [11:8] ffe_c1, [3:0] ffe_cm as the IDE's CSR tool has them)
+    param RATE_SW   : bit       = 0           , // rate changes (lane 3 only)
+    param R0_618    : logic<32> = 32'h0000311A, // 0x808618 / 0x808638 at 5 Gb/s (the SLogic32U3 build's CSR) and at 10 Gb/s
+    param R0_638    : logic<32> = 32'h00000316,
+    param R1_618    : logic<32> = 32'h0000321A,
+    param R1_638    : logic<32> = 32'h00000326,
+    param R0_120    : logic<32> = 32'h0000001A, // 5 Gb/s 20-bit x 1:2; W16 (16-bit x 1:2 at 5 Gb/s, the width set by the CSR: the quad
+    param R0_5A0    : logic<32> = 32'h00003150, // does not take a width change at run time, 2026-12-25): 0x18 / 0x3170 / 0x310 / 0xF11
+    param R0_5C0    : logic<32> = 32'h00000210,
+    param R0_600    : logic<32> = 32'h00000511,
+    param R0_5B8    : logic<32> = 32'h00000020, // W16=2 (10 Gb/s only, no rate change at all): the rate-0 table = the rate-1 one
 ) (
     i_clk       : input  clock    ,
     i_rst       : input  reset    ,
     i_drive     : input  logic    , // asynchronous (pclk)
     i_power_down: input  logic<2> , // asynchronous (pclk)
     i_det_req   : input  logic    , // toggle (pclk)
+    i_rate      : input  logic    , // asynchronous (pclk): 1 = 10 Gb/s (RATE_SW)
+    o_rate      : output logic    , // the rate set up (level)
     i_rxdet     : input  logic    , // quad rxdet_result pin
     o_det_done  : output logic    , // toggle back
     o_det_res   : output logic    ,
@@ -127,6 +144,8 @@ module Usb3PhyDrp #(
     const SQ_DET    : logic<3> = 3'd2;
     const SQ_POSTDET: logic<3> = 3'd3;
     const SQ_P0     : logic<3> = 3'd4;
+    const SQ_RATE1  : logic<3> = 3'd5;
+    const SQ_RATE0  : logic<3> = 3'd6;
     const OP_END    : logic<2> = 2'd0;
     const OP_W      : logic<2> = 2'd1;
     const OP_R      : logic<2> = 2'd2;
@@ -140,21 +159,44 @@ module Usb3PhyDrp #(
     /// {op, addr, data}
     function rom (
         sq: input logic<3>,
-        st: input logic<3>,
+        st: input logic<4>,
     ) -> logic<58> {
         return case {sq, st} {
-            {SQ_DRV_ON, 3'd0} : {OP_W, A_DRV, 32'h00000007},
-            {SQ_DRV_OFF, 3'd0}: {OP_W, A_DRV, 32'h00000001},
-            {SQ_DET, 3'd0}    : {OP_W, A_DET, 32'h03000000},
-            {SQ_DET, 3'd1}    : {OP_WAIT, 24'h0, 32'h0},
-            {SQ_DET, 3'd2}    : {OP_W, A_DET, 32'h00000000},
-            {SQ_DET, 3'd3}    : {OP_R, 24'h808b34, 32'h0},
-            {SQ_POSTDET, 3'd0}: {OP_W, A_PCS0, 32'h00000000},
-            {SQ_POSTDET, 3'd1}: {OP_W, A_PCS1, 32'h00000000},
-            {SQ_POSTDET, 3'd2}: {OP_W, A_PCS1, 32'h00000110},
-            {SQ_P0, 3'd0}     : {OP_W, A_PCS0, FFE_P0},
-            {SQ_P0, 3'd1}     : {OP_W, A_PCS1, 32'h00000000},
-            {SQ_P0, 3'd2}     : {OP_W, A_PCS1, 32'h00000110},
+            {SQ_DRV_ON, 4'd0} : {OP_W, A_DRV, 32'h00000007},
+            {SQ_DRV_OFF, 4'd0}: {OP_W, A_DRV, 32'h00000001},
+            {SQ_DET, 4'd0}    : {OP_W, A_DET, 32'h03000000},
+            {SQ_DET, 4'd1}    : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_DET, 4'd2}    : {OP_W, A_DET, 32'h00000000},
+            {SQ_DET, 4'd3}    : {OP_R, 24'h808b34, 32'h0},
+            {SQ_POSTDET, 4'd0}: {OP_W, A_PCS0, 32'h00000000},
+            {SQ_POSTDET, 4'd1}: {OP_W, A_PCS1, 32'h00000000},
+            {SQ_POSTDET, 4'd2}: {OP_W, A_PCS1, 32'h00000110},
+            {SQ_P0, 4'd0}     : {OP_W, A_PCS0, FFE_P0},
+            {SQ_P0, 4'd1}     : {OP_W, A_PCS1, 32'h00000000},
+            {SQ_P0, 4'd2}     : {OP_W, A_PCS1, 32'h00000110},
+            // 10 Gb/s raw 16-bit x 1:4 (156.25 MHz) / 5 Gb/s 20-bit x 1:2 (125 MHz)
+            {SQ_RATE1, 4'd0}  : {OP_W, 24'h808120, 32'h00000014},
+            {SQ_RATE1, 4'd1}  : {OP_W, 24'h8085a0, 32'h00001170},
+            {SQ_RATE1, 4'd2}  : {OP_W, 24'h8085b8, 32'h00000030},
+            {SQ_RATE1, 4'd3}  : {OP_W, 24'h8085c0, 32'h00000310},
+            {SQ_RATE1, 4'd4}  : {OP_W, 24'h809600, 32'h00000F11},
+            {SQ_RATE1, 4'd5}  : {OP_W, 24'h808638, R1_638},
+            {SQ_RATE1, 4'd6}  : {OP_W, 24'h808618, R1_618},
+            {SQ_RATE1, 4'd7}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE1, 4'd8}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE1, 4'd9}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE1, 4'd10} : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE0, 4'd0}  : {OP_W, 24'h808120, R0_120},
+            {SQ_RATE0, 4'd1}  : {OP_W, 24'h8085a0, R0_5A0},
+            {SQ_RATE0, 4'd2}  : {OP_W, 24'h8085b8, R0_5B8},
+            {SQ_RATE0, 4'd3}  : {OP_W, 24'h8085c0, R0_5C0},
+            {SQ_RATE0, 4'd4}  : {OP_W, 24'h809600, R0_600},
+            {SQ_RATE0, 4'd5}  : {OP_W, 24'h808638, R0_638},
+            {SQ_RATE0, 4'd6}  : {OP_W, 24'h808618, R0_618},
+            {SQ_RATE0, 4'd7}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE0, 4'd8}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE0, 4'd9}  : {OP_WAIT, 24'h0, 32'h0},
+            {SQ_RATE0, 4'd10} : {OP_WAIT, 24'h0, 32'h0},
             default           : {OP_END, 24'h0, 32'h0},
         };
     }
@@ -170,7 +212,9 @@ module Usb3PhyDrp #(
     var busy   : logic    ;
     var acc    : logic    ; // an access is on the bus
     var sq     : logic<3> ;
-    var st     : logic<3> ;
+    var st     : logic<4> ;
+    var rate_s : logic<2> ;
+    var rate   : logic    ;
     var wcnt   : logic<10>;
     var det    : logic    ;
     var done   : logic    ;
@@ -189,6 +233,7 @@ module Usb3PhyDrp #(
     assign o_addr     = addr;
     assign o_wrdata   = wrdata;
     assign o_strb     = 8'hFF;
+    assign o_rate     = rate;
 
     let cur    : logic<58> = rom(sq, st);
     let cur_op : logic<2>  = cur[57:56];
@@ -217,12 +262,15 @@ module Usb3PhyDrp #(
             rden    = 0;
             addr    = 0;
             wrdata  = 0;
+            rate_s  = 0;
+            rate    = 0;
         } else {
-            drv_s = {drv_s[0], i_drive};
-            pd_s1 = i_power_down;
-            pd_s2 = pd_s1;
-            req_s = {req_s[1:0], i_det_req};
-            det_s = {det_s[1:0], i_rxdet};
+            rate_s = {rate_s[0], i_rate};
+            drv_s  = {drv_s[0], i_drive};
+            pd_s1  = i_power_down;
+            pd_s2  = pd_s1;
+            req_s  = {req_s[1:0], i_det_req};
+            det_s  = {det_s[1:0], i_rxdet};
             if busy && sq == SQ_DET && det_s[1] && !det_s[2] {
                 det = 1;
             }
@@ -233,6 +281,9 @@ module Usb3PhyDrp #(
                     sq      = SQ_DET;
                     det     = 0;
                     req_ack = req_s[2];
+                } else if RATE_SW && rate_s[1] != rate {
+                    busy = 1;
+                    sq   = if rate_s[1] ? SQ_RATE1 : SQ_RATE0;
                 } else if pd_s2 == 2'd0 && pd_cfg != 2'd0 {
                     busy   = 1;
                     sq     = SQ_P0;
@@ -284,6 +335,9 @@ module Usb3PhyDrp #(
                             st = 0;
                         } else {
                             busy = 0;
+                            if sq == SQ_RATE1 || sq == SQ_RATE0 {
+                                rate = sq == SQ_RATE1;
+                            }
                             if sq == SQ_DET || sq == SQ_POSTDET {
                                 res  = sq == SQ_POSTDET;
                                 done = !done;

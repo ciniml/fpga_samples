@@ -87,9 +87,100 @@ module usb3_host;
 endmodule
 }}}
 
+#[test(usb3_dual)]
+embed (inline) sv{{{
+module usb3_dual;
+    usb3_dual_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_cdc)]
+embed (inline) sv{{{
+module usb3_dual_cdc;
+    usb3_dual_test_body #(.RUN(1), .CDC(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop)]
+embed (inline) sv{{{
+module usb3_dual_loop;
+    usb3_dual_loop_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop_g2only)]
+embed (inline) sv{{{
+module usb3_dual_loop_g2only;
+    usb3_dual_loop_test_body #(.RUN(1), .G1(0)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_loop_bypass)]
+embed (inline) sv{{{
+module usb3_dual_loop_bypass;
+    usb3_dual_loop_test_body #(.RUN(1), .G1(0), .DIAG(3'b011)) body();
+endmodule
+}}}
+
 #[test(usb3_g2_dpp_adapt)]
 embed (inline) sv{{{
 module usb3_g2_dpp_adapt;
     usb3_g2_dpp_adapt_test_body #(.RUN(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g1_gear_0)]
+embed (inline) sv{{{
+module usb3_g1_gear_0;
+    usb3_g1_gear_test_body #(.RUN(1), .SHIFT(0)) body();
+endmodule
+}}}
+
+#[test(usb3_g1_gear_1)]
+embed (inline) sv{{{
+module usb3_g1_gear_1;
+    usb3_g1_gear_test_body #(.RUN(1), .SHIFT(1)) body();
+endmodule
+}}}
+
+#[test(usb3_g1_gear_37)]
+embed (inline) sv{{{
+module usb3_g1_gear_37;
+    usb3_g1_gear_test_body #(.RUN(1), .SHIFT(37)) body();
+endmodule
+}}}
+
+#[test(usb3_g1_gear_20)]
+embed (inline) sv{{{
+module usb3_g1_gear_20;
+    usb3_g1_gear_test_body #(.RUN(1), .SHIFT(20)) body();
+endmodule
+}}}
+
+#[test(usb3_dual_ext)]
+embed (inline) sv{{{
+module usb3_dual_ext;
+    usb3_dual_test_body #(.RUN(1), .EXT(1)) body();
+endmodule
+}}}
+
+#[test(usb3_device_dg1)]
+embed (inline) sv{{{
+module usb3_device_dg1;
+    usb3_device_test_body #(.RUN(1), .DG1(1)) body();
+endmodule
+}}}
+
+#[test(usb3_device_stress)]
+embed (inline) sv{{{
+module usb3_device_stress;
+    usb3_device_test_body #(.RUN(1), .STRESS(1)) body();
+endmodule
+}}}
+
+#[test(usb3_device_dg1_stress)]
+embed (inline) sv{{{
+module usb3_device_dg1_stress;
+    usb3_device_test_body #(.RUN(1), .DG1(1), .STRESS(1)) body();
 endmodule
 }}}

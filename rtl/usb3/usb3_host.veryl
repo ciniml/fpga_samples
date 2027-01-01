@@ -195,7 +195,9 @@ module Usb3Host #(
             dp_len   = 0;
             hp_addr  = 0;
         } else {
-            hp_valid = i_rx_hp_valid && (i_rx_hp_hdr[4:0] == PKT_TP || i_rx_hp_hdr[4:0] == PKT_DP);
+            // (Device Notification TPs, e.g. the Sublink Speed ones a SuperSpeedPlus device sends after
+            // SET_ADDRESS, are not part of a transaction: ignored)
+            hp_valid = i_rx_hp_valid && (i_rx_hp_hdr[4:0] == PKT_TP && i_rx_hp_hdr[35:32] != 4'b0110 || i_rx_hp_hdr[4:0] == PKT_DP);
             hp_type  = i_rx_hp_hdr[4:0];
             hp_sub   = i_rx_hp_hdr[35:32];
             hp_rty   = i_rx_hp_hdr[38];

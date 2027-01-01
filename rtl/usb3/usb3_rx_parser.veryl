@@ -25,7 +25,9 @@
  * also inside a packet) are skipped: the window holds and the parser stalls
  * (i_adv = 0); only a long gap advances the window with empty words.
  */
-module Usb3RxParser (
+module Usb3RxParser #(
+    param HDR_DIRECT: bit = 0, // 1: o_hp_hdr is the header register itself (valid with o_hp_valid and the clock after it, then it changes with the next header packet's body)
+) (
     i_clk   : input clock,
     i_rst   : input reset,
     i_enable: input logic, // 0: drain the window and stay idle
@@ -48,7 +50,7 @@ module Usb3RxParser (
     o_lc_word : output logic<11>,
 
     o_hp_valid : output logic    ,
-    o_hp_hdr   : output logic<96>, // header bytes 0..11, byte 0 = [7:0]
+    o_hp_hdr   : output logic<96>, // header bytes 0..11, byte 0 = [7:0] (HDR_DIRECT: see there)
     o_hp_lcw   : output logic<16>,
     o_hp_crc_ok: output logic    , // CRC-16 and CRC-5 good, no K-code inside
 
@@ -180,18 +182,18 @@ module Usb3RxParser (
 
     var widx    : logic<2>     ; // word index inside a body
     var hdr     : logic<96>    ;
+    var hdr_q   : logic<96>    ; // o_hp_hdr (a copy of hdr unless HDR_DIRECT)
     var crc16   : logic<16>    ;
-    var c16w    : logic<32>    ; // header word folded into crc16 on the next clock
-    var c16p    : logic        ; // c16w pending
+    var c16p    : logic        ; // header word pending for crc16 (in cd: loaded every clock, the same word)
     var kbad    : logic        ;
     var remain  : logic<11>    ; // DPP data bytes still to come
     var crc32   : logic<32>    ;
-    var crc_rx  : logic<32>    ;
-    var cd      : logic<32>    ; // data word folded into crc32 on the next clock
-    var cm      : logic<3>     ; // its byte count (0: nothing pending)
+    var cd      : logic<32>    ; // word folded into crc32 (cm) / crc16 (c16p) on the next clock
+    var cm      : logic        ; // cd pending for crc32 (always all 4 bytes, see the DPP end check)
     var chk     : logic        ; // DPP end check on the next clock (crc32 then includes the last word)
     var chk_ok  : logic        ; // no K-code in the CRC bytes and DPPEND found
-    var chk_crc : logic<32>    ; // received CRC-32
+    var chk_hi  : logic<24>    ; // the CRC bytes after the DppTail1 word (remain of them), zero above
+    var chk_r   : logic<2>     ; // remain: the DPP's data bytes in the DppTail1 word
     var lc_p    : logic        ; // link command word checked on the next clock
     var lc_d    : logic<32>    ;
     var lc_k    : logic        ; // a K-code was inside
@@ -242,6 +244,7 @@ module Usb3RxParser (
     var w_raw   : logic<32>;
 
     assign w_k    = v_k[3:0];
+    assign o_hp_hdr = if HDR_DIRECT ? hdr : hdr_q;
     assign w_desc = v_desc[31:0];
     assign w_raw  = v_raw[31:0];
 
@@ -259,17 +262,26 @@ module Usb3RxParser (
     var crc16_f: logic<16>; // crc16 with the pending word: the CRC of all header words so far
     var crc32_w: logic<32>;
     // CRC-16 runs one clock behind the header words, like CRC-32 below
-    assign crc16_w = crc16_w4(crc16, c16w);
+    assign crc16_w = crc16_w4(crc16, cd);
     assign crc16_f = if c16p ? crc16_w : crc16;
     // CRC-32 runs one clock behind the data (cd / cm registered from the
-    // window), keeping the read-position mux out of the CRC logic
-    always_comb {
-        crc32_w = case cm {
-            1      : crc32_w1(crc32, cd[7:0]),
-            2      : crc32_w2(crc32, cd[15:0]),
-            3      : crc32_w3(crc32, cd[23:0]),
-            4      : crc32_w4(crc32, cd),
-            default: crc32,
+    // window), keeping the read-position mux out of the CRC logic. Every fold
+    // is a whole word (one XOR tree): the DppTail1 word, r = remain data bytes
+    // and the first 4 - r CRC bytes, goes in whole. For a good CRC (received
+    // bytes R = ~C, C the CRC of the data) the register is then C shifted
+    // down by 4 - r bytes with a constant folded in, so crc32 ^ {the r CRC
+    // bytes of DppTail2 at the bottom} is a constant per r; and as that value
+    // is a bijection of R (an affine map of full rank), "equal to the
+    // constant" is exactly "R == ~C", the check the partial-width trees did.
+    assign crc32_w = if cm ? crc32_w4(crc32, cd) : crc32;
+    function crc32_res (
+        r: input logic<2>,
+    ) -> logic<32> {
+        return case r {
+            0      : 32'hDEBB20E3,
+            1      : 32'h00BE26ED,
+            2      : 32'hBE26ED00,
+            default: 32'h2DFD1072,
         };
     }
 
@@ -367,8 +379,8 @@ module Usb3RxParser (
             pos            = 0;
             widx           = 0;
             hdr            = 0;
+            hdr_q          = 0;
             crc16          = 0;
-            c16w           = 0;
             c16p           = 0;
             tsw_v          = 0;
             tsw_i          = 0;
@@ -377,12 +389,12 @@ module Usb3RxParser (
             kbad           = 0;
             remain         = 0;
             crc32          = 0;
-            crc_rx         = 0;
             cd             = 0;
             cm             = 0;
             chk            = 0;
             chk_ok         = 0;
-            chk_crc        = 0;
+            chk_hi         = 0;
+            chk_r          = 0;
             lc_p           = 0;
             lc_d           = 0;
             lc_k           = 0;
@@ -397,7 +409,6 @@ module Usb3RxParser (
             o_lc_valid     = 0;
             o_lc_word      = 0;
             o_hp_valid     = 0;
-            o_hp_hdr       = 0;
             o_hp_lcw       = 0;
             o_hp_crc_ok    = 0;
             o_dpp_start    = 0;
@@ -461,7 +472,7 @@ module Usb3RxParser (
             }
             if chk {
                 chk = 0;
-                if chk_ok && chk_crc == ~crc32 { // cm is 0 here: crc32 holds the last word
+                if chk_ok && (crc32 ^ {8'h00, chk_hi}) == crc32_res(chk_r) { // cm is 0 here: crc32 holds the DppTail1 word
                     o_dpp_end = 1;
                 } else {
                     o_dpp_err = 1;
@@ -523,11 +534,10 @@ module Usb3RxParser (
                                 }
                                 if widx != 3 {
                                     hdr[widx * 32+:32] = w_desc;
-                                    c16w               = w_desc;
                                     c16p               = 1;
                                 } else {
                                     o_hp_valid  = 1;
-                                    o_hp_hdr    = hdr;
+                                    hdr_q       = hdr;
                                     o_hp_lcw    = w_desc[31:16];
                                     o_hp_crc_ok = !kbad && w_k == 0 && ~crc16_f == {w_desc[15:8], w_desc[7:0]}
                                         && lcw_ok(w_desc[31:16]);
@@ -561,7 +571,7 @@ module Usb3RxParser (
                                 } else {
                                     o_dpp_valid = 1;
                                     o_dpp_be    = 4'b1111;
-                                    cm          = 4;
+                                    cm          = 1;
                                     remain      = remain - 4;
                                 }
                             }
@@ -578,41 +588,36 @@ module Usb3RxParser (
                                     2      : 4'b0011,
                                     default: 4'b0111,
                                 };
-                                cm = {1'b0, remain[1:0]};
-                                case remain[1:0] {
-                                    0      : crc_rx[31:0] = w_desc;
-                                    1      : crc_rx[23:0] = w_desc[31:8];
-                                    2      : crc_rx[15:0] = w_desc[31:16];
-                                    default: crc_rx[7:0]  = w_desc[31:24];
-                                }
+                                cm = 1; // the data bytes and the first CRC bytes
                             }
                         }
                         State::DppTail2: {
                             if i_avail >= remain[2:0] + 4 {
-                                var crc_full: logic<32>;
-                                var kk      : logic    ;
-                                var r       : logic<2> ;
-                                r        = remain[1:0];
-                                crc_full = crc_rx;
-                                kk       = 0;
+                                var hi: logic<24>;
+                                var kk: logic    ;
+                                var r : logic<2> ;
+                                r  = remain[1:0];
+                                hi = 0;
+                                kk = 0;
                                 case r {
                                     0: {}
                                     1: {
-                                        crc_full[31:24] = sym(v_desc, 0);
-                                        kk              = v_k[0];
+                                        hi[7:0] = sym(v_desc, 0);
+                                        kk      = v_k[0];
                                     }
                                     2: {
-                                        crc_full[31:16] = v_desc[15:0];
-                                        kk              = v_k[0] | v_k[1];
+                                        hi[15:0] = v_desc[15:0];
+                                        kk       = v_k[0] | v_k[1];
                                     }
                                     default: {
-                                        crc_full[31:8] = v_desc[23:0];
-                                        kk             = v_k[0] | v_k[1] | v_k[2];
+                                        hi = v_desc[23:0];
+                                        kk = v_k[0] | v_k[1] | v_k[2];
                                     }
                                 }
-                                chk     = 1;
-                                chk_ok  = !kk && hit_at(r, H_END);
-                                chk_crc = crc_full;
+                                chk    = 1;
+                                chk_ok = !kk && hit_at(r, H_END);
+                                chk_hi = hi;
+                                chk_r  = r;
                             }
                         }
                         State::TsBody: {

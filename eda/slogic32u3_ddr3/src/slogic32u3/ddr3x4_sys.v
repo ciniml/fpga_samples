@@ -30,7 +30,8 @@ module ddr3x4_sys #(
     parameter CMD2T = 0,
     parameter CKSRC = 0,      // 0 = the CK OSER8 on fclk (the CLKDIV source), 1 = on its own PLL output
     parameter DQSSRC = 1,     // 1 = DQS on fclk90
-    parameter [25:0] BANK8 = 26'b00_1111_0011_1111_1001_0000_0011 // PHY output pins in bank 8
+    parameter [25:0] BANK8 = 26'b00_1111_0011_1111_1001_0000_0011, // PHY output pins in bank 8
+    parameter NO_BIST = 0     // 1: no Ddr3x4Bist (area; operation 1 does nothing), the user port only
 ) (
     input  wire        osc,            // free-running clock (the internal oscillator)
     input  wire        pll_ref,        // PLL reference (52.79 MHz for the pll_x4 settings)
@@ -215,10 +216,11 @@ module ddr3x4_sys #(
     wire        b_req_valid, b_req_we;
     wire [23:0] b_req_addr;
     wire [127:0] b_req_wdata;
+    // (NO_BIST: the user port only)
     assign req_valid = i_user ? i_req_valid : b_req_valid;
-    assign req_we    = i_user ? i_req_we    : b_req_we;
-    assign req_addr  = i_user ? i_req_addr  : b_req_addr;
-    assign req_wdata = i_user ? i_req_wdata : b_req_wdata;
+    assign req_we    = (i_user || NO_BIST) ? i_req_we    : b_req_we;
+    assign req_addr  = (i_user || NO_BIST) ? i_req_addr  : b_req_addr;
+    assign req_wdata = (i_user || NO_BIST) ? i_req_wdata : b_req_wdata;
     assign o_req_ready = i_user && req_ready;
     wire b_req_ready = !i_user && req_ready;
     assign o_rd_valid = rd_valid && i_user;   // (the BIST's reads are its own)
@@ -249,6 +251,11 @@ module ddr3x4_sys #(
     wire [31:0] b_err, b_wcyc, b_rcyc;
     wire [23:0] b_eaddr;
     wire [127:0] b_ebits, b_cap;
+    generate if (NO_BIST) begin : g_nobist
+    assign b_busy = 1'b0; assign b_done = 4'd0; assign b_err = 32'd0; assign b_wcyc = 32'd0; assign b_rcyc = 32'd0;
+    assign b_eaddr = 24'd0; assign b_ebits = 128'd0; assign b_cap = 128'd0;
+    assign b_req_valid = 1'b0; assign b_req_we = 1'b0; assign b_req_addr = 24'd0; assign b_req_wdata = 128'd0;
+    end else begin : g_bist
     Ddr3x4Bist u_bist (
         .i_clk(pclk), .i_rst(rst),
         .i_start(bist_go && !i_user), .i_mode(b_mode), .i_log2(b_log2), .i_base(b_base), .i_seed(b_seed),
@@ -256,6 +263,7 @@ module ddr3x4_sys #(
         .o_cap(b_cap), .o_wr_cyc(b_wcyc), .o_rd_cyc(b_rcyc),
         .o_req_valid(b_req_valid), .i_req_ready(b_req_ready), .o_req_we(b_req_we), .o_req_addr(b_req_addr),
         .o_req_wdata(b_req_wdata), .i_rd_valid(rd_valid && !i_user), .i_rd_data(rd_data));
+    end endgenerate
 
     reg [415:0] st = 416'd0;
     always @(posedge pclk)

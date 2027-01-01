@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g2_phy_tx.veryl
+ * @brief Transmit half of the soft USB 3.2 Gen2 PHY: the 64-bit 128b/132b
+ *        PIPE (Usb3G2TxBlock) in, 64 raw bits a clock (bit 0 first on the
+ *        line) to the SerDes out (10 Gb/s, 16-bit x 1:4 raw lane, 156.25 MHz).
+ *
+ * - Gearbox: a word with TxStartBlock carries the 4 block header bits in
+ *   front of it (68 bits), the others 64 bits; TxDataValid low adds nothing.
+ *   The bits are appended at the fill level q (a multiple of 4, 0..64) and
+ *   the lowest 64 leave every clock. Usb3G2TxBlock drops TxDataValid once
+ *   every 16 blocks, which keeps q in 0..64; an underrun (q + bits < 64)
+ *   pads with zeros and restarts at q = 0 (o_underrun, should never happen;
+ *   the same for more than 17 nibbles left over).
+ * - The header goes out bit 0 first (PIPE: TxSyncHeader[0] first); with
+ *   i_hdr_rev it is reversed (diagnostic for the link partner's order).
+ * - LFPS (TxElecIdle 0 outside P0, or TxElecIdle 1 + TxDetectRx 1 in P0):
+ *   three words of ones and three of zeros (38.4 ns, 26 MHz).
+ * - Electrical idle: 1010... (the driver is off, Usb3PhyDrp follows o_drive).
+ */
+module Usb3G2PhyTx (
+    i_clk       : input  clock    ,
+    i_rst       : input  reset    ,
+    i_data      : input  logic<64>,
+    i_synchead  : input  logic<4> ,
+    i_startblock: input  logic    ,
+    i_datavalid : input  logic    ,
+    i_elecidle  : input  logic    ,
+    i_detectrx  : input  logic    ,
+    i_power_down: input  logic<2> ,
+    i_hdr_rev   : input  logic    ,
+    o_txdata    : output logic<64>,
+    o_drive     : output logic    ,
+    o_lfps      : output logic    ,
+    o_underrun  : output logic    ,
+) {
+    let p0     : logic = i_power_down == 2'd0;
+    let data_on: logic = p0 && !i_elecidle;
+    let lfps_on: logic = !p0 && !i_elecidle || p0 && i_elecidle && i_detectrx;
+
+    var acc  : logic<68>; // pending bits (q nibbles of them, from bit 0)
+    var q    : logic<5> ; // fill level in nibbles (0..16; 17 only if the gap came late)
+    var sq   : logic<3> ;
+    var txd  : logic<64>;
+    var drive: logic    ;
+    var lfps : logic    ;
+    var urun : logic    ;
+
+    assign o_txdata   = txd;
+    assign o_drive    = drive;
+    assign o_lfps     = lfps;
+    assign o_underrun = urun;
+
+    // this clock's chunk (68 bits, n nibbles) and the pending bits joined at q
+    var hdr  : logic<4>  ;
+    var chunk: logic<68> ;
+    var n    : logic<5>  ;
+    var tot  : logic<136>;
+    var tn   : logic<6>  ; // nibbles in tot
+    always_comb {
+        hdr = if i_hdr_rev ? {i_synchead[0], i_synchead[1], i_synchead[2], i_synchead[3]} : i_synchead;
+        if !i_datavalid {
+            chunk = 0;
+            n     = 0;
+        } else if i_startblock {
+            chunk = {i_data, hdr};
+            n     = 17;
+        } else {
+            chunk = {4'd0, i_data};
+            n     = 16;
+        }
+        tot = {68'd0, acc} | ({68'd0, chunk} << {q, 2'b00});
+        tn  = {1'b0, q} + {1'b0, n};
+    }
+
+    always_ff {
+        if_reset {
+            acc   = 0;
+            q     = 0;
+            sq    = 0;
+            txd   = 64'hAAAAAAAAAAAAAAAA;
+            drive = 0;
+            lfps  = 0;
+            urun  = 0;
+        } else {
+            drive = data_on || lfps_on;
+            lfps  = lfps_on;
+            urun  = 0;
+            if data_on {
+                sq = 0;
+                if tn >= 16 && tn <= 33 {
+                    txd = tot[63:0];
+                    acc = tot[131:64];
+                    q   = (tn - 16) as 5;
+                } else {
+                    // underrun (or overrun past 17 nibbles): what there is, zero padded; start over
+                    txd  = tot[63:0];
+                    acc  = 0;
+                    q    = 0;
+                    urun = 1;
+                }
+            } else {
+                acc = 0;
+                q   = 0;
+                if lfps_on {
+                    txd = if sq >= 3 ? 64'h0 : 64'hFFFFFFFFFFFFFFFF;
+                    sq  = if sq == 5 ? 3'd0 : sq + 1;
+                } else {
+                    txd = 64'hAAAAAAAAAAAAAAAA;
+                    sq  = 0;
+                }
+            }
+        }
+    }
+}

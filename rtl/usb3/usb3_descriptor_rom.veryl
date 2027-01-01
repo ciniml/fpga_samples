@@ -25,97 +25,110 @@
  * 0x20, descriptor set with Compatible ID WINUSB served at wIndex 7).
  */
 pub package usb3_desc_pkg {
-    const ROM_BASE: logic<13> = 13'h1000; // framer read address of ROM word 0
-    const DEV_ADDR: logic<13> = 13'h1000;
-    const DEV_LEN : logic<11> = 11'd18;
-    const CFG_ADDR: logic<13> = 13'h1005;
-    const CFG_LEN : logic<11> = 11'd44;
-    const STR0_ADDR: logic<13> = 13'h1010;
-    const STR0_LEN : logic<11> = 11'd4;
-    const STR1_ADDR: logic<13> = 13'h1011;
-    const STR1_LEN : logic<11> = 11'd26;
-    const STR2_ADDR: logic<13> = 13'h1018;
-    const STR2_LEN : logic<11> = 11'd28;
-    const STR3_ADDR: logic<13> = 13'h101F;
-    const STR3_LEN : logic<11> = 11'd14;
-    const BOS_ADDR: logic<13> = 13'h1023;
-    const BOS_LEN : logic<11> = 11'd70;
-    const MSOS_ADDR: logic<13> = 13'h1035;
-    const MSOS_LEN : logic<11> = 11'd30;
-    const MS_VENDOR_CODE: logic<8> = 8'h20;
+    const ROM_BASE      : logic<13> = 13'h1000; // framer read address of ROM word 0
+    const DEV_ADDR      : logic<13> = 13'h1000;
+    const DEV_LEN       : logic<11> = 11'd18;
+    const CFG_ADDR      : logic<13> = 13'h1005;
+    const CFG_LEN       : logic<11> = 11'd44;
+    const STR0_ADDR     : logic<13> = 13'h1010;
+    const STR0_LEN      : logic<11> = 11'd4;
+    const STR1_ADDR     : logic<13> = 13'h1011;
+    const STR1_LEN      : logic<11> = 11'd26;
+    const STR2_ADDR     : logic<13> = 13'h1018;
+    const STR2_LEN      : logic<11> = 11'd28;
+    const STR3_ADDR     : logic<13> = 13'h101F;
+    const STR3_LEN      : logic<11> = 11'd14;
+    const BOS_ADDR      : logic<13> = 13'h1023;
+    const BOS_LEN       : logic<11> = 11'd70;
+    const MSOS_ADDR     : logic<13> = 13'h1035;
+    const MSOS_LEN      : logic<11> = 11'd30;
+    const MS_VENDOR_CODE: logic<8>  = 8'h20;
 }
 
 pub module Usb3DescriptorRom #(
     param VENDOR_ID : logic<16> = 16'h1209,
     param PRODUCT_ID: logic<16> = 16'h0001,
+    param PAIR_NEXT : bit       = 0       , // 1: i_addr = {k, b} reads word 2k + 2b (the even word at or after
+    //                                         the 32-bit word 2k + b) without an adder in front of the table
 ) (
-    i_addr: input  logic<8>,  // word address relative to ROM_BASE
+    i_addr: input  logic<8> , // word address relative to ROM_BASE
     o_data: output logic<32>, // byte 0 of the word in [7:0]
 ) {
+    function word (
+        a: input logic<8>,
+    ) -> logic<32> {
+        return case a {
+            8'd0   : {8'h03, 8'h20, 8'h01, 8'h12},
+            8'd1   : {8'h09, 8'h00, 8'h00, 8'hFF},
+            8'd2   : {PRODUCT_ID[15:8], PRODUCT_ID[7:0], VENDOR_ID[15:8], VENDOR_ID[7:0]},
+            8'd3   : {8'h02, 8'h01, 8'h01, 8'h00},
+            8'd4   : {8'h00, 8'h00, 8'h01, 8'h03},
+            8'd5   : {8'h00, 8'h2C, 8'h02, 8'h09},
+            8'd6   : {8'h80, 8'h00, 8'h01, 8'h01},
+            8'd7   : {8'h00, 8'h04, 8'h09, 8'h0D},
+            8'd8   : {8'h00, 8'hFF, 8'h02, 8'h00},
+            8'd9   : {8'h05, 8'h07, 8'h00, 8'h00},
+            8'd10  : {8'h04, 8'h00, 8'h02, 8'h01},
+            8'd11  : {8'h00, 8'h30, 8'h06, 8'h00},
+            8'd12  : {8'h07, 8'h00, 8'h00, 8'h00},
+            8'd13  : {8'h00, 8'h02, 8'h81, 8'h05},
+            8'd14  : {8'h30, 8'h06, 8'h00, 8'h04},
+            8'd15  : {8'h00, 8'h00, 8'h00, 8'h0F},
+            8'd16  : {8'h04, 8'h09, 8'h03, 8'h04},
+            8'd17  : {8'h00, 8'h66, 8'h03, 8'h1A},
+            8'd18  : {8'h00, 8'h67, 8'h00, 8'h70},
+            8'd19  : {8'h00, 8'h5F, 8'h00, 8'h61},
+            8'd20  : {8'h00, 8'h61, 8'h00, 8'h73},
+            8'd21  : {8'h00, 8'h70, 8'h00, 8'h6D},
+            8'd22  : {8'h00, 8'h65, 8'h00, 8'h6C},
+            8'd23  : {8'h00, 8'h00, 8'h00, 8'h73},
+            8'd24  : {8'h00, 8'h55, 8'h03, 8'h1C},
+            8'd25  : {8'h00, 8'h42, 8'h00, 8'h53},
+            8'd26  : {8'h00, 8'h53, 8'h00, 8'h20},
+            8'd27  : {8'h00, 8'h20, 8'h00, 8'h53},
+            8'd28  : {8'h00, 8'h61, 8'h00, 8'h53},
+            8'd29  : {8'h00, 8'h70, 8'h00, 8'h6D},
+            8'd30  : {8'h00, 8'h65, 8'h00, 8'h6C},
+            8'd31  : {8'h00, 8'h30, 8'h03, 8'h0E},
+            8'd32  : {8'h00, 8'h30, 8'h00, 8'h30},
+            8'd33  : {8'h00, 8'h30, 8'h00, 8'h30},
+            8'd34  : {8'h00, 8'h00, 8'h00, 8'h31},
+            8'd35  : {8'h00, 8'h46, 8'h0F, 8'h05},
+            8'd36  : {8'h02, 8'h10, 8'h07, 8'h04},
+            8'd37  : {8'h00, 8'h00, 8'h00, 8'h02},
+            8'd38  : {8'h00, 8'h03, 8'h10, 8'h0A},
+            8'd39  : {8'h0A, 8'h03, 8'h00, 8'h0E},
+            8'd40  : {8'h10, 8'h14, 8'h07, 8'hFF},
+            8'd41  : {8'h00, 8'h01, 8'h00, 8'h0A},
+            8'd42  : {8'h11, 8'h00, 8'h00, 8'h00},
+            8'd43  : {8'h40, 8'h30, 8'h00, 8'h00},
+            8'd44  : {8'h40, 8'hB0, 8'h00, 8'h0A},
+            8'd45  : {8'h10, 8'h1C, 8'h00, 8'h0A},
+            8'd46  : {8'h60, 8'hDF, 8'h00, 8'h05},
+            8'd47  : {8'h45, 8'h89, 8'hD8, 8'hDD},
+            8'd48  : {8'hD2, 8'h9C, 8'h4C, 8'hC7},
+            8'd49  : {8'h64, 8'h9E, 8'h9D, 8'h65},
+            8'd50  : {8'h00, 8'h00, 8'h9F, 8'h8A},
+            8'd51  : {8'h00, 8'h1E, 8'h06, 8'h03},
+            8'd52  : {8'h00, 8'h00, 8'h00, 8'h20},
+            8'd53  : {8'h00, 8'h00, 8'h00, 8'h0A},
+            8'd54  : {8'h06, 8'h03, 8'h00, 8'h00},
+            8'd55  : {8'h00, 8'h14, 8'h00, 8'h1E},
+            8'd56  : {8'h49, 8'h57, 8'h00, 8'h03},
+            8'd57  : {8'h42, 8'h53, 8'h55, 8'h4E},
+            8'd58  : {8'h00, 8'h00, 8'h00, 8'h00},
+            8'd59  : {8'h00, 8'h00, 8'h00, 8'h00},
+            8'd60  : {8'h00, 8'h00, 8'h00, 8'h00},
+            default: 32'h0,
+        };
+    }
+
     always_comb {
-        case i_addr {
-            8'd0: o_data = {8'h03, 8'h20, 8'h01, 8'h12};
-            8'd1: o_data = {8'h09, 8'h00, 8'h00, 8'hFF};
-            8'd2: o_data = {PRODUCT_ID[15:8], PRODUCT_ID[7:0], VENDOR_ID[15:8], VENDOR_ID[7:0]};
-            8'd3: o_data = {8'h02, 8'h01, 8'h01, 8'h00};
-            8'd4: o_data = {8'h00, 8'h00, 8'h01, 8'h03};
-            8'd5: o_data = {8'h00, 8'h2C, 8'h02, 8'h09};
-            8'd6: o_data = {8'h80, 8'h00, 8'h01, 8'h01};
-            8'd7: o_data = {8'h00, 8'h04, 8'h09, 8'h0D};
-            8'd8: o_data = {8'h00, 8'hFF, 8'h02, 8'h00};
-            8'd9: o_data = {8'h05, 8'h07, 8'h00, 8'h00};
-            8'd10: o_data = {8'h04, 8'h00, 8'h02, 8'h01};
-            8'd11: o_data = {8'h00, 8'h30, 8'h06, 8'h00};
-            8'd12: o_data = {8'h07, 8'h00, 8'h00, 8'h00};
-            8'd13: o_data = {8'h00, 8'h02, 8'h81, 8'h05};
-            8'd14: o_data = {8'h30, 8'h06, 8'h00, 8'h04};
-            8'd15: o_data = {8'h00, 8'h00, 8'h00, 8'h0F};
-            8'd16: o_data = {8'h04, 8'h09, 8'h03, 8'h04};
-            8'd17: o_data = {8'h00, 8'h66, 8'h03, 8'h1A};
-            8'd18: o_data = {8'h00, 8'h67, 8'h00, 8'h70};
-            8'd19: o_data = {8'h00, 8'h5F, 8'h00, 8'h61};
-            8'd20: o_data = {8'h00, 8'h61, 8'h00, 8'h73};
-            8'd21: o_data = {8'h00, 8'h70, 8'h00, 8'h6D};
-            8'd22: o_data = {8'h00, 8'h65, 8'h00, 8'h6C};
-            8'd23: o_data = {8'h00, 8'h00, 8'h00, 8'h73};
-            8'd24: o_data = {8'h00, 8'h55, 8'h03, 8'h1C};
-            8'd25: o_data = {8'h00, 8'h42, 8'h00, 8'h53};
-            8'd26: o_data = {8'h00, 8'h53, 8'h00, 8'h20};
-            8'd27: o_data = {8'h00, 8'h20, 8'h00, 8'h53};
-            8'd28: o_data = {8'h00, 8'h61, 8'h00, 8'h53};
-            8'd29: o_data = {8'h00, 8'h70, 8'h00, 8'h6D};
-            8'd30: o_data = {8'h00, 8'h65, 8'h00, 8'h6C};
-            8'd31: o_data = {8'h00, 8'h30, 8'h03, 8'h0E};
-            8'd32: o_data = {8'h00, 8'h30, 8'h00, 8'h30};
-            8'd33: o_data = {8'h00, 8'h30, 8'h00, 8'h30};
-            8'd34: o_data = {8'h00, 8'h00, 8'h00, 8'h31};
-            8'd35: o_data = {8'h00, 8'h46, 8'h0F, 8'h05};
-            8'd36: o_data = {8'h02, 8'h10, 8'h07, 8'h04};
-            8'd37: o_data = {8'h00, 8'h00, 8'h00, 8'h02};
-            8'd38: o_data = {8'h00, 8'h03, 8'h10, 8'h0A};
-            8'd39: o_data = {8'h0A, 8'h03, 8'h00, 8'h0E};
-            8'd40: o_data = {8'h10, 8'h14, 8'h07, 8'hFF};
-            8'd41: o_data = {8'h00, 8'h01, 8'h00, 8'h0A};
-            8'd42: o_data = {8'h11, 8'h00, 8'h00, 8'h00};
-            8'd43: o_data = {8'h40, 8'h30, 8'h00, 8'h00};
-            8'd44: o_data = {8'h40, 8'hB0, 8'h00, 8'h0A};
-            8'd45: o_data = {8'h10, 8'h1C, 8'h00, 8'h0A};
-            8'd46: o_data = {8'h60, 8'hDF, 8'h00, 8'h05};
-            8'd47: o_data = {8'h45, 8'h89, 8'hD8, 8'hDD};
-            8'd48: o_data = {8'hD2, 8'h9C, 8'h4C, 8'hC7};
-            8'd49: o_data = {8'h64, 8'h9E, 8'h9D, 8'h65};
-            8'd50: o_data = {8'h00, 8'h00, 8'h9F, 8'h8A};
-            8'd51: o_data = {8'h00, 8'h1E, 8'h06, 8'h03};
-            8'd52: o_data = {8'h00, 8'h00, 8'h00, 8'h20};
-            8'd53: o_data = {8'h00, 8'h00, 8'h00, 8'h0A};
-            8'd54: o_data = {8'h06, 8'h03, 8'h00, 8'h00};
-            8'd55: o_data = {8'h00, 8'h14, 8'h00, 8'h1E};
-            8'd56: o_data = {8'h49, 8'h57, 8'h00, 8'h03};
-            8'd57: o_data = {8'h42, 8'h53, 8'h55, 8'h4E};
-            8'd58: o_data = {8'h00, 8'h00, 8'h00, 8'h00};
-            8'd59: o_data = {8'h00, 8'h00, 8'h00, 8'h00};
-            8'd60: o_data = {8'h00, 8'h00, 8'h00, 8'h00};
-            default: o_data = 32'h0;
+        o_data = 0;
+        for a in 0..64 {
+            if i_addr == a {
+                o_data = word(if PAIR_NEXT ? ((a & 8'hFE) + ((a & 8'h01) << 1)) as 8 : a as 8);
+            }
         }
     }
 }

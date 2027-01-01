@@ -23,6 +23,9 @@ include_files = [
     "test/usb3_device_test_body.sv",
     "test/usb3_pipe_wire.sv",
     "test/usb3_host_test_body.sv",
+    "test/usb3_dual_test_body.sv",
+    "test/usb3_dual_loop_test_body.sv",
+    "test/usb3_g1_gear_test_body.sv",
 ]
 
 [test.verilator]
@@ -40,6 +43,9 @@ compile_args = [
     "usb3_device_test_body.sv",
     "usb3_pipe_wire.sv",
     "usb3_host_test_body.sv",
+    "usb3_dual_test_body.sv",
+    "usb3_dual_loop_test_body.sv",
+    "usb3_g1_gear_test_body.sv",
     "-Wno-WIDTHEXPAND",
     "-Wno-WIDTHTRUNC",
     "-Wno-CASEINCOMPLETE",

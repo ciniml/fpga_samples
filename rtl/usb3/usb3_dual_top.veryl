@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2026.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_dual_top.veryl
+ * @brief Dual-rate (USB 3.2 Gen2 x1 / Gen1 x1) upstream port on the soft
+ *        dual-rate PHY: the Gen2 core (Usb3G2Top, DUAL) and the Gen1 core
+ *        (Usb3Top) share the PHY and the protocol layer above.
+ *
+ * The Gen2 core starts: Rx.Detect and Polling.LFPS at 5 Gb/s (the PHY at
+ * rate 0, pclk CLK_G1_HZ) sending SCD1. A SuperSpeedPlus partner answers with
+ * SCD1/SCD2: LBPM PortMatch / PortConfig, o_rate 1 (the PHY moves to 10 Gb/s,
+ * pclk CLK_HZ) and Gen2 training. A Gen1 partner's plain Polling.LFPS makes
+ * the Gen2 LTSSM hand over (o_gen1): the Gen1 core leaves reset straight
+ * into Polling.RxEQ and owns the PHY and the protocol interface until its
+ * LTSSM falls back to eSS.Disabled or Rx.Detect; then the Gen2 core starts
+ * over (from reset: Rx.Detect, SCD1). The core not in use is held in reset.
+ *
+ * The protocol interface is Usb3G2Top's (Usb3Device below), with its 64-bit
+ * payload read port only (o_dpp_data64: a second read port of the EP1 IN
+ * buffers stops their BSRAM inference): the Gen1 core's 32-bit word is the
+ * low half, or the high half for an odd EP1 IN buffer address.
+ */
+module Usb3DualTop #(
+    param CLK_HZ         : u32 = 156_250_000, // pclk at 10 Gb/s
+    param CLK_G1_HZ      : u32 = 125_000_000, // pclk at 5 Gb/s
+    param TSEQ_COUNT     : u32 = 524288     , // Gen2 Polling.RxEQ
+    param G1_TSEQ        : u32 = 65536      , // Gen1 Polling.RxEQ
+    param LFPS_BYPASS    : bit = 0          , // diagnostic (SerDes loopback at 10 Gb/s)
+    param RXDET_ASSUME_US: u32 = 0          ,
+    param G1             : bit = 1          , // 0: no Gen1 core (a 10 Gb/s-only test build; a Gen1 partner restarts Rx.Detect)
+    param G1_EXT         : bit = 0          , // 1 (with G1): the Gen1 core is outside, in the protocol layer's clock (Usb3DualG1):
+    //                                           here only the hand-over (o_gen1) and its state (i_g1_*, asynchronous);
+    //                                           the protocol and PIPE ports are the Gen2 core's alone
+) (
+    i_clk: input clock,
+    i_rst: input reset,
+
+    // protocol layer (Usb3Device)
+    o_rx_hp_valid: output logic    ,
+    o_rx_hp_hdr  : output logic<96>,
+    o_dpp_start  : output logic    ,
+    o_dpp_valid  : output logic    ,
+    o_dpp_data   : output logic<32>,
+    o_dpp_be     : output logic<4> ,
+    o_dpp_end    : output logic    ,
+    o_dpp_err    : output logic    ,
+    i_tx_hp_valid: input  logic    ,
+    i_tx_hp_hdr  : input  logic<96>,
+    i_tx_dpp     : input  logic    ,
+    i_tx_dpp_len : input  logic<11>,
+    i_tx_dpp_base: input  logic<13>,
+    o_tx_hp_ready: output logic    ,
+    o_tx_hp_idle : output logic    ,
+    o_dpp_rd     : output logic    ,
+    o_dpp_addr   : output logic<13>,
+    i_dpp_data64 : input  logic<64>, // Usb3Device o_dpp_data64
+    o_u0_entry   : output logic    ,
+    o_hot_reset  : output logic    ,
+    o_warm_reset : output logic    ,
+    o_configured : output logic    ,
+    o_in_u0      : output logic    ,
+
+    // PHY: Gen1 data (8b/10b, 32 bits)
+    o_g1_tx_data : output logic<32>,
+    o_g1_tx_k    : output logic<4> ,
+    i_g1_rx_data : input  logic<32>,
+    i_g1_rx_k    : input  logic<4> ,
+    i_g1_rx_valid: input  logic    ,
+    // PHY: Gen2 data (128b/132b, 64 bits, symbol 0 in [7:0])
+    o_g2_tx_data      : output logic<64>,
+    o_g2_tx_synchead  : output logic<4> ,
+    o_g2_tx_startblock: output logic    ,
+    o_g2_tx_datavalid : output logic    ,
+    i_g2_rx_data      : input  logic<64>,
+    i_g2_rx_synchead  : input  logic<4> ,
+    i_g2_rx_startblock: input  logic    ,
+    i_g2_rx_datavalid : input  logic    ,
+    // PHY: control
+    o_power_down    : output logic<2>,
+    o_tx_elecidle   : output logic   ,
+    o_tx_detectrx   : output logic   ,
+    o_rx_termination: output logic   ,
+    o_rx_polarity   : output logic   ,
+    o_rate          : output logic   , // 1 = 10 Gb/s
+    i_rate_now      : input  logic   , // the PHY's rate (pclk is CLK_HZ when 1)
+    i_phy_status    : input  logic   ,
+    i_rx_status     : input  logic<3>,
+    i_rx_elecidle   : input  logic   ,
+    i_power_present : input  logic   ,
+    i_diag          : input  logic<3>, // Usb3G2Ltssm i_diag (Gen2 core)
+    i_no_credit_tmo : input  logic<2>, // Gen2 link diagnostics: [0] CREDIT_HP_TIMER timeouts ignored, [1] Type 1 sent without credits
+    // G1_EXT: the outside Gen1 core (Usb3DualG1, another clock; synchronised here)
+    i_g1_state     : input logic<5>,
+    i_g1_in_u0     : input logic   ,
+    i_g1_configured: input logic   ,
+
+    // observations
+    o_gen1       : output logic    , // the Gen1 core has the port
+    o_ltssm_state: output logic<5> , // of the core that has the port
+    o_g2_state   : output logic<5> ,
+    o_lfps_dbg   : output logic<8> ,
+    o_lfps_mon   : output logic<25>,
+    o_dbg_link   : output logic<8> ,
+    o_dbg_lc     : output logic<11>,
+    o_dbg_parser : output logic<8> ,
+    o_dbg_rec    : output logic<4> , // the Gen2 link's go_recovery cause (Usb3Link o_dbg_rec, one clock)
+    o_dbg_txlc   : output logic<12>, // the Gen2 link's transmitted link commands {valid, word}
+    o_dbg_txhp   : output logic<97>, // the Gen2 framer's header packets {valid, header}
+    o_dbg_rxhp   : output logic<98>, // the Gen2 parser's header packets {valid, crc ok, header}
+) {
+    // ---------------------------------------------------------------- ownership
+    var g1_sel : logic   ; // the Gen1 core has the port
+    var g1_hold: logic<4>; // clocks since the hand-over (the Gen1 LTSSM leaves PhyWait first)
+    var g2_gen1: logic   ;
+    var g1_st  : logic<5>;
+    var g2_st  : logic<5>;
+    var g2_rst : logic   ;
+    var g1_rst : logic   ;
+    always_ff {
+        if_reset {
+            g1_sel  = 0;
+            g1_hold = 0;
+            g2_rst  = 1;
+            g1_rst  = 1;
+        } else if !G1 {
+            // no Gen1 core: a Gen1 partner (the Gen2 LTSSM hands over) restarts the Gen2 core
+            g2_rst = g2_gen1;
+        } else {
+            if !g1_sel {
+                g1_hold = 0;
+                if g2_gen1 {
+                    g1_sel = 1;
+                }
+            } else {
+                if g1_hold != 15 {
+                    g1_hold += 1;
+                }
+                // Gen1 LTSSM states 1 = eSS.Disabled, 3 = Rx.Detect.Reset, 4 = Rx.Detect.Active: the partner
+                // is gone or reset the link; the Gen2 core negotiates again
+                if g1_hold == 15 && (g1_st == 5'd1 || g1_st == 5'd3 || g1_st == 5'd4) {
+                    g1_sel = 0;
+                }
+            }
+            g2_rst = g1_sel;
+            g1_rst = !g1_sel;
+        }
+    }
+    assign o_gen1 = g1_sel;
+
+    // ---------------------------------------------------------------- Gen2 core
+    var g2_rx_hp_valid: logic    ;
+    var g2_rx_hp_hdr  : logic<96>;
+    var g2_dpp_start  : logic    ;
+    var g2_dpp_valid  : logic    ;
+    var g2_dpp_data   : logic<32>;
+    var g2_dpp_be     : logic<4> ;
+    var g2_dpp_end    : logic    ;
+    var g2_dpp_err    : logic    ;
+    var g2_tx_hp_ready: logic    ;
+    var g2_tx_hp_idle : logic    ;
+    var g2_dpp_rd     : logic    ;
+    var g2_dpp_addr   : logic<13>;
+    var g2_u0_entry   : logic    ;
+    var g2_hot_reset  : logic    ;
+    var g2_warm_reset : logic    ;
+    var g2_configured : logic    ;
+    var g2_in_u0      : logic    ;
+    var g2_pd         : logic<2> ;
+    var g2_tx_ei      : logic    ;
+    var g2_det        : logic    ;
+    var g2_term       : logic    ;
+    var g2_pol        : logic    ;
+    var g2_rate       : logic    ;
+    var g2_dbg_link   : logic<8> ;
+    inst u_g2: Usb3G2Top #(
+        CLK_HZ         : CLK_HZ         ,
+        TSEQ_COUNT     : TSEQ_COUNT     ,
+        LFPS_BYPASS    : LFPS_BYPASS    ,
+        RXDET_ASSUME_US: RXDET_ASSUME_US,
+        PHY_SCRAMBLE   : 0              ,
+        PIPE_SYM0_MSB  : 0              ,
+        DUAL           : 1              ,
+        CLK_G1_HZ      : CLK_G1_HZ      ,
+    ) (
+        i_clk                               ,
+        i_rst           : g2_rst as reset   ,
+        o_rx_hp_valid   : g2_rx_hp_valid    ,
+        o_rx_hp_hdr     : g2_rx_hp_hdr      ,
+        o_dpp_start     : g2_dpp_start      ,
+        o_dpp_valid     : g2_dpp_valid      ,
+        o_dpp_data      : g2_dpp_data       ,
+        o_dpp_be        : g2_dpp_be         ,
+        o_dpp_end       : g2_dpp_end        ,
+        o_dpp_err       : g2_dpp_err        ,
+        i_tx_hp_valid                       ,
+        i_tx_hp_hdr                         ,
+        i_tx_dpp                            ,
+        i_tx_dpp_len                        ,
+        i_tx_dpp_base                       ,
+        o_tx_hp_ready   : g2_tx_hp_ready    ,
+        o_tx_hp_idle    : g2_tx_hp_idle     ,
+        o_dpp_rd        : g2_dpp_rd         ,
+        o_dpp_addr      : g2_dpp_addr       ,
+        i_dpp_data      : i_dpp_data64      ,
+        o_u0_entry      : g2_u0_entry       ,
+        o_hot_reset     : g2_hot_reset      ,
+        o_warm_reset    : g2_warm_reset     ,
+        o_configured    : g2_configured     ,
+        o_dbg_link      : g2_dbg_link       ,
+        o_dbg_lc                            ,
+        o_dbg_parser                        ,
+        o_dbg_rec                           ,
+        o_dbg_txlc                          ,
+        o_dbg_txhp                          ,
+        o_dbg_rxhp                          ,
+        o_tx_data       : o_g2_tx_data      ,
+        o_tx_synchead   : o_g2_tx_synchead  ,
+        o_tx_startblock : o_g2_tx_startblock,
+        o_tx_datavalid  : o_g2_tx_datavalid ,
+        i_rx_data       : i_g2_rx_data      ,
+        i_rx_synchead   : i_g2_rx_synchead  ,
+        i_rx_startblock : i_g2_rx_startblock,
+        i_rx_datavalid  : i_g2_rx_datavalid ,
+        o_power_down    : g2_pd             ,
+        o_tx_elecidle   : g2_tx_ei          ,
+        o_tx_detectrx   : g2_det            ,
+        o_rx_termination: g2_term           ,
+        o_rx_polarity   : g2_pol            ,
+        o_rate          : g2_rate           ,
+        i_rate_now                          ,
+        i_slow          : !i_rate_now       ,
+        o_gen1          : g2_gen1           ,
+        i_phy_status                        ,
+        i_rx_status                         ,
+        i_rx_elecidle                       ,
+        i_power_present                     ,
+        i_diag                              ,
+        i_no_credit_tmo                     ,
+        o_ltssm_state   : g2_st             ,
+        o_in_u0         : g2_in_u0          ,
+        o_lfps_dbg                          ,
+        o_lfps_mon                          ,
+        o_rx_valid      : _                 ,
+        o_rx_word       : _                 ,
+        o_rx_cls        : _                 ,
+        o_rx_ts_valid   : _                 ,
+        o_rx_ts_type    : _                 ,
+        o_rx_ts_cfg     : _                 ,
+        o_rx_sync       : _                 ,
+        o_rx_skp        : _                 ,
+        o_rx_sds        : _                 ,
+        o_rx_bad        : _                 ,
+        o_rx_ts_word    : _                 ,
+        o_rx_ts_err     : _                 ,
+    );
+    assign o_g2_state = g2_st;
+
+    // ---------------------------------------------------------------- Gen1 core
+    // Usb3Device o_dpp_data64 for the word at the address of the last read: {word + 1, word}, but
+    // {odd word, even word} of the pair in the EP1 IN buffers (addresses below 0x1000)
+    var g1_dpp_rd     : logic    ;
+    var g1_dpp_addr   : logic<13>;
+    var g1_rx_hp_valid: logic    ;
+    var g1_rx_hp_hdr  : logic<96>;
+    var g1_dpp_start  : logic    ;
+    var g1_dpp_valid  : logic    ;
+    var g1_dpp_data   : logic<32>;
+    var g1_dpp_be     : logic<4> ;
+    var g1_dpp_end    : logic    ;
+    var g1_dpp_err    : logic    ;
+    var g1_tx_hp_ready: logic    ;
+    var g1_tx_hp_idle : logic    ;
+    var g1_u0_entry   : logic    ;
+    var g1_hot_reset  : logic    ;
+    var g1_warm_reset : logic    ;
+    var g1_configured : logic    ;
+    var g1_in_u0      : logic    ;
+    var g1_pd         : logic<2> ;
+    var g1_tx_ei      : logic    ;
+    var g1_det        : logic    ;
+    var g1_term       : logic    ;
+    var g1_pol        : logic    ;
+    var g1_dbg_link   : logic<8> ;
+    if G1 && !G1_EXT :g_g1 {
+        var g1_hi: logic;
+        always_ff {
+            if_reset {
+                g1_hi = 0;
+            } else if g1_dpp_rd {
+                g1_hi = g1_dpp_addr[0] && !g1_dpp_addr[12];
+            }
+        }
+        let g1_dpp_data32: logic<32> = if g1_hi ? i_dpp_data64[63:32] : i_dpp_data64[31:0];
+        inst u_g1: Usb3Top #(
+            CLK_HZ    : CLK_G1_HZ,
+            TSEQ_COUNT: G1_TSEQ  ,
+            START_RXEQ: 1        ,
+        ) (
+            i_clk                            ,
+            i_rst           : g1_rst as reset,
+            i_rx_data       : i_g1_rx_data   ,
+            i_rx_k          : i_g1_rx_k      ,
+            i_rx_valid      : i_g1_rx_valid  ,
+            i_rx_status                      ,
+            i_rx_elecidle                    ,
+            i_phy_status                     ,
+            i_power_present                  ,
+            o_tx_data       : o_g1_tx_data   ,
+            o_tx_k          : o_g1_tx_k      ,
+            o_tx_elecidle   : g1_tx_ei       ,
+            o_tx_detectrx   : g1_det         ,
+            o_power_down    : g1_pd          ,
+            o_rx_polarity   : g1_pol         ,
+            o_rx_termination: g1_term        ,
+            o_rx_hp_valid   : g1_rx_hp_valid ,
+            o_rx_hp_hdr     : g1_rx_hp_hdr   ,
+            o_dpp_start     : g1_dpp_start   ,
+            o_dpp_valid     : g1_dpp_valid   ,
+            o_dpp_data      : g1_dpp_data    ,
+            o_dpp_be        : g1_dpp_be      ,
+            o_dpp_end       : g1_dpp_end     ,
+            o_dpp_err       : g1_dpp_err     ,
+            i_tx_hp_valid                    ,
+            i_tx_hp_hdr                      ,
+            i_tx_dpp                         ,
+            i_tx_dpp_len                     ,
+            i_tx_dpp_base                    ,
+            o_tx_hp_ready   : g1_tx_hp_ready ,
+            o_tx_hp_idle    : g1_tx_hp_idle  ,
+            o_dpp_rd        : g1_dpp_rd      ,
+            o_dpp_addr      : g1_dpp_addr    ,
+            i_dpp_data      : g1_dpp_data32  ,
+            o_ltssm_state   : g1_st          ,
+            o_in_u0         : g1_in_u0       ,
+            o_u0_entry      : g1_u0_entry    ,
+            o_hot_reset     : g1_hot_reset   ,
+            o_warm_reset    : g1_warm_reset  ,
+            o_configured    : g1_configured  ,
+            o_dbg_link      : g1_dbg_link    ,
+            o_dbg_rec       : _              ,
+            o_dbg_rx        : _              ,
+        );
+    } else {
+        // G1_EXT: the outside core's state, link up and configured, synchronised (the state taken only when two
+        // samples agree: a multi-bit change caught half-way must not look like Rx.Detect)
+        var st_s1: logic<5>;
+        var st_s2: logic<5>;
+        var st_s3: logic<5>;
+        var st_ok: logic<5>;
+        var u0_s : logic<3>;
+        var cf_s : logic<2>;
+        always_ff {
+            if_reset {
+                st_s1 = 0;
+                st_s2 = 0;
+                st_s3 = 0;
+                st_ok = 0;
+                u0_s  = 0;
+                cf_s  = 0;
+            } else {
+                st_s1 = if G1_EXT ? i_g1_state : 5'd0;
+                st_s2 = st_s1;
+                st_s3 = st_s2;
+                if st_s2 == st_s3 {
+                    st_ok = st_s3;
+                }
+                u0_s = {u0_s[1:0], G1_EXT && i_g1_in_u0};
+                cf_s = {cf_s[0], G1_EXT && i_g1_configured};
+            }
+        }
+        assign g1_st          = st_ok;
+        assign g1_in_u0       = u0_s[1];
+        assign g1_u0_entry    = u0_s[1] && !u0_s[2];
+        assign g1_configured  = cf_s[1];
+        assign g1_dpp_rd      = 0;
+        assign g1_dpp_addr    = 0;
+        assign g1_rx_hp_valid = 0;
+        assign g1_rx_hp_hdr   = 0;
+        assign g1_dpp_start   = 0;
+        assign g1_dpp_valid   = 0;
+        assign g1_dpp_data    = 0;
+        assign g1_dpp_be      = 0;
+        assign g1_dpp_end     = 0;
+        assign g1_dpp_err     = 0;
+        assign g1_tx_hp_ready = 0;
+        assign g1_tx_hp_idle  = 1;
+        assign g1_hot_reset   = 0;
+        assign g1_warm_reset  = 0;
+        assign g1_pd          = 0;
+        assign g1_tx_ei       = 1;
+        assign g1_det         = 0;
+        assign g1_term        = 0;
+        assign g1_pol         = 0;
+        assign g1_dbg_link    = 0;
+        assign o_g1_tx_data   = 0;
+        assign o_g1_tx_k      = 0;
+    }
+
+    // ---------------------------------------------------------------- multiplexers
+    let use_g1: logic = g1_sel && !G1_EXT;
+    always_comb {
+        if use_g1 {
+            o_rx_hp_valid    = g1_rx_hp_valid;
+            o_rx_hp_hdr      = g1_rx_hp_hdr;
+            o_dpp_start      = g1_dpp_start;
+            o_dpp_valid      = g1_dpp_valid;
+            o_dpp_data       = g1_dpp_data;
+            o_dpp_be         = g1_dpp_be;
+            o_dpp_end        = g1_dpp_end;
+            o_dpp_err        = g1_dpp_err;
+            o_tx_hp_ready    = g1_tx_hp_ready;
+            o_tx_hp_idle     = g1_tx_hp_idle;
+            o_dpp_rd         = g1_dpp_rd;
+            o_dpp_addr       = g1_dpp_addr;
+            o_u0_entry       = g1_u0_entry;
+            o_hot_reset      = g1_hot_reset;
+            o_warm_reset     = g1_warm_reset;
+            o_configured     = g1_configured;
+            o_in_u0          = g1_in_u0;
+            o_power_down     = g1_pd;
+            o_tx_elecidle    = g1_tx_ei;
+            o_tx_detectrx    = g1_det;
+            o_rx_termination = g1_term;
+            o_rx_polarity    = g1_pol;
+            o_rate           = 0;
+            o_ltssm_state    = g1_st;
+            o_dbg_link       = g1_dbg_link;
+        } else {
+            o_rx_hp_valid    = g2_rx_hp_valid;
+            o_rx_hp_hdr      = g2_rx_hp_hdr;
+            o_dpp_start      = g2_dpp_start;
+            o_dpp_valid      = g2_dpp_valid;
+            o_dpp_data       = g2_dpp_data;
+            o_dpp_be         = g2_dpp_be;
+            o_dpp_end        = g2_dpp_end;
+            o_dpp_err        = g2_dpp_err;
+            o_tx_hp_ready    = g2_tx_hp_ready;
+            o_tx_hp_idle     = g2_tx_hp_idle;
+            o_dpp_rd         = g2_dpp_rd;
+            o_dpp_addr       = g2_dpp_addr;
+            o_u0_entry       = g2_u0_entry;
+            o_hot_reset      = g2_hot_reset;
+            o_warm_reset     = g2_warm_reset;
+            o_configured     = g2_configured;
+            o_in_u0          = g2_in_u0;
+            o_power_down     = g2_pd;
+            o_tx_elecidle    = g2_tx_ei;
+            o_tx_detectrx    = g2_det;
+            o_rx_termination = g2_term;
+            o_rx_polarity    = g2_pol;
+            o_rate           = g2_rate;
+            o_ltssm_state    = g2_st;
+            o_dbg_link       = g2_dbg_link;
+        }
+        // G1_EXT: the observations follow the outside core (its protocol and PIPE ports bypass this module)
+        if g1_sel && G1_EXT {
+            o_ltssm_state = g1_st;
+            o_in_u0       = g1_in_u0;
+            o_configured  = g1_configured;
+            o_u0_entry    = g1_u0_entry;
+        }
+    }
+}

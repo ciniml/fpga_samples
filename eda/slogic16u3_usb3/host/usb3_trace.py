@@ -126,7 +126,25 @@ def gen2_decode(words, phy_descrambled=True):
         kind = 'data' if sh == 0x3 else 'ctrl' if sh == 0xC else f'sh={sh:x}?'
         name = G2_NAMES.get(raw[0], f'{raw[0]:02x}?') if kind == 'ctrl' else ''
         dec = []
-        if phy_descrambled:
+        if phy_descrambled == 'skp':
+            # a fabric-scrambled stream (DUAL builds' transmit log): the LFSR is seeded from the state bytes of
+            # each SKP OS (Table 6-13), data blocks are scrambled in full, SKP OS neither scrambled nor advancing
+            dec_note = ''
+            if kind == 'ctrl' and 0x33 in raw[:-3]:
+                e = raw.index(0x33)
+                b0, b1, b2 = raw[e + 1:e + 4]
+                st = ((b0 & 0x7F) << 16) | (b1 << 8) | b2
+                if seeded and scr.lfsr != st:
+                    dec_note = f'  lfsr {st:06x} (running {scr.lfsr:06x}) DIFF'
+                elif seeded:
+                    dec_note = f'  lfsr {st:06x} OK'
+                scr = G2Scrambler(); scr.lfsr = st; seeded = True
+                dec = raw[:]
+            elif kind == 'data' and seeded:
+                dec = [scr.symbol(b) for b in raw]
+            else:
+                dec = raw[:]
+        elif phy_descrambled:
             dec = raw[:]
             dec_note = ''
         elif kind == 'data':
@@ -155,7 +173,7 @@ def gen2_decode(words, phy_descrambled=True):
         line = f"{n:5d} {kind} {name:6s} " + ' '.join(f'{b:02x}' for b in raw)
         if dec and dec != raw:
             line += '  -> ' + ' '.join(f'{b:02x}' for b in dec) + ('' if seeded else ' (unseeded)')
-        if name in ('SKP', 'SKPEND'):
+        if name in ('SKP', 'SKPEND') or phy_descrambled == 'skp':
             line += dec_note
         print(line)
 
@@ -182,6 +200,9 @@ def read_hlog(j):
     return out
 
 
+STATES = ['PhyWait', 'Disabled', 'Inactive', 'RxDetReset', 'RxDetActive', 'RxDetQuiet', 'PollLfps', 'PollRxEq',
+          'PollActive', 'PollConfig', 'PollIdle', 'U0', 'U3', 'U3Wake', 'RecActive', 'RecConfig', 'RecIdle',
+          'HotRstActive', 'HotRstExit', 'PollLfpsPlus', 'PollPortMatch', 'PollPortConfig', 'Gen1']
 TP_SUB = {1: 'ACK', 2: 'NRDY', 3: 'ERDY', 4: 'STATUS', 5: 'STALL', 6: 'DEV_NOTIFY', 7: 'PING', 8: 'PING_RSP'}
 LMP_SUB = {1: 'SetLinkFunction', 2: 'U2InactivityTimeout', 3: 'VendorTest', 4: 'PortCapability', 5: 'PortConfiguration',
            6: 'PortConfigResponse'}
@@ -197,11 +218,25 @@ def decode_hdr(h):
         return f'LMP {LMP_SUB.get(sub, sub)} dw0={dw0:08x} dw1={dw1:08x} dw2={dw2:08x}'
     if typ == 0x04:
         sub = dw1 & 0xF
-        return (f'TP  {TP_SUB.get(sub, sub):8s} addr={addr} route={route:x} ept={(dw1 >> 8) & 0xF} dir={(dw1 >> 7) & 1} '
+        return (f'TP  {str(TP_SUB.get(sub, sub)):8s} addr={addr} route={route:x} ept={(dw1 >> 8) & 0xF} dir={(dw1 >> 7) & 1} '
                 f'rty={(dw1 >> 6) & 1} nump={(dw1 >> 16) & 0x1F} seq={(dw1 >> 21) & 0x1F} dw2={dw2:08x}')
     if typ == 0x08:
         return (f'DP  addr={addr} route={route:x} seq={dw1 & 0x1F} eob={(dw1 >> 6) & 1} dir={(dw1 >> 7) & 1} '
                 f'ept={(dw1 >> 8) & 0xF} setup={(dw1 >> 15) & 1} len={dw1 >> 16} dw2={dw2:08x}')
+    REC = {1: 'U0 1 ms without traffic', 2: 'PENDING_HP timeout', 3: 'CREDIT_HP timeout', 4: 'LGOOD out of order',
+           5: 'LCRD2 out of order', 6: 'LCRD1 out of order', 7: 'three bad headers', 8: 'header sequence mismatch'}
+    if typ == 0x1B:     # DUAL ring: go_recovery
+        return f'*** go_recovery: {REC.get(dw1 & 0xF, dw1 & 0xF)}'
+    if typ == 0x1C:
+        return f'*** header with a bad CRC (DW0 {dw1:08x})'
+    if typ == 0x1D:
+        w = dw1 & 0x7FF
+        names = {0x400: 'LUP', 0x580: 'LDN', 0x100: 'LRTY', 0x180: 'LBAD', 0x280: 'LAU', 0x300: 'LXU', 0x380: 'LPMA'}
+        n = names.get(w) or (f'LGOOD_{w & 0xF}' if w >> 4 == 0 else f'LCRD{1 + (w >> 2 & 1)}_{"ABCD"[w & 3]}' if w >> 3 == 0x10 else
+                             f'LGO_U{w & 3}' if w >> 2 == 0x80 else f'{w:03x}')
+        return f"    LC {'TX' if dw1 >> 16 & 1 else 'rx'} {n}"
+    if typ == 0x1E:
+        return f'--- LTSSM {STATES[dw1 & 0x1F] if (dw1 & 0x1F) < len(STATES) else dw1 & 0x1F}'
     if typ == 0x1F:     # Usb3Device EP1 IN state (ring mode, top.v)
         st = dw2 << 32 | dw1
         return (f'    state seq_in={st & 0x1F} limit={(st >> 5) & 0x1F} nsent={(st >> 10) & 0x1F} ack={(st >> 15) & 0xF} '
@@ -305,12 +340,14 @@ def main():
     ap.add_argument('--nth', type=int, default=1, help='with --arm 0 (GEN2): trigger on the Nth addressed SETUP since arming (1..16)')
     ap.add_argument('--tx', action='store_true', help='with --arm (GEN2): log the transmit stream instead of the receive stream')
     ap.add_argument('--arm', type=int, choices=[0, 1, 2, 3], help='re-arm the trace (and the header log) with trigger mode '
-                    '0 = after the first SETUP, 1 = U0 -> Recovery, 2 = bad DPP, 3 = Usb3Device debug event (header log as a ring, stops 64 after), then exit')
+                    '0 = after the first SETUP, 1 = U0 -> Recovery, 2 = bad DPP (DUAL: the first DP header received, or with --nth 16 the U0 entry from Polling; 10 Gb/s transmit words), 3 = Usb3Device debug event (header log as a ring, stops 64 after), then exit')
     ap.add_argument('--cable', choices=['dap', 'ftdi'], default='dap', help='JTAG cable: dap (rust-dap, SLogic16U3) or ftdi (Sipeed USB debugger, Tang Console)')
     ap.add_argument('--osc-hz', type=float, default=OSC_HZ, help='clock of the status block (SLogic: ~51.66 MHz oscillator, Console: 50 MHz sys_clk)')
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
     ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: 64-bit 128b/132b trace words')
     ap.add_argument('--lfps', action='store_true', help='with --gen2: decode the LFPS burst log of trigger mode 2 (burst length / period per received burst)')
+    ap.add_argument('--scrambled', action='store_true', help='with --gen2: the logged words are scrambled (DUAL builds, mode 2 transmit log): '
+                    'descramble the data blocks from the LFSR state carried in each SKP OS')
     a = ap.parse_args()
     global GEN2
     GEN2 = a.gen2
@@ -337,7 +374,8 @@ def main():
         log = read_hlog(sp.open_jtag(Args()))
         t0 = log[0][1] if log else 0
         for d, ts, h in log:
-            print(f"{((ts - t0) & 0xFFFFFF) / 125:10.2f} us  {'TX' if d else 'RX'}  {decode_hdr(h)}")
+            raw = f'  [{h & 0xFFFFFFFF:08x} {(h >> 32) & 0xFFFFFFFF:08x} {(h >> 64) & 0xFFFFFFFF:08x}]' if a.raw else ''
+            print(f"{((ts - t0) & 0xFFFFFF) / 125:10.2f} us  {'TX' if d else 'RX'}  {decode_hdr(h)}{raw}")
         return
     if a.input:
         words = json.load(open(a.input))
@@ -363,7 +401,7 @@ def main():
             print(f"{n:5d} rx[v={w['rx_v']} st={w['rx_st']} ei={w['rx_ei']} sb={w['rx_sb']} sh={w['rx_sh']:x}] {d}   tx[dv={w['tx_dv']} sb={w['tx_sb']}]")
         return
     if GEN2:
-        gen2_decode(words)
+        gen2_decode(words, 'skp' if a.scrambled else True)
         return
     if a.raw:
         for n, w in enumerate(words):

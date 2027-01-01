@@ -15,7 +15,8 @@ OSC_HZ = 51.66e6
 MAGIC = 0x5B31
 STATES = ['PhyWait', 'Disabled', 'Inactive', 'RxDetReset', 'RxDetActive', 'RxDetQuiet', 'PollLfps', 'PollRxEq',
           'PollActive', 'PollConfig', 'PollIdle', 'U0', 'U3', 'U3Wake', 'RecActive', 'RecConfig', 'RecIdle',
-          'HotRstActive', 'HotRstExit', 'PollLfpsPlus', 'PollPortMatch', 'PollPortConfig']   # 19..21: Gen2 (Usb3G2Ltssm)
+          'HotRstActive', 'HotRstExit', 'PollLfpsPlus', 'PollPortMatch', 'PollPortConfig', 'Gen1']   # 19..22: Gen2 (Usb3G2Ltssm)
+# DUAL=1 builds: the states are those of the core that has the port (the Gen1 core's after the hand-over, see 'dual')
 # Gen1 host builds (HOST=1): state 19 is Usb3Ltssm's WarmReset (downstream port, LFPS for tReset)
 
 
@@ -84,6 +85,7 @@ def main():
     ap.add_argument('--serial', help='probe serial number when several are connected (lsusb -v / pyusb)')
     ap.add_argument('--gen2', action='store_true', help='Console GEN2=1 build: decode the LFPS receive diagnostics in the packet counters')
     ap.add_argument('--any-device', action='store_true', help='skip the GW5AT-15 IDCODE check (SLogic32U3: GW5AT-60 on the rust-dap probe)')
+    ap.add_argument('--dual', action='store_true', help='SLogic32U3 DUAL=1 build: the dual-rate PHY flags in place of the Gen2 LFPS flags')
     ap.add_argument('--host', action='store_true', help='Console HOST=1 build (Gen1 downstream port): state 19 = WarmReset')
     a = ap.parse_args()
     if a.host:
@@ -103,7 +105,29 @@ def main():
     print(fmt(s))
     print(f"rx: COM={s['com']} decode_err={s['dec_err']} disparity_err={s['disp_err']} | device debug events={s['dbg']} | EP1 IN NRDY={s['nrdy']} LA-FIFO model overflows={s['ovf']} max backlog={s['bl_max']} words")
     print(f"lane (Console build): rx_term={s['rx_term']} qpll_ok={s['cmu_ok']} pma_rx_lock={s['rx_lock']} rstn={s['lane_rstn']} stat[5:0]=0x{s['lane_stat']:02x} astat[5:0]=0x{s['pads']:02x} usb2 D+={s['usb2_dp']} D-={s['usb2_dm']}")
-    if s['g2']:
+    if a.dual:
+        g = s['g2']
+        print(f"dual: rate_now={'10G' if g >> 3 & 1 else '5G'} gen1_core={g >> 2 & 1} g2_rx_locked={g >> 1 & 1} scd_rx={g & 1}")
+        b = s['bytes']   # DUAL builds: Gen2 receive diagnostics in place of the byte count (top.v cnt_bytes)
+        if g >> 2 & 1:   # G1_UCLK builds (t61+) with the Gen1 core on: its Recovery counters there instead (Usb3DualG1 o_dbg)
+            sat = lambda v, m: f"{v}{'+' if v == m else ''}"
+            print(f"gen1 recovery (G1_UCLK, t61+, since the hand-over): from_link={sat(b >> 24, 255)} from_host={sat(b >> 16 & 255, 255)}"
+                  f" last_link_cause={b >> 12 & 15} (1 idle 1ms, 2 PENDING_HP, 3 CREDIT_HP, 4 LGOOD order, 5 LCRD2, 6 LCRD1, 7 3 bad hdrs, 8 hdr seq)"
+                  f" to_Inactive={sat(b >> 8 & 15, 15)} LBAD_rx={sat(b >> 4 & 15, 15)} HP_crc_bad={sat(b & 15, 15)}")
+            c = s['dpp_err']   # t67+: the Gen1 core's credit wait diagnostics in place of the Gen2 link counters
+            print(f"gen1 credits (t67+): CREDIT_HP_timeouts_ignored={sat(c >> 8, 255)} credits_held={c >> 5 & 7}"
+                  f" pending_LGOOD={c >> 4 & 1} retry={c >> 3 & 1} tx_queue={c & 7}")
+        print(f"dual g2 rx (since load): 10G_seen={b >> 16 & 1} locked_at_10G_seen={b >> 17 & 1} clocks_locked_at_10G={b & 0xFFFF}"
+              f"{'+' if b & 0xFFFF == 0xFFFF else ''} PHY_RX_slips={b >> 24 & 0xFF} overruns={b >> 20 & 0xF}"
+              f" pma_rx_lock={b >> 19 & 1} pma_lock_at_10G_seen={b >> 18 & 1}")
+        l = s['link']   # t21 and later: pclk-side counters (hp = headers accepted, rst = hot / warm resets, dppErr = {go_recovery, LBAD rx})
+        print(f"dual link (t21+): go_recovery={s['dpp_err'] >> 8}{'+' if s['dpp_err'] >> 8 == 255 else ''} LBAD_rx={s['dpp_err'] & 0xFF} | live adv_rx={l >> 5 & 1} "
+              f"cred1_rx={l >> 6 & 1} cred2_rx={l >> 7 & 1} pending={l >> 4 & 1} retry={l >> 3 & 1} tx_queue={l & 7}")
+        e = s['lfps']   # t45 and later (DUAL): error counters in place of the LFPS count (saturating)
+        print(f"dual errors (t45+, lfps field): ACK_retry_rx={e & 255}{'+' if e & 255 == 255 else ''}"
+              f" LC_ignored={e >> 13}{'+' if e >> 13 == 7 else ''} HP_crc_bad={e >> 10 & 7}{'+' if e >> 10 & 7 == 7 else ''}"
+              f" block_bad_in_U0_seen={e >> 9 & 1} rx_queue_ovf_seen={e >> 8 & 1}")
+    elif s['g2']:
         g = s['g2']
         print(f"gen2 lfps (this state): scd_rx={g >> 3 & 1} scd2_rx={g >> 2 & 1} lbpm_match={g >> 1 & 1} phy_ready_seen={g & 1}")
     if a.gen2:

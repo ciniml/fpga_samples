@@ -20,6 +20,9 @@
  * i_txw_* is a second, 32-bit entry to the same EP1 IN stream (4 bytes per
  * clock, byte 0 in [7:0]; accepted only at a word boundary of the packet
  * being filled): use one of the two at a time (the byte port wins a clash).
+ * With i_txw_two, i_txw_hi is a second word after i_txw_data: both are taken
+ * in one clock (o_txw_two) when the packet's fill is at a 64-bit boundary
+ * (8 bytes per clock), otherwise only i_txw_data (o_txw_ready alone).
  *
  * Standard requests: GET_STATUS, CLEAR/SET_FEATURE (endpoint halt, U1/U2
  * enable accepted and ignored), SET_ADDRESS, GET_DESCRIPTOR (device,
@@ -39,32 +42,40 @@ module Usb3Device #(
     param VENDOR_ID      : logic<16> = 16'h1209,
     param PRODUCT_ID     : logic<16> = 16'h0001,
     param STREAM_FLUSH_US: u32       = 1000    ,
+    param RD_ALWAYS      : bit       = 0       , // 1: the read port's word register loads every clock (no i_dpp_rd enable; Usb3G2Top's framer takes it only the clock after a read)
+    param G1_RD          : bit       = 0       , // 1: a second (32-bit) read port in i_clk for a Gen1 core on the device's clock (Usb3DualG1): the EP1 IN buffers kept twice
 ) (
-    i_clk: input clock,
-    i_rst: input reset,
+    i_clk : input    clock,
+    i_rst : input    reset,
+    i_rclk: input 'r clock, // the DPP read port's clock (the link's): i_clk, or the link's own clock with a Usb3ProtoCdc in between
 
     // ---- link (Usb3Top) ----
-    i_in_u0      : input  logic    ,
-    i_hot_reset  : input  logic    ,
-    i_warm_reset : input  logic    ,
-    i_rx_hp_valid: input  logic    ,
-    i_rx_hp_hdr  : input  logic<96>,
-    i_dpp_start  : input  logic    ,
-    i_dpp_valid  : input  logic    ,
-    i_dpp_data   : input  logic<32>,
-    i_dpp_be     : input  logic<4> ,
-    i_dpp_end    : input  logic    ,
-    i_dpp_err    : input  logic    ,
-    o_tx_hp_valid: output logic    ,
-    o_tx_hp_hdr  : output logic<96>,
-    o_tx_dpp     : output logic    ,
-    o_tx_dpp_len : output logic<11>,
-    o_tx_dpp_base: output logic<13>,
-    i_tx_hp_ready: input  logic    ,
-    i_dpp_rd     : input  logic    ,
-    i_dpp_addr   : input  logic<13>,
-    o_dpp_data   : output logic<32>,
-    o_dpp_data64 : output logic<64>, // Gen2 framer: the 64-bit word starting at 32-bit word i_dpp_addr (unaligned for odd addresses)
+    i_ssp        : input     logic    , // operating in SuperSpeedPlus (10 Gb/s; quasi-static while in U0): TT set in ACK TPs and DPHs (8.10.4),
+                                        // D = 0 for EP0 DPs (8.12.2), TPF + Sublink Speed Device Notifications after SET_ADDRESS (8.5.6.7)
+    i_in_u0      : input     logic    ,
+    i_hot_reset  : input     logic    ,
+    i_warm_reset : input     logic    ,
+    i_rx_hp_valid: input     logic    ,
+    i_rx_hp_hdr  : input     logic<96>,
+    i_dpp_start  : input     logic    ,
+    i_dpp_valid  : input     logic    ,
+    i_dpp_data   : input     logic<32>,
+    i_dpp_be     : input     logic<4> ,
+    i_dpp_end    : input     logic    ,
+    i_dpp_err    : input     logic    ,
+    o_tx_hp_valid: output    logic    ,
+    o_tx_hp_hdr  : output    logic<96>,
+    o_tx_dpp     : output    logic    ,
+    o_tx_dpp_len : output    logic<11>,
+    o_tx_dpp_base: output    logic<13>,
+    i_tx_hp_ready: input     logic    ,
+    i_dpp_rd     : input  'r logic    ,
+    i_dpp_addr   : input  'r logic<13>,
+    o_dpp_data   : output 'r logic<32>,
+    o_dpp_data64 : output 'r logic<64>, // Gen2 framer: the 64-bit word starting at 32-bit word i_dpp_addr (unaligned for odd addresses)
+    i_g1_rd      : input     logic    , // G1_RD: the second read port (i_clk), as i_dpp_rd / i_dpp_addr / o_dpp_data
+    i_g1_addr    : input     logic<13>,
+    o_g1_data    : output    logic<32>,
 
     // ---- status ----
     o_configured: output logic    ,
@@ -94,6 +105,9 @@ module Usb3Device #(
     i_txw_valid: input  logic    ,
     i_txw_data : input  logic<32>,
     o_txw_ready: output logic    ,
+    i_txw_two  : input  logic    , // i_txw_hi is valid as well (two words this clock)
+    i_txw_hi   : input  logic<32>, // the word after i_txw_data
+    o_txw_two  : output logic    , // with o_txw_ready: both words taken
 ) {
     import usb3_pkg::*;
     import usb3_desc_pkg::*;
@@ -103,19 +117,22 @@ module Usb3Device #(
     // framer read address map (words): EP1 IN buffers 0x0000-0x0FFF, ROM 0x1000 (ROM_BASE), small_r 0x1800
 
     // ---------------------------------------------------------------- memories
-    var in_ram_lo: logic<32> [IN_BUFS * 128]; // EP1 IN packet buffers, even words
-    var in_ram_hi: logic<32> [IN_BUFS * 128]; // odd words (read together for the 64-bit port)
-    var out_ram  : logic<32> [256]          ; // EP1 OUT packet buffer
-    var rom_q    : logic<32>                ;
-    var rom_q_lo : logic<32>                ;
-    var rom_q_hi : logic<32>                ;
+    var in_ram_lo:    logic<32> [IN_BUFS * 128]; // EP1 IN packet buffers, even words
+    var in_ram_hi:    logic<32> [IN_BUFS * 128]; // odd words (read together for the 64-bit port)
+    var out_ram  :    logic<32> [256]          ; // EP1 OUT packet buffer
+    var g1_ram_lo:    logic<32> [IN_BUFS * 128]; // G1_RD: copies of in_ram_lo / in_ram_hi for the second read port
+    var g1_ram_hi:    logic<32> [IN_BUFS * 128];
+    var rom_q    : 'r logic<32>                ;
+    var rom_q_lo : 'r logic<32>                ;
+    var rom_q_hi : 'r logic<32>                ;
 
     inst u_rom_lo: Usb3DescriptorRom #(
         VENDOR_ID : VENDOR_ID ,
         PRODUCT_ID: PRODUCT_ID,
+        PAIR_NEXT : 1         ,
     ) (
-        i_addr: {i_dpp_addr[7:1] + i_dpp_addr[0], 1'b0}, // odd address: the even word after it (upper half of the 64-bit word)
-        o_data: rom_q_lo                                ,
+        i_addr: i_dpp_addr[7:0], // odd address: the even word after it (upper half of the 64-bit word)
+        o_data: rom_q_lo       ,
     );
     inst u_rom_hi: Usb3DescriptorRom #(
         VENDOR_ID : VENDOR_ID ,
@@ -126,24 +143,60 @@ module Usb3Device #(
     );
     assign rom_q = if i_dpp_addr[0] ? rom_q_hi : rom_q_lo;
 
-    var small_r: logic<32>;
-    var ram_lo : logic<32>;
-    var ram_hi : logic<32>;
-    assign ram_lo = in_ram_lo[i_dpp_addr[11:1]]; // (EP1 IN buffers are read 64-bit aligned; an adder in the index stops the BSRAM inference)
-    assign ram_hi = in_ram_hi[i_dpp_addr[11:1]];
-    always_ff {
-        if i_dpp_rd {
-            if i_dpp_addr[12:11] == 2'b11 {
-                o_dpp_data   = small_r;
-                o_dpp_data64 = {32'h0, small_r};
-            } else if i_dpp_addr[12] {
-                o_dpp_data   = rom_q;
-                o_dpp_data64 = if i_dpp_addr[0] ? {rom_q_lo, rom_q_hi} : {rom_q_hi, rom_q_lo};
-            } else {
-                o_dpp_data   = if i_dpp_addr[0] ? ram_hi : ram_lo;
-                o_dpp_data64 = {ram_hi, ram_lo};
+    var small_r:    logic<32>;
+    var ram_lo : 'r logic<32>;
+    var ram_hi : 'r logic<32>;
+    // The read port may run in another clock (i_rclk): the EP1 IN buffers are then dual-clock BSRAM; a buffer is
+    // read only after it was queued (through Usb3ProtoCdc's FIFO) and rewritten only after its ACK, and small_r
+    // (a register of i_clk) is set before the response that reads it is queued
+    unsafe (cdc) {
+        assign ram_lo = in_ram_lo[i_dpp_addr[11:1]]; // (EP1 IN buffers are read 64-bit aligned; an adder in the index stops the BSRAM inference)
+        assign ram_hi = in_ram_hi[i_dpp_addr[11:1]];
+        always_ff (i_rclk) {
+            if i_dpp_rd || RD_ALWAYS {
+                if i_dpp_addr[12:11] == 2'b11 {
+                    o_dpp_data   = small_r;
+                    o_dpp_data64 = {32'h0, small_r};
+                } else if i_dpp_addr[12] {
+                    o_dpp_data   = rom_q;
+                    o_dpp_data64 = if i_dpp_addr[0] ? {rom_q_lo, rom_q_hi} : {rom_q_hi, rom_q_lo};
+                } else {
+                    o_dpp_data   = if i_dpp_addr[0] ? ram_hi : ram_lo;
+                    o_dpp_data64 = {ram_hi, ram_lo};
+                }
             }
         }
+    }
+
+    // G1_RD: the second read port (i_clk; 32-bit words at i_g1_addr, the same map)
+    var rom_g1: logic<32>;
+    inst u_rom_g1: Usb3DescriptorRom #(
+        VENDOR_ID : VENDOR_ID ,
+        PRODUCT_ID: PRODUCT_ID,
+    ) (
+        i_addr: i_g1_addr[7:0],
+        o_data: rom_g1        ,
+    );
+    var g1_q  : logic<32>;
+    assign o_g1_data = g1_q;
+    if G1_RD :g_g1rd {
+        var g1_lo: logic<32>;
+        var g1_hi: logic<32>;
+        assign g1_lo = g1_ram_lo[i_g1_addr[11:1]];
+        assign g1_hi = g1_ram_hi[i_g1_addr[11:1]];
+        always_ff (i_clk) {
+            if i_g1_rd {
+                if i_g1_addr[12:11] == 2'b11 {
+                    g1_q = small_r;
+                } else if i_g1_addr[12] {
+                    g1_q = rom_g1;
+                } else {
+                    g1_q = if i_g1_addr[0] ? g1_hi : g1_lo;
+                }
+            }
+        }
+    } else {
+        assign g1_q = 0;
     }
 
     // ---------------------------------------------------------------- device state
@@ -151,6 +204,7 @@ module Usb3Device #(
     var dev_addr  : logic<7> ;
     var addr_pend : logic<7> ;
     var addr_apply: logic    ;
+    var dn_cnt    : logic<2> ; // SuperSpeedPlus: Sublink Speed Device Notifications still to send (2: Rx, then 1: Tx)
     var halt_in   : logic    ;
     var halt_out  : logic    ;
     var vendor_reg: logic<16>;
@@ -176,7 +230,7 @@ module Usb3Device #(
     var q_dpp_be   : logic<4> ;
     var q_dpp_end  : logic    ;
     var q_dpp_err  : logic    ;
-    always_ff {
+    always_ff (i_clk, i_rst) {
         if_reset {
             q_hp_valid  = 0;
             q_hp_hdr    = 0;
@@ -220,7 +274,7 @@ module Usb3Device #(
     var d_be    : logic<4> ;
     var d_end   : logic    ;
     var d_err   : logic    ;
-    always_ff {
+    always_ff (i_clk, i_rst) {
         if_reset {
             hp_valid = 0;
             hp_type  = 0;
@@ -270,6 +324,10 @@ module Usb3Device #(
     // addr: the device address the packet is sent from, latched with the request (tx_addr): the ACK
     // that completes a SET_ADDRESS status stage still goes out from the old address (9.4.6), while
     // dev_addr already holds the new one
+    // SuperSpeedPlus (ssp): Transfer Type in ACK TPs and DPHs (DW1[14:12], 8.10.4): Control on EP0, Bulk
+    // otherwise (Table 8-13; 000b is reserved there); TPF (DW1[31]) from tpf. A DEV_NOTIFICATION TP is the
+    // Sublink Speed one (Figure 8-27): rty = Tx sublink (ST = 10b) / Rx (00b); 10 Gb/s = LSM 10, LSE Gb/s,
+    // one lane, LP SuperSpeedPlus.
     function tp_hdr (
         addr: input logic<7>,
         sub : input logic<4>,
@@ -278,8 +336,18 @@ module Usb3Device #(
         nump: input logic<5>,
         seq : input logic<5>,
         rty : input logic   ,
+        tpf : input logic   ,
+        ssp : input logic   ,
     ) -> logic<96> {
-        return {32'h0, 6'h0, seq, nump, 4'h0, ept, dir, rty, 2'b00, sub, addr, 20'h0, PKT_TP};
+        var tt: logic<3>;
+        var h : logic<96>;
+        tt = if ssp && sub == SUB_ACK ? (if ept == 0 ? 3'b100 : 3'b110) : 3'b000;
+        if sub == SUB_DEV_NOTIF {
+            h = {16'd10, 2'b01, 4'd0, 2'b00, rty, 1'b0, 2'b11, 4'h0, tpf, 23'h0, 4'b0101, sub, addr, 20'h0, PKT_TP};
+        } else {
+            h = {32'h0, tpf && ssp, 5'h0, seq, nump, 1'b0, tt, ept, dir, rty, 2'b00, sub, addr, 20'h0, PKT_TP};
+        }
+        return h;
     }
     function dp_hdr (
         addr: input logic<7> ,
@@ -287,8 +355,11 @@ module Usb3Device #(
         seq : input logic<5> ,
         len : input logic<16>,
         eob : input logic    ,
+        ssp : input logic    ,
     ) -> logic<96> {
-        return {32'h0, len, 4'h0, ept, 1'b1, eob, 1'b0, seq, addr, 20'h0, PKT_DP};
+        var tt: logic<3>;
+        tt = if !ssp ? 3'b000 : if ept == 0 ? 3'b100 : 3'b110;
+        return {32'h0, len, 1'b0, tt, ept, !(ssp && ept == 0), eob, 1'b0, seq, addr, 20'h0, PKT_DP};
     }
     const SUB_ACK      : logic<4> = 4'b0001;
     const SUB_NRDY     : logic<4> = 4'b0010;
@@ -297,6 +368,7 @@ module Usb3Device #(
     const SUB_STALL    : logic<4> = 4'b0101;
     const SUB_PING     : logic<4> = 4'b0111;
     const SUB_PING_RESP: logic<4> = 4'b1000;
+    const SUB_DEV_NOTIF: logic<4> = 4'b0110;
 
     // ---------------------------------------------------------------- transmit request queue (one at a time)
     var tx_valid: logic        ;
@@ -324,9 +396,9 @@ module Usb3Device #(
     var tx_base : logic<13>;
     assign o_tx_hp_valid = tx_valid;
     assign o_tx_hp_hdr   = if tx_is_dp ?
-        dp_hdr(tx_addr, tx_ept, tx_seq, tx_dlen, tx_eob)
+        dp_hdr(tx_addr, tx_ept, tx_seq, tx_dlen, tx_eob, i_ssp)
     :
-        tp_hdr(tx_addr, tx_sub, tx_dir, tx_ept, tx_nump, tx_seq, tx_rty)
+        tp_hdr(tx_addr, tx_sub, tx_dir, tx_ept, tx_nump, tx_seq, tx_rty, tx_eob, i_ssp)
     ;
     assign o_tx_dpp      = tx_dpp;
     assign o_tx_dpp_len  = tx_len;
@@ -448,28 +520,35 @@ module Usb3Device #(
     var in_len  : logic<11>      [IN_BUFS];
     var in_ack  : logic<4>                ; // oldest unacknowledged buffer (SeqNum seq_in)
     var in_nsent: logic<5>                ; // buffers from in_ack on already sent, not acknowledged
+    var in_hi   : logic<5>                ; // buffers from in_ack on ever sent (>= in_nsent: a Retry ACK rewinds
+                                            // in_nsent only, the host may still acknowledge the ones sent before it)
     var in_limit: logic<5>                ; // packets the host accepts from in_ack on (NumP of its last ACK)
     var in_stop : logic                   ; // a short packet / ZLP in flight: hold further packets until it is acknowledged
     var in_acked: logic<5>                ; // packets a received EP1 IN ACK acknowledges (its SeqNum - seq_in)
     var nx_rdy  : logic                   ; // in_ready / in_len of buffer in_ack + in_nsent, registered
     var nx_len  : logic<11>               ; // (one clock late: off the issue decision's critical path)
     var nx_stale: logic                   ; // in_ack / in_nsent / in_ready were changed last clock: nx_* not valid yet
+    var fl_rdy  : logic                   ; // in_ready[in_fill], registered (one clock late: off the close / RAM write path)
+    var fl_chg  : logic                   ; // in_fill moved last clock: fl_rdy not valid yet
     assign in_acked = hp_acked;
     // EP1 IN ACK handling, precomputed with hp_acked (no packet is issued while
     // a header is in q_hp_*, so in_nsent / in_ack hold until the handling clock)
-    var ack_le  : logic         ; // hp_acked <= in_nsent
-    var ack_eq  : logic         ; // hp_acked == in_nsent
+    var ack_le  : logic         ; // hp_acked <= in_hi
+    var ack_eq  : logic         ; // hp_acked == in_hi
+    var ack_gtn : logic         ; // hp_acked > in_nsent
     var ack_clr : logic<IN_BUFS>; // buffers the ACK acknowledges
     var ack_nrdy: logic         ; // the buffer after them is ready
-    always_ff {
+    always_ff (i_clk, i_rst) {
         if_reset {
             ack_le   = 0;
             ack_eq   = 0;
+            ack_gtn  = 0;
             ack_clr  = 0;
             ack_nrdy = 0;
         } else {
-            ack_le   = hp_acked_n <= in_nsent;
-            ack_eq   = hp_acked_n == in_nsent;
+            ack_le   = hp_acked_n <= in_hi;
+            ack_eq   = hp_acked_n == in_hi;
+            ack_gtn  = hp_acked_n >: in_nsent;
             ack_nrdy = in_ready[in_ack + hp_acked_n[3:0]];
             for i in 0..IN_BUFS {
                 ack_clr[i] = {1'b0, ((i as 4) - in_ack) as 4} <: hp_acked_n;
@@ -486,8 +565,13 @@ module Usb3Device #(
     assign tx_we       = i_tx_valid && o_tx_ready;
     assign o_txw_ready = o_tx_ready && in_wptr[1:0] == 0;
     assign tx_ww       = i_txw_valid && o_txw_ready && !i_tx_valid;
+    assign o_txw_two   = i_txw_two && in_wptr[2] == 0;   // (the packet is a multiple of 8 bytes: both words fit)
     assign tx_any      = tx_we || tx_ww;
-    assign o_tx_ready  = configured && !in_ready[in_fill] && in_wptr != 1024;
+    // (registered: fl_rdy = in_ready[in_fill] a clock old, fl_chg = in_fill moved in the last clock and fl_rdy is
+    // not yet the new buffer's. in_ready[in_fill] rises only when in_fill moves, so the stale value never lets a
+    // write into a full buffer; a buffer freed by an ACK waits a clock. The direct index of in_ready by in_fill
+    // into the RAM write enables was the protocol clock's critical path.)
+    assign o_tx_ready  = configured && !fl_rdy && !fl_chg && in_wptr != 1024;
 
     assign o_dbg_state = {26'b0, in_flow, in_stop, configured, in_ready, in_ack, in_nsent, in_limit, seq_in};
 
@@ -508,12 +592,13 @@ module Usb3Device #(
     assign o_rx_data  = out_q[out_rptr[1:0] * 8+:8];
 
     // ---------------------------------------------------------------- main
-    always_ff {
+    always_ff (i_clk, i_rst) {
         if_reset {
             configured    = 0;
             dev_addr      = 0;
             addr_pend     = 0;
             addr_apply    = 0;
+            dn_cnt        = 0;
             halt_in       = 0;
             halt_out      = 0;
             vendor_reg    = 0;
@@ -573,9 +658,12 @@ module Usb3Device #(
             nx_rdy        = 0;
             nx_len        = 0;
             nx_stale      = 1;
+            fl_rdy        = 1;
+            fl_chg        = 1;
             in_ack        = 0;
             in_flow       = 0;
             in_nsent      = 0;
+            in_hi         = 0;
             in_limit      = 0;
             in_stop       = 0;
             in_zlp_pend   = 0;
@@ -636,6 +724,7 @@ module Usb3Device #(
                 configured   = 0;
                 dev_addr     = 0;
                 addr_apply   = 0;
+                dn_cnt       = 0;
                 halt_in      = 0;
                 halt_out     = 0;
                 seq_in       = 0;
@@ -653,6 +742,7 @@ module Usb3Device #(
                 in_ack       = 0;
                 in_flow      = 0;
                 in_nsent     = 0;
+                in_hi        = 0;
                 in_limit     = 0;
                 in_stop      = 0;
                 in_zlp_pend  = 0;
@@ -670,10 +760,16 @@ module Usb3Device #(
             if tx_ww {
                 if in_wptr[2] {
                     in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                    if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data; }
                 } else {
                     in_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                    if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data; }
+                    if o_txw_two {
+                        in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_hi;
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_hi; }
+                    }
                 }
-                in_wptr  = in_wptr + 4;
+                in_wptr  = in_wptr + (if o_txw_two ? 8 : 4);
                 idle_cnt = 0;
                 flush    = 0;
             } else if tx_we {
@@ -681,8 +777,10 @@ module Usb3Device #(
                 if in_wptr[1:0] == 3 {
                     if in_wptr[2] {
                         in_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]}; }
                     } else {
                         in_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                        if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]}; }
                     }
                 }
                 in_wptr  = in_wptr + 1;
@@ -697,12 +795,18 @@ module Usb3Device #(
             } else {
                 idle_cnt = 0;
             }
-            if !tx_any && in_close && !in_ready[in_fill] {
+            // (in_ready[in_fill] rises only here, with in_fill moving on: a late fl_rdy is safe but right after a
+            // move; a buffer acknowledged meanwhile only waits a clock)
+            fl_rdy = in_ready[in_fill];
+            fl_chg = 0;
+            if !tx_any && in_close && !fl_rdy && !fl_chg {
                 if in_wptr[1:0] != 0 {
                     if in_wptr[2] {
                         in_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; // partial last word
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; }
                     } else {
                         in_ram_lo[{in_fill, in_wptr[9:3]}] = in_word;
+                        if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = in_word; }
                     }
                 }
                 in_len[in_fill]   = in_wptr;
@@ -710,13 +814,15 @@ module Usb3Device #(
                 in_zlp_pend       = in_wptr == 1024;
                 in_wptr           = 0;
                 in_fill           = in_fill + 1;
+                fl_chg            = 1;
                 idle_cnt          = 0;
                 flush             = flush && in_wptr == 1024; // a full packet closed by flush leaves the ZLP to send
-            } else if !tx_any && flush && in_zlp_pend && in_wptr == 0 && !in_ready[in_fill] {
+            } else if !tx_any && flush && in_zlp_pend && in_wptr == 0 && !fl_rdy && !fl_chg {
                 in_len[in_fill]   = 0; // ZLP terminates the transfer
                 in_ready[in_fill] = 1;
                 in_zlp_pend       = 0;
                 in_fill           = in_fill + 1;
+                fl_chg            = 1;
                 flush             = 0;
             }
 
@@ -933,7 +1039,12 @@ module Usb3Device #(
                                     seq_in   = seq_in + in_acked;
                                     // Retry: send again from SeqNum. (NumP 0 is not a reason: an xHC still takes packets in
                                     // flight after it, resending them cost 25 % of the throughput)
-                                    in_nsent = if hp_rty ? 5'd0 : in_nsent - in_acked;
+                                    // (a Retry ACK after another one whose resend had begun acknowledges packets beyond
+                                    // in_nsent: they were sent before the first Retry. With in_nsent as the window the ACK
+                                    // was ignored, we resent from the old SeqNum, the host dropped those as duplicates and
+                                    // EP1 IN stalled; in_hi keeps what was ever sent)
+                                    in_nsent = if hp_rty || ack_gtn ? 5'd0 : in_nsent - in_acked;
+                                    in_hi    = in_hi - in_acked;
                                     if hp_rty {
                                         dbg_nseq = hp_seq;
                                     }
@@ -979,6 +1090,10 @@ module Usb3Device #(
                                     if addr_apply {
                                         dev_addr   = addr_pend;
                                         addr_apply = 0;
+                                        // SuperSpeedPlus: TPF in this Status stage ACK, then the Rx and the
+                                        // Tx Sublink Speed Device Notification as the next two TPs (8.5.6.7)
+                                        s_eob  = i_ssp;
+                                        dn_cnt = if i_ssp ? 2 : 0;
                                     }
                                 } else {
                                     s_is_dp = 0;
@@ -1035,6 +1150,9 @@ module Usb3Device #(
                     s_len    = nx_len;
                     s_base   = {1'b0, in_ack + in_nsent[3:0], 8'h0};
                     in_nsent = in_nsent + 1;
+                    if in_nsent == in_hi {
+                        in_hi = in_hi + 1;
+                    }
                     nx_stale = 1;
                 } else if in_flow && in_ready[in_ack] && in_nsent == 0 {
                     send    = 1;
@@ -1102,8 +1220,18 @@ module Usb3Device #(
                                 if w_index[7] {
                                     halt_in = b_req == 8'h03;
                                     if b_req == 8'h01 {
+                                        // the endpoint is initialised: the host starts again at SeqNum 0, so
+                                        // nothing is in flight any more (the packets in the buffers go out again
+                                        // from the oldest; with in_nsent left over, the host's ACK for 0 found
+                                        // packets "already sent" and got neither a DP nor an NRDY)
                                         seq_in   = 0;
                                         dbg_nseq = 0;
+                                        in_nsent = 0;
+                                        in_hi    = 0;
+                                        in_limit = 0;
+                                        in_stop  = 0;
+                                        in_flow  = 0;
+                                        nx_stale = 1;
                                     }
                                 } else {
                                     halt_out = b_req == 8'h03;
@@ -1155,6 +1283,7 @@ module Usb3Device #(
                                 in_ack      = 0;
                                 in_flow     = 0;
                                 in_nsent    = 0;
+                                in_hi       = 0;
                                 in_limit    = 0;
                                 in_stop     = 0;
                                 in_zlp_pend = 0;
@@ -1177,6 +1306,12 @@ module Usb3Device #(
                                 seq_in   = 0;
                                 dbg_nseq = 0;
                                 seq_out  = 0;
+                                in_nsent = 0;
+                                in_hi    = 0;
+                                in_limit = 0;
+                                in_stop  = 0;
+                                in_flow  = 0;
+                                nx_stale = 1;
                                 ctrl     = Ctrl::Status;
                             }
                         }
@@ -1246,6 +1381,20 @@ module Usb3Device #(
             var s_pack: logic<70>;
             var ld    : logic    ;
             var ld_v  : logic<70>;
+            // the Device Notifications after the SET_ADDRESS Status ACK, in the clocks right after it (before
+            // any response to the host's next request): s_rty = Tx sublink, s_eob = TPF (the Tx one follows)
+            if !send && dn_cnt != 0 {
+                send    = 1;
+                s_is_dp = 0;
+                s_sub   = SUB_DEV_NOTIF;
+                s_dir   = 0;
+                s_ept   = 0;
+                s_nump  = 0;
+                s_seq   = 0;
+                s_rty   = dn_cnt == 1;
+                s_eob   = dn_cnt == 2;
+                dn_cnt  = dn_cnt - 1;
+            }
             s_pack = {
                 dev_addr, s_is_dp, s_sub, s_dir, s_ept, s_nump, s_seq, s_rty, s_eob, s_dlen, s_dpp, s_len, s_base
             }; // dev_addr: before this clock's update (old address for SET_ADDRESS)

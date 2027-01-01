@@ -19,6 +19,7 @@
 module Usb3PhyEb #(
     param DW  : u32 = 39,
     param AW  : u32 = 4 ,
+    param BRAM: bit = 0 , // 1: the memory in BSRAM whatever its size (GW5A has no LUT RAM: small ones become registers)
     param HALF: u32 = 8 ,
     param LOW : u32 = 3 ,
     param HIGH: u32 = 12,
@@ -54,7 +55,6 @@ module Usb3PhyEb #(
         return (b >> 1) ^ b;
     }
 
-    var mem: 'w logic<DW> [2 ** AW];
 
     // write side
     var wbin    : 'w logic<PW>;
@@ -79,6 +79,27 @@ module Usb3PhyEb #(
     let rd_go: 'r logic = running && i_run && rlevel >: LOW;
 
     unsafe (cdc) {
+        // the memory outside the reset blocks; BRAM = 1 asks for BSRAM (the small ones are registers otherwise;
+        // syn_ramstyle distributed_ram makes registers too: GW5A has no SSRAM, 2027-01-01)
+        var mrd: 'r logic<DW>;
+        if BRAM :g_bram {
+            #[sv("syn_ramstyle = \"block_ram\"")]
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        } else :g_auto {
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        }
         always_ff (i_wclk, i_wrst) {
             if_reset {
                 wbin     = 0;
@@ -89,9 +110,8 @@ module Usb3PhyEb #(
                 whigh    = 0;
             } else {
                 if i_wv {
-                    mem[wbin[AW - 1:0]] = i_wdata;
-                    wbin                = wbin + 1;
-                    wgray               = bin2gray(wbin + 1);
+                    wbin  = wbin + 1;
+                    wgray = bin2gray(wbin + 1);
                 }
                 rgray_w1 = rgray;
                 rgray_w2 = rgray_w1;
@@ -123,7 +143,7 @@ module Usb3PhyEb #(
                 }
                 rv = rd_go;
                 if rd_go {
-                    rdata = mem[rbin[AW - 1:0]];
+                    rdata = mrd;
                     rbin  = rbin + 1;
                     rgray = bin2gray(rbin + 1);
                 }

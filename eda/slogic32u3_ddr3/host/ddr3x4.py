@@ -172,6 +172,10 @@ class UsbDev(Dev):
         self.u = usb.core.find(idVendor=self.VID, idProduct=self.PID)
         if self.u is None:
             raise SystemExit(f'USB device {self.VID:04x}:{self.PID:04x} not found (LA=1 LA_DDR=1 bitstream?)')
+        # hold interface 0 (Windows / WinUSB: libusb otherwise claims and releases it around every control
+        # transfer, and one fails with "in use" when another program opens the device meanwhile)
+        import usb.util
+        usb.util.claim_interface(self.u, 0)
         if self.status_raw() & 0xFFFF != MAGIC:
             raise SystemExit(f'DDR status magic not found (0x{self.status_raw() & 0xFFFF:04x}): LA_DDR=1 bitstream?')
 

@@ -62,7 +62,9 @@ module Usb3G2TxBlock #(
     var pause  : logic   ; // this clock is the TxDataValid gap
     var ts_mode: logic<3>; // 1..3 while kind == Ts
     var in_data: logic   ;
-    assign o_in_data = in_data;
+    var pop_q  : logic   ; // = kind == Data && !pause (its own register: the pop fans out over the framer)
+    assign o_data_pop = pop_q;
+    assign o_in_data  = in_data;
 
     // counters
     var blk_cnt : logic<4> ; // blocks since the last data-valid gap
@@ -113,15 +115,16 @@ module Usb3G2TxBlock #(
     var w_bypass_eff: logic<8>;
     assign w_bypass_eff = if PHY_SCRAMBLE == 1 ? 8'hFF : (if PHY_SCRAMBLE == 2 && w_sync == BH_CTRL ? 8'hFF : w_bypass);
     inst scr: Usb3G2Scrambler (
-        i_clk               ,
-        i_rst               ,
-        i_valid  : w_valid  ,
-        i_advance: w_advance,
+        i_clk                  ,
+        i_rst                  ,
+        i_valid  : w_valid     ,
+        i_advance: w_advance   ,
         i_bypass : w_bypass_eff,
-        i_init   : w_init   ,
-        i_data   : w_data   ,
-        o_data   : s_data   ,
-        o_lfsr   : lfsr     ,
+        i_init   : w_init      ,
+        i_data   : w_data      ,
+        o_data   : s_data      ,
+        o_lfsr   : lfsr        ,
+        o_mask   : _           ,
     );
 
     // ---------------------------------------------------------------- word construction (combinational)
@@ -132,22 +135,21 @@ module Usb3G2TxBlock #(
         default: G2_TS2,
     };
     always_comb {
-        var d14       : logic<8>;
-        var d15       : logic<8>;
-        var b14       : logic   ;
-        var b15       : logic   ;
-        d14        = 0;
-        d15        = 0;
-        b14        = 0;
-        b15        = 0;
-        w_data     = {G2_IDLE repeat 8};
-        w_bypass   = 0;
-        w_advance  = 1;
-        w_init     = 0;
-        w_valid    = !pause && kind != Kind::Off;
-        w_sync     = BH_CTRL;
-        w_start    = half == 0;
-        o_data_pop = 0;
+        var d14      : logic<8>;
+        var d15      : logic<8>;
+        var b14      : logic   ;
+        var b15      : logic   ;
+        d14       = 0;
+        d15       = 0;
+        b14       = 0;
+        b15       = 0;
+        w_data    = {G2_IDLE repeat 8};
+        w_bypass  = 0;
+        w_advance = 1;
+        w_init    = 0;
+        w_valid   = !pause && kind != Kind::Off;
+        w_sync    = BH_CTRL;
+        w_start   = half == 0;
         case kind {
             Kind::Ts: {
                 if half == 0 {
@@ -189,9 +191,8 @@ module Usb3G2TxBlock #(
                 w_bypass = 8'hFF;
             }
             Kind::Data: {
-                w_data     = i_data;
-                w_sync     = BH_DATA;
-                o_data_pop = !pause;
+                w_data = i_data;
+                w_sync = BH_DATA;
             }
             default: {
                 w_valid = 0;
@@ -222,6 +223,7 @@ module Usb3G2TxBlock #(
             kind            = Kind::Off;
             half            = 0;
             pause           = 0;
+            pop_q           = 0;
             ts_mode         = 0;
             in_data         = 0;
             blk_cnt         = 0;
@@ -287,6 +289,17 @@ module Usb3G2TxBlock #(
                 dc_use   = if mag >: 31 ? 2 : (if mag >: 15 ? 1 : 0);
             }
 
+            // pop_q for the next clock (kind / pause as they become below)
+            if pause {
+                pop_q = kind == Kind::Data;
+            } else if kind == Kind::Off {
+                pop_q = 0;
+            } else if !(if kind == Kind::Skp ? half == 2 : half == 1) {
+                pop_q = kind == Kind::Data;
+            } else {
+                pop_q = i_mode == 4 && !(skp_due && kind != Kind::Skp) && (in_data || kind == Kind::Sds) && blk_cnt
+                    != 15;
+            }
             if pause {
                 pause = 0;
             } else if kind == Kind::Off {

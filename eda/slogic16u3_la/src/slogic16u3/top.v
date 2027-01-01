@@ -186,8 +186,8 @@ module top (
         .o_ltssm_state(ltssm_state), .o_in_u0(in_u0), .o_u0_entry(u0_entry), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset),
         .o_configured(link_configured));
 
-    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst),
-        .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
+    Usb3Device #(.STREAM_FLUSH_US(1000)) u_dev (.i_clk(pclk), .i_rst(prst), .i_rclk(pclk),
+        .i_ssp(1'b0), .i_in_u0(in_u0), .i_hot_reset(hot_reset), .i_warm_reset(warm_reset),
         .i_rx_hp_valid(rx_hp_valid), .i_rx_hp_hdr(rx_hp_hdr),
         .i_dpp_start(dpp_start), .i_dpp_valid(dpp_valid), .i_dpp_data(dpp_data), .i_dpp_be(dpp_be), .i_dpp_end(dpp_end), .i_dpp_err(dpp_err),
         .o_tx_hp_valid(tx_hp_valid), .o_tx_hp_hdr(tx_hp_hdr), .o_tx_dpp(tx_dpp), .o_tx_dpp_len(tx_dpp_len), .o_tx_dpp_base(tx_dpp_base),
@@ -197,7 +197,7 @@ module top (
         .o_reg_wr(reg_wr), .o_reg_addr(reg_addr), .o_reg_wdata(reg_wdata), .i_reg_rdata(reg_rdata),
         .o_rx_valid(ep_rx_valid), .o_rx_data(ep_rx_data), .i_rx_ready(1'b1),     // EP1 OUT: discarded
         .i_tx_valid(1'b0), .i_tx_data(8'h00), .o_tx_ready(ep_tx_ready),
-        .i_txw_valid(dw_valid), .i_txw_data(dw_data), .o_txw_ready(dw_ready));
+        .i_txw_valid(dw_valid), .i_txw_data(dw_data), .o_txw_ready(dw_ready), .i_txw_two(1'b0), .i_txw_hi(32'd0), .o_txw_two());
 
     // register slice (2 entries) from LaCore to the device's word input: the device's ready no longer
     // runs through LaFramer into the FIFO pointers in the same clock (a pclk critical path)

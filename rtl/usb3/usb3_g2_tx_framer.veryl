@@ -64,7 +64,18 @@ module Usb3G2TxFramer (
 
     var state: State;
 
-    // ---------------------------------------------------------------- symbol shifter
+    // ---------------------------------------------------------------- symbol ring
+    // The buffer is a ring of 8 words (sbuf): a push lands at an absolute
+    // symbol position (wpos, advanced by each push) and the block layer reads
+    // the word at rp, which a pop advances. (It was a shifter that moved down a
+    // word on every pop: the pop then selected all 512 bits and set the
+    // 10 Gb/s clock's critical paths.) Every word read was written in full:
+    // packets start at a word boundary and their last stage pads to one. (So
+    // the ring needs no reset: a word is only offered once written.) A push
+    // never crosses more than one word boundary: its offset in the word plus
+    // its length is at most 16 (8-symbol pushes and the 12-symbol one start
+    // word aligned, payload words at offset 4, CRC-32 (4) at any offset, the
+    // padded last stages end at the next boundary), so its image is 2 words.
     // The block layer takes 8 symbols every clock once a word is offered and
     // transmits Logical Idle otherwise; an Idle word inside a packet would
     // corrupt it. Some stages push fewer than 8 symbols (the tail of a data
@@ -75,7 +86,9 @@ module Usb3G2TxFramer (
     // buffer never runs dry. A new packet is only started with an empty
     // buffer. A push is registered (pend_*) and enters the buffer one
     // clock later, which keeps the request muxes out of the shifter's path.
-    var sbuf      : logic<512>;
+    var sbuf      : logic<512>; // ring of 8 words (word k in [k * 64+:64])
+    var rp        : logic<3>  ; // the word offered next (o_data)
+    var wpos      : logic<6>  ; // absolute symbol position of the next push (= rp * 8 + cnt_pend)
     var cnt       : logic<7>  ; // symbols held (0..64)
     var pop       : logic     ;
     var idle8     : logic<64> ;
@@ -83,53 +96,43 @@ module Usb3G2TxFramer (
     var started   : logic     ; // the packet in the buffer has begun to leave
     // A push goes through two register stages: pend_* (as pushed, folded into
     // the CRC-32 from here) and pend2_* (aligned to the buffer's words: a
-    // 24-symbol image with a mask and the word slot it lands in), so that the
+    // 16-symbol image with a mask and the word slot it lands in), so that the
     // shifter's input is a word-slot select and no byte barrel.
     var pend_d   : logic<128>; // registered push
     var pend_n   : logic<5>  ; // 0..12
     var pend_lp  : logic<7>  ; // where it lands (symbols, in the next clock's buffer coordinates)
     var pend_data: logic     ; // the push is payload: fold it into the CRC-32
-    var pend_dn  : logic<4>  ;
-    var pend2_al : logic<192>; // the push shifted to its offset within a word
-    var pend2_mk : logic<24> ;
+    var crc32    : logic<32> ; // the CRC-32 of the payload pushed so far
+    var pend_crc : logic     ; // the push is the CRC-32: its bytes are ~crc32 (final by then), filled in at stage B
+    var push_crc : logic     ;
+    var pend2_al : logic<128>; // the push shifted to its offset within a word
+    var pend2_mk : logic<16> ;
     var pend2_ws : logic<3>  ; // word slot of its first image word (in the next clock's buffer coordinates)
     var pend2_n  : logic<5>  ;
-    var fold2    : logic<2>  ; // bytes 4.. of a partial word still to fold
-    var fold_d   : logic<32> ;
-    var csel     : logic<5>  ; // one-hot: this clock's CRC-32 update is w8 (of pend_d) / w4 / w3 / w2 / w1 (of fin)
-    var csel2    : logic<5>  ; // csel a clock later: the update of crc32 itself (its data half, gsel, was folded the clock before)
-    var gsel     : logic<32> ; // data half of the CRC-32 update: the XOR trees of pend_d / fin alone (the CRC is linear)
-    var fin      : logic<32> ;
-    #[sv("syn_preserve=1")]
-    var crc32_b : logic<32>; // crc32 replica for the partial-word trees
-    var cnt_eff : logic<7> ; // symbols held after this clock (pop applied, pend2 placed)
-    var cnt_pend: logic<7> ; // symbols held plus both pending stages (a register: cnt + pend_n + pend2_n)
-    var cnt_base: logic<7> ; // cnt_pend after this clock's pop
+    var fold2    : logic<2>  ; // a last payload word of 5..7 bytes: the stream waits the clock its fold once took (control only)
+    var cfold    : logic     ; // that clock
+    var crc_s    : logic<3>  ; // zero bytes in front of the payload in the CRC-32 stream: (8 - len % 8) % 8
+    var crc_first: logic     ; // the next payload word is the first (no bytes of an earlier one in its CRC-32 word)
+    var crcw     : logic<64> ; // the CRC-32 word of the payload word pushed last clock
+    var csel2    : logic     ; // pend_data a clock later: the update of crc32 itself (its data half, gsel, was folded the clock before)
+    var gsel     : logic<32> ; // data half of the CRC-32 update: the XOR tree of crcw alone (the CRC is linear)
+    var cnt_eff  : logic<7>  ; // symbols held after this clock (pop applied, pend2 placed)
+    var cnt_pend : logic<7>  ; // symbols held plus both pending stages (a register: cnt + pend_n + pend2_n)
     assign idle8      = {G2_IDLE repeat 8};
     assign pkt_active = state != State::Idle || pend_n != 0 || pend2_n != 0;
     // o_valid is a register (its next value from cnt_eff; pkt_active is one
     // clock stale there, which is safe: a packet is latched only when the
     // buffer is empty, and at its end only the latency of the first word grows).
-    // Replicas per buffer word keep the pop fanout off one net.
-    #[sv("syn_preserve=1")]
-    var ov_w     : logic<8>; // (packed: an unpacked array is merged into one RAM register by Gowin)
-    var pop_w    : logic<8>;
-    var o_valid_n: logic   ;
-    var started_n: logic   ;
-    var empty    : logic   ; // register: nothing held or pending
-    var empty_n  : logic   ;
+    var o_valid_n: logic;
+    var started_n: logic;
+    var empty    : logic; // register: nothing held or pending
+    var empty_n  : logic;
     assign pop       = o_valid && i_pop;
     assign started_n = (started && !empty) || (pop && pkt_active);
     assign o_valid_n = cnt_eff >= 8 && (started_n || !pkt_active || cnt_eff >= 40);
-    always_comb {
-        for k in 0..8 {
-            pop_w[k] = ov_w[k] && i_pop;
-        }
-    }
-    assign o_data   = if o_valid ? sbuf[63:0] : idle8;
-    assign o_busy   = pkt_active || cnt != 0;
-    assign cnt_eff  = (if pop ? cnt - 8 : cnt) + {1'b0, pend2_n};
-    assign cnt_base = if pop ? cnt_pend - 8 : cnt_pend;
+    assign o_data    = if o_valid ? sbuf[rp * 64+:64] : idle8;
+    assign o_busy    = pkt_active || cnt != 0;
+    assign cnt_eff   = (if pop ? cnt - 8 : cnt) + {1'b0, pend2_n};
 
     // chunk to push this clock (up to 12 symbols). The room checks ignore this
     // clock's pop (registers only; the buffer has 8 symbols of slack for it).
@@ -143,57 +146,51 @@ module Usb3G2TxFramer (
     var room12    : logic     ;
     var pad_n     : logic<4>  ; // Idle symbols that complete the word after a 4-symbol push
     var cnt_pend_n: logic<7>  ;
+    var room8_n   : logic     ; // next room8 / room12 (cnt_pend_n <= 56 / 52), compared per push class
+    var room12_n  : logic     ;
     assign pad_n   = {1'b0, 3'd4 - cnt_pend[2:0]}; // a pop changes cnt by 8: [2:0] unaffected
     assign empty_n = cnt_eff == 0 && pend_n == 0 && push_n == 0;
 
     // stage B: the pending push aligned to the word grid (registers only)
-    var al_n: logic<192>;
-    var mk_n: logic<24> ;
+    var al_n: logic<128>;
+    var mk_n: logic<16> ;
     var ws_n: logic<3>  ;
     always_comb {
-        al_n = {64'd0, pend_d} << {pend_lp[2:0], 3'b0};
-        for i in 0..24 {
+        al_n = (pend_d | (if pend_crc ? {96'd0, ~crc32} : 128'd0)) << {pend_lp[2:0], 3'b0};
+        for i in 0..16 {
             var ii     : logic<7>;
             ii      = i;
             mk_n[i] = ii >= {3'b0, pend_lp[2:0]} && ii <: {3'b0, pend_lp[2:0]} + {1'b0, pend_n};
         }
-        ws_n = if pop ? pend_lp[5:3] - 1 : pend_lp[5:3];
+        ws_n = pend_lp[5:3];
     }
 
-    // stage C: the image enters the buffer at its word slot; when the block
-    // layer pops a word this clock the slot and the buffer both move down one word
+    // stage C: the image enters the ring at its word slot (up to two words, wrapping; registers only)
     var buf_nx: logic<512>;
     always_comb {
         for k in 0..8 {
             var kk  : logic<3> ;
             var hit0: logic    ;
             var hit1: logic    ;
-            var hit2: logic    ;
             var base: logic<64>;
             kk   = k;
-            hit0 = if pop_w[k] ? pend2_ws == kk + 1 : pend2_ws == kk;
-            hit1 = if pop_w[k] ? pend2_ws == kk : pend2_ws == kk - 1;
-            hit2 = if pop_w[k] ? pend2_ws == kk - 1 : pend2_ws == kk - 2;
-            if k == 1 && !pop_w[k] {
-                hit2 = 0;
-            }
-            if k == 0 {
-                hit1 = pop_w[k] && pend2_ws == 0;
-                hit2 = 0;
-            }
-            base = if pop_w[k] ? (if k <: 7 ? sbuf[(k + 1) * 64+:64] : 64'd0) : sbuf[k * 64+:64];
+            hit0 = pend2_ws == kk;
+            hit1 = pend2_ws == kk - 3'd1; // (3-bit: the ring wraps)
+            base = sbuf[k * 64+:64];
             for b in 0..8 {
                 buf_nx[(k * 8 + b) * 8+:8] = if hit0 && pend2_mk[b] ?
                     pend2_al[b * 8+:8]
                 : if hit1 && pend2_mk[8 + b] ?
                     pend2_al[(8 + b) * 8+:8]
-                : if hit2 && pend2_mk[16 + b] ?
-                    pend2_al[(16 + b) * 8+:8]
                 :
                     base[b * 8+:8]
                 ;
             }
         }
+    }
+
+    always_ff (i_clk) {
+        sbuf = buf_nx;
     }
 
     // ---------------------------------------------------------------- packet state
@@ -203,40 +200,6 @@ module Usb3G2TxFramer (
     var has_dpp: logic    ;
     var remain : logic<11>; // payload bytes not yet pushed
     var crc16  : logic<16>;
-    var crc32  : logic<32>;
-
-    // CRC-32 update in two register stages (the CRC is linear: w(crc, d) = w(crc, 0) ^ w(0, d)):
-    // the data half of the pushed bytes first (gsel, from pend_d / fin), then the
-    // register half (from crc32) XOR gsel, each a one-hot choice among the widths.
-    // (As one stage the 8-byte fold missed 156.25 MHz by about 1.2 ns and
-    // multi-word payloads reached the host with a bad CRC-32.)
-    var crc32_n: logic<32>;
-    var gsel_n : logic<32>;
-    always_comb {
-        var b8: logic<32>;
-        var b4: logic<32>;
-        var b3: logic<32>;
-        var b2: logic<32>;
-        var b1: logic<32>;
-        var a8: logic<32>;
-        var a4: logic<32>;
-        var a3: logic<32>;
-        var a2: logic<32>;
-        var a1: logic<32>;
-        b8     = crc32_w8(32'd0, pend_d[63:0]);
-        b4     = crc32_w4(32'd0, fin);
-        b3     = crc32_w3(32'd0, fin[23:0]);
-        b2     = crc32_w2(32'd0, fin[15:0]);
-        b1     = crc32_w1(32'd0, fin[7:0]);
-        gsel_n = (if csel[4] ? b8 : 32'd0) | (if csel[3] ? b4 : 32'd0) | (if csel[2] ? b3 : 32'd0) | (if csel[1] ? b2 : 32'd0) | (if csel[0] ? b1 : 32'd0);
-        a8     = crc32_w8(crc32, 64'd0);
-        a4     = crc32_w4(crc32_b, 32'd0);
-        a3     = crc32_w3(crc32_b, 24'd0);
-        a2     = crc32_w2(crc32_b, 16'd0);
-        a1     = crc32_w1(crc32_b, 8'd0);
-        crc32_n = ((if csel2 == 0 ? crc32 : 32'd0) | (if csel2[4] ? a8 : 32'd0) | (if csel2[3] ? a4 : 32'd0)
-            | (if csel2[2] ? a3 : 32'd0) | (if csel2[1] ? a2 : 32'd0) | (if csel2[0] ? a1 : 32'd0)) ^ (if csel2 != 0 ? gsel : 32'd0);
-    }
 
     var addr   : logic<13>;
     var d0     : logic<64>; // payload words read ahead (d0 is the next to push); the RAM output is never pushed directly
@@ -259,8 +222,50 @@ module Usb3G2TxFramer (
     assign dsrc   = d0;
     assign dsrc_v = v0;
     assign occ    = {1'b0, v0} + {1'b0, v1} + {1'b0, rd_pend};
-    var dn: logic<4>; // bytes of it that belong to the payload (1..8)
-    assign dn = if remain >= 8 ? 4'd8 : remain[3:0];
+    var dn  : logic<4>; // bytes of it that belong to the payload (1..8)
+    var dn_r: logic<4>; // = min(remain, 8), kept with remain (off the room8 path)
+    assign dn = dn_r;
+
+    // CRC-32 update in two register stages (the CRC is linear: w(crc, d) = w(crc, 0) ^ w(0, d)):
+    // the data half of the pushed bytes first (gsel, from crcw), then the
+    // register half (from crc32) XOR gsel.
+    // (As one stage the 8-byte fold missed 156.25 MHz by about 1.2 ns and
+    // multi-word payloads reached the host with a bad CRC-32.)
+    // Only 8-byte folds: the payload enters the CRC-32 behind crc_s zero bytes, so that
+    // its last byte ends a word, and crc32 starts from the value that those zero bytes
+    // take to FFFFFFFFh (the inverse of crc_s zero-byte steps; zero bytes add nothing to
+    // the data half). A CRC-32 word is then the upper crc_s bytes of the previous payload
+    // word and the lower 8 - crc_s of this one (registered: crcw).
+    // (The partial-word trees w1..w4 of both halves cost some 800 LUTs.)
+    function crc32_init (
+        s: input logic<3>,
+    ) -> logic<32> {
+        return case s {
+            0      : 32'hFFFFFFFF,
+            1      : 32'hF0958FD9,
+            2      : 32'h9A1C9D90,
+            3      : 32'hA32E2681,
+            4      : 32'h9226F562,
+            5      : 32'hF47BF9CC,
+            6      : 32'hAF4C9D16,
+            default: 32'h46865AA9,
+        };
+    }
+    var crc32_n: logic<32>;
+    var gsel_n : logic<32>;
+    var crcw_n : logic<64>;
+    always_comb {
+        var prv: logic<64> ;
+        var sh : logic<7>  ;
+        var cat: logic<128>;
+        // the previous payload word: pend_d holds the last push (it keeps its value in DppData clocks without one)
+        prv     = if crc_first ? 64'd0 : pend_d[63:0];
+        sh      = {4'd8 - {1'b0, crc_s}, 3'b0};
+        cat     = {dsrc, prv} >> sh;
+        crcw_n  = cat[63:0];
+        gsel_n  = crc32_w8(32'd0, crcw); // (used only with csel2 a clock later)
+        crc32_n = if csel2 ? crc32_w8(crc32, 64'd0) ^ gsel : crc32;
+    }
 
     // next cnt_pend: the sum for this clock's push class (all sums from registers)
     always_comb {
@@ -280,6 +285,20 @@ module Usb3G2TxFramer (
         sum        = (if pk == 0 ? cnt_pend : 6'd0) | (if pk[0] ? s8 : 6'd0) | (if pk[1] ? s12 : 6'd0)
             | (if pk[2] ? s4p : 6'd0) | (if pk[3] ? sdn : 6'd0) | (if pk[4] ? s4 : 6'd0) | (if pk[5] ? sfl : 6'd0);
         cnt_pend_n = if pop ? sum - 8 : sum; // (pop arrives late from the block layer: one level at the end)
+        // the room checks per class (constant sums compare cnt_pend itself), pk and pop select at the end
+        var le56: logic<7>;
+        var le64: logic<7>;
+        var le52: logic<7>;
+        var le60: logic<7>;
+        le56 = {s4 <= 56, sdn <= 56, s4p <= 56, s12 <= 56, s8 <= 56, sfl <= 56, cnt_pend <= 56};
+        le64 = {s4 <= 64, sdn <= 64, s4p <= 64, s12 <= 64, s8 <= 64, sfl <= 64, cnt_pend <= 64};
+        le52 = {s4 <= 52, sdn <= 52, s4p <= 52, s12 <= 52, s8 <= 52, sfl <= 52, cnt_pend <= 52};
+        le60 = {s4 <= 60, sdn <= 60, s4p <= 60, s12 <= 60, s8 <= 60, sfl <= 60, cnt_pend <= 60};
+        // index: 0 none, 1 flush, 2 8, 3 12, 4 4 + pad, 5 dn, 6 4
+        var ksel    : logic<7>;
+        ksel     = {pk[4], pk[3], pk[2], pk[1], pk[0], pk[5], pk == 0};
+        room8_n  = if pop ? |(ksel & le64) : |(ksel & le56);
+        room12_n = if pop ? |(ksel & le60) : |(ksel & le52);
     }
 
     function crc32_wn (
@@ -310,6 +329,7 @@ module Usb3G2TxFramer (
         pk         = 0;
         push_d     = 0;
         push_data  = 0;
+        push_crc   = 0;
         o_lc_ready = 0;
         o_hp_ready = 0;
         o_dpp_rd   = 0;
@@ -377,14 +397,16 @@ module Usb3G2TxFramer (
                 }
             }
             State::DppCrc: {
-                // the last payload word is folded into crc32 one (full word) or two (partial) clocks after its push
+                // the last payload word is in crc32 two clocks after its push; after a 5..7-byte one
+                // the stream waits a clock more (fold2 / cfold: it was folded in two steps once)
                 // (csel2 may still hold the last update: crc32_n is then the final value, pushed
                 // without waiting a clock, which the stream cannot afford)
-                if room8 && !pend_data && fold2 == 0 && csel == 0 {
-                    adv    = 1;
-                    push_n = 4;
-                    pk     = 6'b010000;
-                    push_d = {96'd0, ~crc32_n};
+                if room8 && !pend_data && fold2 == 0 && !cfold {
+                    adv      = 1;
+                    push_n   = 4;
+                    pk       = 6'b010000;
+                    push_d   = 0; // (stage B puts ~crc32 in: crc32 is crc32_n of this clock then)
+                    push_crc = 1;
                 }
             }
             State::DppEnd: {
@@ -416,12 +438,12 @@ module Usb3G2TxFramer (
     always_ff {
         if_reset {
             state     = State::Idle;
-            sbuf      = 0;
+            rp        = 0;
+            wpos      = 0;
             cnt       = 0;
             started   = 0;
             o_valid   = 0;
             empty     = 1;
-            ov_w      = 0;
             pend_d    = 0;
             pend_lp   = 0;
             pend2_al  = 0;
@@ -430,22 +452,23 @@ module Usb3G2TxFramer (
             pend2_n   = 0;
             pend_n    = 0;
             pend_data = 0;
-            pend_dn   = 0;
+            pend_crc  = 0;
             cnt_pend  = 0;
             room8     = 1;
             room12    = 1;
             fold2     = 0;
-            fold_d    = 0;
-            csel      = 0;
+            cfold     = 0;
+            crc_s     = 0;
+            crc_first = 0;
+            crcw      = 0;
             csel2     = 0;
             gsel      = 0;
-            fin       = 0;
-            crc32_b   = 0;
             hdr       = 0;
             lcw       = 0;
             lc_w      = 0;
             has_dpp   = 0;
             remain    = 0;
+            dn_r      = 0;
             crc16     = 0;
             crc32     = 0;
             addr      = 0;
@@ -457,57 +480,48 @@ module Usb3G2TxFramer (
             rem_rd    = 0;
             words     = 0;
         } else {
-            sbuf      = buf_nx;
-            cnt       = cnt_eff;
-            cnt_pend  = cnt_pend_n;
+            cnt      = cnt_eff;
+            cnt_pend = cnt_pend_n;
             // (64 symbols: with 48 the tail of a 17..32-byte payload -- the last partial word,
             // the CRC-32 fold, CRC and END -- was held by the room checks while the output had
             // already started at 40 and the stream ran dry: an Idle word inside the packet, r53)
-            room8     = cnt_pend_n <= 56;
-            room12    = cnt_pend_n <= 52;
-            pend_d    = push_d;
-            pend_n    = push_n;
-            pend_lp   = cnt_base;
+            room8  = room8_n;
+            room12 = room12_n;
+            if state != State::DppData || dcons {
+                pend_d = push_d; // (kept between payload words: the previous one for crcw)
+            }
+            pend_n  = push_n;
+            pend_lp = {1'b0, wpos};
+            wpos    = wpos + {1'b0, push_n};
+            if pop {
+                rp = rp + 1;
+            }
             pend_data = push_data;
-            pend_dn   = dn;
+            pend_crc  = push_crc;
             pend2_al  = al_n;
             pend2_mk  = mk_n;
             pend2_ws  = ws_n;
             pend2_n   = pend_n;
-            // CRC-32 fold: a full word in one clock; a partial (last) word in two,
-            // its low bytes first, so that no clock holds the 8-way choice of
-            // partial updates after the XOR trees
-            crc32   = crc32_n;
-            crc32_b = crc32_n;
-            gsel    = gsel_n;
-            csel2   = csel;
-            csel    = 0;
+            // CRC-32 fold: every payload word in one clock. (A partial last word of 5..7
+            // bytes folded in two once: the stream still waits that clock, fold2 / cfold.)
+            crc32 = crc32_n;
+            gsel  = gsel_n;
+            crcw  = crcw_n;
+            csel2 = pend_data;
+            cfold = 0;
             if push_data {
-                csel   = if dn == 8 ?
-                    5'b10000
-                : if dn >= 4 ?
-                    5'b01000
-                : if dn == 3 ?
-                    5'b00100
-                : if dn == 2 ?
-                    5'b00010
-                :
-                    5'b00001
-                ;
-                fin    = push_d[31:0];
-                fold2  = if dn >= 4 && dn != 8 ? dn[1:0] : 2'd0;
-                fold_d = push_d[63:32];
+                fold2     = if dn >= 4 && dn != 8 ? dn[1:0] : 2'd0;
+                crc_first = 0;
             } else if fold2 != 0 {
-                csel  = if fold2 == 3 ? 5'b00100 : if fold2 == 2 ? 5'b00010 : 5'b00001;
-                fin   = fold_d;
+                cfold = 1;
                 fold2 = 0;
             }
             started = started_n; // (a new packet's first word lands two clocks after an empty buffer at the earliest)
             o_valid = o_valid_n;
             empty   = empty_n;
-            ov_w    = {o_valid_n repeat 8};
             if !i_enable {
-                sbuf     = 0;
+                rp       = 0;
+                wpos     = 0;
                 cnt      = 0;
                 cnt_pend = 0;
                 room8    = 1;
@@ -515,7 +529,6 @@ module Usb3G2TxFramer (
                 started  = 0;
                 o_valid  = 0;
                 empty    = 1;
-                ov_w     = 0;
                 pend_n   = 0;
                 pend2_n  = 0;
                 pend2_mk = 0;
@@ -558,17 +571,20 @@ module Usb3G2TxFramer (
                         state = State::Lc;
                     }
                     if start_hp {
-                        hdr     = i_hp_hdr;
-                        lcw     = lcw_make(i_hp_lcw);
-                        has_dpp = i_hp_dpp;
-                        remain  = i_hp_dpp_len;
-                        words   = (i_hp_dpp_len + 7) >> 3;
-                        rem_rd  = (i_hp_dpp_len + 7) >> 3;
-                        crc16   = crc16_w4(16'hFFFF, i_hp_hdr[31:0]);
-                        addr    = i_hp_dpp_base;
-                        v0      = 0;
-                        v1      = 0;
-                        state   = State::Hp0;
+                        hdr       = i_hp_hdr;
+                        lcw       = lcw_make(i_hp_lcw);
+                        has_dpp   = i_hp_dpp;
+                        remain    = i_hp_dpp_len;
+                        dn_r      = if i_hp_dpp_len >= 8 ? 4'd8 : i_hp_dpp_len[3:0];
+                        words     = (i_hp_dpp_len + 7) >> 3;
+                        rem_rd    = (i_hp_dpp_len + 7) >> 3;
+                        crc16     = crc16_w4(16'hFFFF, i_hp_hdr[31:0]);
+                        crc_s     = 3'd0 - i_hp_dpp_len[2:0];
+                        crc_first = 1;
+                        addr      = i_hp_dpp_base;
+                        v0        = 0;
+                        v1        = 0;
+                        state     = State::Hp0;
                     }
                 }
                 State::Lc: {
@@ -577,8 +593,7 @@ module Usb3G2TxFramer (
                     }
                 }
                 State::Hp0: {
-                    crc32   = 32'hFFFFFFFF; // (here rather than at the request: the request's accept condition is off crc32's path)
-                    crc32_b = 32'hFFFFFFFF;
+                    crc32 = crc32_init(crc_s); // (here rather than at the request: the request's accept condition is off crc32's path)
                     if adv {
                         state = State::Hp1;
                     }
@@ -597,6 +612,7 @@ module Usb3G2TxFramer (
                 State::DppData: {
                     if adv {
                         remain = remain - {7'd0, dn};
+                        dn_r   = if remain >= 16 ? 4'd8 : if remain >= 8 ? {1'b0, remain[2:0]} : 4'd0;
                         if remain == {7'd0, dn} {
                             state = State::DppCrc;
                         }

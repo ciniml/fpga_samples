@@ -7,14 +7,14 @@
 // NG = 4: groups C / D too (test patterns: PRBS15 / PRBS17 inverted), the 2-group cases first, then 4-group ones.
 // DDR = 1: the group streams through LaDdrBuf and a memory model (random ready, fixed read latency),
 // 2^ABITS bursts (small: the rings wrap and fill).
-module la_core_test_body #(parameter RUN = 0, parameter NG = 2, parameter DDR = 0, parameter ABITS = 9) ();
+module la_core_test_body #(parameter RUN = 0, parameter NG = 2, parameter DDR = 0, parameter ABITS = 9, parameter W2 = 0) ();
     localparam NEVB = 1 + NG / 2;
     logic uclk = 0, sclk = 0, urst = 1, srst = 1;
     always #4 uclk = ~uclk;           // 125 MHz
     always #5 sclk = ~sclk;           // 100 MHz
 
     logic reg_wr = 0; logic [7:0] reg_addr = 0; logic [15:0] reg_wdata = 0; logic [31:0] reg_rdata;
-    logic tvalid, tlast, tready = 0; logic [31:0] tdata;
+    logic tvalid, tlast, tready = 0, two; logic [31:0] tdata, tdata_hi;
     logic pwm, active;
     logic [63:0] raw[4]; logic [7:0] ck[4];
     initial for (int g = 0; g < 4; g++) begin raw[g] = 0; ck[g] = 0; end
@@ -45,9 +45,9 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2, parameter DDR = 
         mreq_ready <= mem_en && !gap && (($urandom % 100) < 85);
     end
 
-    LaCore #(.NG(NG), .FIFO_AW(6), .BLK(16), .TIMEOUT(300), .DDR(DDR), .ABITS(ABITS), .SWIZZLE(0)) dut (
+    LaCore #(.NG(NG), .FIFO_AW(6), .BLK(16), .TIMEOUT(300), .DDR(DDR), .ABITS(ABITS), .SWIZZLE(0), .W2(W2)) dut (
         .i_uclk(uclk), .i_urst(urst), .i_reg_wr(reg_wr), .i_reg_addr(reg_addr), .i_reg_wdata(reg_wdata),
-        .o_reg_rdata(reg_rdata), .o_tvalid(tvalid), .o_tdata(tdata), .o_tlast(tlast), .i_tready(tready),
+        .o_reg_rdata(reg_rdata), .o_tvalid(tvalid), .o_tdata(tdata), .o_tdata_hi(tdata_hi), .o_two(two), .o_tlast(tlast), .i_tready(tready),
         .o_pwm(pwm), .o_active(active), .i_salive(1'b1),
         .i_sclk(sclk), .i_srst(srst), .i_raw(raw_p), .i_ck(ck_p),
         .i_dclk(dclk), .i_drst(drst), .i_mready(1'b1), .o_mreq_valid(mreq_valid), .i_mreq_ready(mreq_ready),
@@ -76,7 +76,7 @@ module la_core_test_body #(parameter RUN = 0, parameter NG = 2, parameter DDR = 
     initial void'($value$plusargs("dump=%s", dumpdir));
     logic [31:0] rxq[$];
     always @(posedge uclk) begin
-        if (tvalid && tready) rxq.push_back(tdata);
+        if (tvalid && tready) begin rxq.push_back(tdata); if (W2 && two) rxq.push_back(tdata_hi); end
         tready <= ($urandom % 100) < ready_pct;
     end
 

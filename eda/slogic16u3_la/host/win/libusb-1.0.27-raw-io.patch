@@ -1,0 +1,21 @@
+--- a/libusb/os/windows_winusb.c	2024-01-22 17:41:33.000000000 +0900
++++ b/libusb/os/windows_winusb.c	2026-12-31 19:53:32.858148804 +0900
+@@ -2722,6 +2722,18 @@
+ 			AUTO_CLEAR_STALL, sizeof(UCHAR), &policy))
+ 			usbi_dbg(HANDLE_CTX(dev_handle), "failed to enable AUTO_CLEAR_STALL for endpoint %02X", endpoint_address);
+ 
++		/* local patch: RAW_IO on the IN endpoints when LIBUSB_RAW_IO is set (requests go straight to the
++		   host controller and several stay queued there; lengths must be multiples of wMaxPacketSize) */
++		if ((endpoint_address & 0x80) && getenv("LIBUSB_RAW_IO")) {
++			ULONG maxsz = 0, len = sizeof(maxsz);
++			if (!WinUSBX[sub_api].SetPipePolicy(winusb_handle, endpoint_address, RAW_IO, sizeof(UCHAR), &policy))
++				fprintf(stderr, "libusb (patched): RAW_IO on %02X failed (%lu)\n", endpoint_address, GetLastError());
++			else if (WinUSBX[sub_api].GetPipePolicy && WinUSBX[sub_api].GetPipePolicy(winusb_handle, endpoint_address, MAXIMUM_TRANSFER_SIZE, &len, &maxsz))
++				fprintf(stderr, "libusb (patched): RAW_IO on %02X, MAXIMUM_TRANSFER_SIZE %lu\n", endpoint_address, maxsz);
++			else
++				fprintf(stderr, "libusb (patched): RAW_IO on %02X\n", endpoint_address);
++		}
++
+ 		if (sub_api == SUB_API_LIBUSBK) {
+ 			if (!WinUSBX[sub_api].SetPipePolicy(winusb_handle, endpoint_address,
+ 				ISO_ALWAYS_START_ASAP, sizeof(UCHAR), &policy))

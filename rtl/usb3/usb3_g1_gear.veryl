@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2027.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_g1_gear.veryl
+ * @brief Gen1 (5 Gb/s, 8b/10b) over a lane that always runs at 10 Gb/s
+ *        (usb3_dualphy.v W16 = 2): every Gen1 bit is two line bits.
+ *
+ * Usb3G1GearTx (pclk, 156.25 MHz): 40-bit words of Usb3PhyTx (four 10-bit
+ * symbols, bit 0 first) from an asynchronous FIFO (Usb3Afifo) written at
+ * 125 MHz (uclk, from the same reference as pclk: the rates match exactly,
+ * 5 Gb/s each) -> 32 Gen1 bits a clock -> 64 line bits, each bit twice.
+ * The reader starts once the FIFO has had a word for START clocks (the fill
+ * then stays where it is: it takes four words in five clocks) and never
+ * pauses; an empty FIFO then (o_underrun) sends zeros in place of the word.
+ *
+ * Usb3G1GearRx (the lane's receive clock): 64 line bits a clock (i_valid) ->
+ * one bit of each pair -> 32 Gen1 bits -> 40-bit words (o_valid four times in
+ * five) for Usb3PhyRx, which finds the symbol boundary on the comma. The
+ * pair boundary (the phase: pairs (2i, 2i+1) or (2i+1, 2i+2)) is the one
+ * with fewer words that have a transition inside a pair, counted over
+ * windows of 256 words; it moves only for a clear majority.
+ */
+module Usb3G1GearTx #(
+    param START: u32 = 8,
+) (
+    i_clk     : input  clock    ,
+    i_rst     : input  reset    ,
+    i_rv      : input  logic    , // Usb3Afifo read side: {drive, 40 bits}
+    i_rdata   : input  logic<41>,
+    o_ready   : output logic    ,
+    o_txdata  : output logic<64>, // line bits, bit 0 first
+    o_drive   : output logic    ,
+    o_underrun: output logic    , // one clock
+) {
+    var run  : logic    ;
+    var wcnt : logic<4> ;
+    var bits  : logic<72>; // Gen1 bits not yet sent, bit 0 next
+    var cnt  : logic<4> ; // bits in bits / 8 (5 = 40 .. 8 = 64 after a load; 4 without one)
+    var drive: logic    ;
+    var txd  : logic<64>;
+    var und  : logic    ;
+    assign o_txdata   = txd;
+    assign o_drive    = drive;
+    assign o_underrun = und;
+
+    // the bits left after this clock's 32, and whether a word is loaded behind them
+    // (cnt: 5 / 6 / 7 / 8 = 40..64 bits, 4 = 32: after the 32 sent, 8 / 16 / 24 / 32 / 0 remain)
+    let rem : logic<4> = cnt - 4'd4; // 8-bit units left: 1..4, or 0
+    let take: logic    = run && rem != 4'd4;
+    assign o_ready = take || (!run && wcnt == START as 4 && i_rv);
+    let word: logic<40> = if i_rv ? i_rdata[39:0] : 40'd0;
+
+    var txd_n: logic<64>;
+    always_comb {
+        for i in 0..32 {
+            txd_n[2 * i]     = bits[i];
+            txd_n[2 * i + 1] = bits[i];
+        }
+    }
+
+    always_ff {
+        if_reset {
+            run   = 0;
+            wcnt  = 0;
+            bits   = 0;
+            cnt   = 0;
+            drive = 0;
+            txd   = 0;
+            und   = 0;
+        } else {
+            und = 0;
+            if !run {
+                txd   = 0;
+                drive = 0;
+                if !i_rv {
+                    wcnt = 0;
+                } else if wcnt != START as 4 {
+                    wcnt += 1;
+                } else {
+                    // first word: 40 bits in, nothing sent yet
+                    run   = 1;
+                    bits   = {32'd0, i_rdata[39:0]};
+                    cnt   = 4'd5;
+                    drive = i_rdata[40];
+                }
+            } else {
+                txd = txd_n;
+                if take {
+                    und = !i_rv;
+                    if i_rv {
+                        drive = i_rdata[40];
+                    }
+                    case rem {
+                        4'd0   : bits = {32'd0, word};
+                        4'd1   : bits = {24'd0, word, bits[39:32]};
+                        4'd2   : bits = {16'd0, word, bits[47:32]};
+                        default: bits = {8'd0, word, bits[55:32]};
+                    }
+                    cnt = rem + 4'd5;
+                } else {
+                    bits = {32'd0, bits[63:32]};
+                    cnt = 4'd4;
+                }
+            }
+        }
+    }
+}
+
+module Usb3G1GearRx #(
+    param WIN   : u32 = 256,
+    param MARGIN: u32 = 32 ,
+) (
+    i_clk  : input  clock    ,
+    i_rst  : input  reset    ,
+    i_data : input  logic<64>, // line bits, bit 0 first
+    i_valid: input  logic    ,
+    o_data : output logic<40>, // Gen1 bits, bit 0 first
+    o_valid: output logic    ,
+    o_phase: output logic    ,
+) {
+    // ---- stage 1: transitions inside the pairs of either phase, the words registered (the bit of each pair
+    // that stage 2 takes: selected here with the phase stage 2 will have, phase_n)
+    var s1 : logic<32>;
+    var v1 : logic    ;
+    var e0 : logic    ; // a transition inside a pair (2i, 2i+1)
+    var e1 : logic    ; // inside a pair (2i+1, 2i+2)
+    var x0 : logic<32>;
+    var x1 : logic<31>;
+    always_comb {
+        for i in 0..32 {
+            x0[i] = i_data[2 * i] ^ i_data[2 * i + 1];
+        }
+        for i in 0..31 {
+            x1[i] = i_data[2 * i + 1] ^ i_data[2 * i + 2];
+        }
+    }
+    // ---- phase decision
+    var phase  : logic    ;
+    var phase_n: logic    ; // phase after this clock
+    var nwin   : logic<9> ;
+    var c0     : logic<10>;
+    var c1     : logic<10>;
+    var c0_n   : logic<10>; // c0 / c1 after this clock
+    var c1_n   : logic<10>;
+    var lt0    : logic    ; // c0 + MARGIN < c1 / c1 + MARGIN < c0, registered from c0_n / c1_n (the same as from c0 / c1)
+    var lt1    : logic    ;
+    assign o_phase = phase;
+    always_comb {
+        c0_n = c0;
+        c1_n = c1;
+        if v1 {
+            if nwin == (WIN - 1) as 9 {
+                c0_n = 0;
+                c1_n = 0;
+            } else {
+                c0_n = c0 + {9'd0, e0};
+                c1_n = c1 + {9'd0, e1};
+            }
+        }
+        phase_n = phase;
+        if v1 && nwin == (WIN - 1) as 9 {
+            if lt0 {
+                phase_n = 0;
+            } else if lt1 {
+                phase_n = 1;
+            }
+        }
+    }
+    // ---- stage 2: one bit of each pair, 32 -> 40
+    var sel  : logic<32>;
+    var bits  : logic<72>;
+    var cnt  : logic<3> ; // bits in bits / 8: 0, 1 (8), 2, 3, 4 (32)
+    var odata: logic<40>;
+    var ovld : logic    ;
+    assign o_data  = odata;
+    assign o_valid = ovld;
+    assign sel = s1;
+    // bits with the new 32 bits above the cnt * 8 held
+    var nb: logic<72>;
+    always_comb {
+        case cnt {
+            3'd0   : nb = {40'd0, sel};
+            3'd1   : nb = {32'd0, sel, bits[7:0]};
+            3'd2   : nb = {24'd0, sel, bits[15:0]};
+            3'd3   : nb = {16'd0, sel, bits[23:0]};
+            default: nb = {8'd0, sel, bits[31:0]};
+        }
+    }
+
+    always_ff {
+        if_reset {
+            s1    = 0;
+            v1    = 0;
+            e0    = 0;
+            e1    = 0;
+            phase = 0;
+            nwin  = 0;
+            c0    = 0;
+            c1    = 0;
+            lt0   = 0;
+            lt1   = 0;
+            bits   = 0;
+            cnt   = 0;
+            odata = 0;
+            ovld  = 0;
+        } else {
+            for i in 0..32 {
+                s1[i] = if phase_n ? i_data[2 * i + 1] : i_data[2 * i];
+            }
+            v1 = i_valid;
+            e0 = i_valid && x0 != 0;
+            e1 = i_valid && x1 != 0;
+
+            phase = phase_n;
+            c0    = c0_n;
+            c1    = c1_n;
+            lt0   = c0_n + MARGIN as 10 <: c1_n;
+            lt1   = c1_n + MARGIN as 10 <: c0_n;
+            if v1 {
+                if nwin == (WIN - 1) as 9 {
+                    nwin = 0;
+                } else {
+                    nwin += 1;
+                }
+            }
+
+            ovld = 0;
+            if v1 {
+                if cnt == 3'd0 {
+                    bits = nb;
+                    cnt = 3'd4;
+                } else {
+                    // cnt * 8 + 32 >= 40: a word out, cnt * 8 - 8 bits stay
+                    odata = nb[39:0];
+                    ovld  = 1;
+                    bits   = {40'd0, nb[71:40]};
+                    cnt   = cnt - 3'd1;
+                }
+            }
+        }
+    }
+}

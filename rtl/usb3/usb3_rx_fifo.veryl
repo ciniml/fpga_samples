@@ -20,6 +20,7 @@
  */
 module Usb3RxFifo #(
     param GAP_FLUSH: u32 = 6, // clocks without a PHY word before the window advances anyway
+    param CLS_LATE : bit = 0, // 1: i_cls is not used: the class bits of a word are worked out from its copies as it moves from the top word of the window to the next (no class registers for the top word; the same o_cls)
 ) (
     i_clk  : input  clock     ,
     i_rst  : input  reset     ,
@@ -28,7 +29,7 @@ module Usb3RxFifo #(
     i_raw  : input  logic<32> ,
     i_desc : input  logic<32> ,
     i_k    : input  logic<4>  ,
-    i_cls  : input  logic<32> , // symbol class bits (usb3_pkg::sym_class) per symbol
+    i_cls  : input  logic<32> , // symbol class bits (usb3_pkg::sym_class) per symbol (not with CLS_LATE)
     o_raw  : output logic<192>, // window symbol j = [j*8 +: 8], j = 0 oldest
     o_desc : output logic<192>,
     o_k    : output logic<24> ,
@@ -36,7 +37,20 @@ module Usb3RxFifo #(
     o_fill : output logic<5>  , // valid symbols at the top of the window (saturates at 24)
     o_adv  : output logic     , // the window shifts at the end of this clock
 ) {
+    import usb3_pkg::*;
+
     const N: u32 = 24;
+
+    // CLS_LATE: the class bits of the top word (zero for a word of zeros shifted in by a gap or the reset)
+    var top_z  : logic     ; // the top word is such a zero word
+    var top_cls: logic<32> ;
+    var cls_r  : logic<192>; // the class registers (the top word's unused with CLS_LATE)
+    always_comb {
+        for i in 0..4 {
+            top_cls[i * 8+:8] = if top_z ? 8'h00 : sym_class(o_k[20 + i], o_raw[160 + i * 8+:8], o_desc[160 + i * 8+:8]);
+        }
+    }
+    assign o_cls = if CLS_LATE ? {top_cls, cls_r[159:0]} : cls_r;
 
     var fill: logic<5>;
     assign o_fill = fill;
@@ -50,22 +64,24 @@ module Usb3RxFifo #(
             o_raw  = 0;
             o_desc = 0;
             o_k    = 0;
-            o_cls  = 0;
+            cls_r  = 0;
+            top_z  = 1;
         } else if i_flush {
             fill = 0;
             gap  = 0;
         } else if o_adv {
             gap = if i_valid ? 0 : gap;
+            top_z = !i_valid;
             if i_valid {
                 o_raw  = {i_raw, o_raw[191:32]};
                 o_desc = {i_desc, o_desc[191:32]};
                 o_k    = {i_k, o_k[23:4]};
-                o_cls  = {i_cls, o_cls[191:32]};
+                cls_r  = {(if CLS_LATE ? 32'h0 : i_cls), (if CLS_LATE ? top_cls : cls_r[191:160]), cls_r[159:32]};
             } else {
                 o_raw  = {32'h0, o_raw[191:32]};
                 o_desc = {32'h0, o_desc[191:32]};
                 o_k    = {4'h0, o_k[23:4]};
-                o_cls  = {32'h0, o_cls[191:32]};
+                cls_r  = {32'h0, (if CLS_LATE ? top_cls : cls_r[191:160]), cls_r[159:32]};
             }
             if fill <= (N - 4) as 5 {
                 fill = fill + 4;
