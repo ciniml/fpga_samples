@@ -79,6 +79,7 @@ module Usb3Top #(
     o_dbg_link   : output logic<8>, // Usb3Link o_dbg (live): {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt}
     o_dbg_rec    : output logic<4>, // Usb3Link o_dbg_rec: its go_recovery cause (one clock)
     o_dbg_rx     : output logic<2>, // one clock each: [1] LBAD received, [0] a header packet with a bad CRC received
+    o_dbg_cred   : output logic<3>, // Usb3Link o_dbg_cred (live): the partner's header buffer credits held
 ) {
     import usb3_pkg::*;
 
@@ -313,6 +314,7 @@ module Usb3Top #(
         o_force_pm     : _                    ,
         o_dbg          : o_dbg_link           ,
         o_dbg_rec      : o_dbg_rec            ,
+        o_dbg_cred     : o_dbg_cred           ,
     );
     assign o_dbg_rx = {lc_valid && lc_word == 11'h180, hp_valid && !hp_crc_ok};
 

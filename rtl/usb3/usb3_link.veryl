@@ -29,14 +29,14 @@ module Usb3Link #(
     i_rst: input reset,
 
     // LTSSM
-    i_in_u0        : input  logic,
-    i_u0_entry     : input  logic,
-    i_from_recovery: input  logic,
+    i_in_u0        : input  logic   ,
+    i_u0_entry     : input  logic   ,
+    i_from_recovery: input  logic   ,
     i_no_credit_tmo: input  logic<2>, // diagnostics: [0] a CREDIT_HP_TIMER timeout does not start Recovery, [1] Type 1 headers sent without Type 1 credits
-    o_go_recovery  : output logic,
-    o_go_u3        : output logic,
-    o_go_inactive  : output logic,
-    o_go_disabled  : output logic,
+    o_go_recovery  : output logic   ,
+    o_go_u3        : output logic   ,
+    o_go_inactive  : output logic   ,
+    o_go_disabled  : output logic   ,
 
     // receive parser
     i_lc_valid : input logic    ,
@@ -73,6 +73,7 @@ module Usb3Link #(
     o_configured: output logic   , // Port Configuration done
     o_force_pm  : output logic   , // Set Link Function: Force_LinkPM_Accept
     o_dbg       : output logic<8>, // live link state: {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt}
+    o_dbg_cred  : output logic<3>, // live: the partner's Type 1 header buffer credits we hold
     o_dbg_rec   : output logic<4>, // with go_recovery (one clock): 1 U0 1 ms idle, 2 PENDING_HP timeout, 3 CREDIT_HP timeout, 4 LGOOD order, 5 LCRD2 order, 6 LCRD1 order, 7 three bad headers, 8 header sequence
 ) {
     import usb3_pkg::*;
@@ -261,6 +262,7 @@ module Usb3Link #(
     assign o_configured  = configured;
     assign o_force_pm    = force_pm;
     assign o_dbg         = {cred2_rx, cred_rx, adv_rx, pending_on, retry, txb_cnt};
+    assign o_dbg_cred    = remote_credit;
     assign o_tx_hp_idle  = txb_cnt == 0 && !i_tx_hp_valid && lmp_req == 0;
 
     // ---------------------------------------------------------------- transmit side
@@ -268,7 +270,7 @@ module Usb3Link #(
     // and credits remain. New requests are queued into the Tx buffer first.
     var can_send: logic;
     var next_t2 : logic; // the entry offered next is a Type 2 packet (Gen2 asynchronous DP)
-    assign next_t2  = GEN2 && txb_t2[txb_next];
+    assign next_t2 = GEN2 && txb_t2[txb_next];
     // (adv_done: a Windows xHC never released the Rx buffer of a Port Capability LMP sent while its
     // own LCRD2_x advertisement was still going out, nor any Type 1 buffer behind it)
     assign can_send = in_u0 && adv_rx && cred_rx && (!GEN2 || cred2_rx) && adv_done
@@ -379,7 +381,7 @@ module Usb3Link #(
             force_pm       = 0;
             lmp_req        = 0;
             go_recovery    = 0;
-            rec_why       = 0;
+            rec_why        = 0;
             go_inactive    = 0;
             go_disabled    = 0;
             push_a         = 0;
@@ -584,6 +586,8 @@ module Usb3Link #(
                     if !GEN2 && !i_no_credit_tmo[0] {
                         go_recovery = 1;
                         rec_why     = 4'd3;
+                    } else if !GEN2 {
+                        rec_why = 4'd9; // (diagnostics: a Type 1 CREDIT_HP timeout ignored, no go_recovery)
                     }
                 }
                 if credit2_on && credit2_us >= 5000 {

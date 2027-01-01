@@ -673,6 +673,7 @@ module top (
     // pclk is 125 MHz at 5 Gb/s and 156.25 MHz at 10 Gb/s (the PHY switches it; each core has its own rate)
     wire [3:0] g2_rec_why;   // the Gen2 link's go_recovery cause (one clock)
     wire [4:0] g1x_state; wire g1x_in_u0, g1x_configured;   // G1_UCLK: the Gen1 core's (uclk)
+    wire [15:0] g1x_dbg2;  // its credit wait diagnostics (Usb3DualG1 o_dbg2)
     wire [31:0] g1x_dbg;   // its Recovery diagnostics (Usb3DualG1 o_dbg; read quasi-statically in the status word)
     wire g1x_rd; wire [12:0] g1x_addr; wire [31:0] g1x_data;  // its EP1 IN / descriptor reads (Usb3Device's second port)
     wire [11:0] g2_dbg_txlc; // the Gen2 link's transmitted link commands {valid, word}
@@ -727,7 +728,7 @@ module top (
         .o_tx_data(g1_i[31:0]), .o_tx_k(g1_i[35:32]), .o_tx_elecidle(g1_i[36]), .o_tx_detectrx(g1_i[37]), .o_power_down(g1_i[39:38]),
         .o_rx_polarity(g1_i[40]), .o_rx_termination(),
         .i_rx_data(g1_o[31:0]), .i_rx_k(g1_o[35:32]), .i_rx_valid(g1_o[36]), .i_rx_status(g1_o[39:37]), .i_rx_elecidle(g1_o[40]), .i_phy_status(g1_o[41]),
-        .o_state(g1x_state), .o_in_u0(g1x_in_u0), .o_configured(g1x_configured), .o_dbg(g1x_dbg),
+        .o_state(g1x_state), .o_in_u0(g1x_in_u0), .o_configured(g1x_configured), .o_dbg(g1x_dbg), .o_dbg2(g1x_dbg2),
         .i_c_rx_hp_valid(c_rx_hp_valid), .i_c_rx_hp_hdr(c_rx_hp_hdr), .i_c_dpp_start(c_dpp_start), .i_c_dpp_valid(c_dpp_valid), .i_c_dpp_data(c_dpp_data),
         .i_c_dpp_be(c_dpp_be), .i_c_dpp_end(c_dpp_end), .i_c_dpp_err(c_dpp_err), .i_c_hot_reset(c_hot_reset), .i_c_warm_reset(c_warm_reset), .i_c_in_u0(c_in_u0),
         .i_c_tx_hp_ready(c_tx_hp_ready), .o_c_tx_hp_valid(c_tx_hp_valid),
@@ -745,7 +746,7 @@ module top (
         .o_dpp_be(dpp_be), .o_dpp_end(dpp_end), .o_dpp_err(dpp_err), .o_hot_reset(hot_reset), .o_warm_reset(warm_reset), .o_in_u0(in_u0),
         .i_tx_hp_valid(tx_hp_valid), .i_tx_hp_hdr(tx_hp_hdr), .i_tx_dpp(tx_dpp), .i_tx_dpp_len(tx_dpp_len), .i_tx_dpp_base(tx_dpp_base),
         .o_tx_hp_ready(tx_hp_ready));
-    assign g1_i = 41'd0; assign g1x_state = 5'd0; assign g1x_in_u0 = 1'b0; assign g1x_configured = 1'b0; assign g1x_dbg = 32'd0;
+    assign g1_i = 41'd0; assign g1x_state = 5'd0; assign g1x_in_u0 = 1'b0; assign g1x_configured = 1'b0; assign g1x_dbg = 32'd0; assign g1x_dbg2 = 16'd0;
     assign g1x_rd = 1'b0; assign g1x_addr = 13'd0;
 `endif
 `else
@@ -1156,10 +1157,12 @@ module top (
     // state trace go; usb3_status.py shows zeros for the rest). [351:320]: the Gen1 Recovery counters (G1_UCLK, Gen1 on)
 `ifdef G1_UCLK
     wire [31:0] nd_g1 = g2_gen1 ? g1x_dbg : 32'd0;
+    wire [15:0] nd_g1b = g2_gen1 ? g1x_dbg2 : 16'd0;
 `else
     wire [31:0] nd_g1 = 32'd0;
+    wire [15:0] nd_g1b = 16'd0;
 `endif
-    wire [307:0] snap = {nd_g1, 80'd0, 32'd0, 96'd0,                  // [351:112]
+    wire [307:0] snap = {nd_g1, 80'd0, 32'd0, 32'd0, 16'd0, nd_g1b, 32'd0,   // [351:112] ([175:160]: the Gen1 credit wait diagnostics)
         2'd0, g2_diag, 10'd0,                                   // [111:96]
         8'd0, 1'b0, dev_address, 8'd0, 8'd0,                    // [95:64]
         3'd0, ltssm_state, 8'd0,                                // [63:48]
@@ -1196,6 +1199,8 @@ module top (
         c_rdvld, c_ready, cnt_physt, c_rden, c_wren, fd_det, fd_resp, fd_att,       // [207:112] (detect test: detected / answers / attempts in reset / hp / u0)
 `elsif UPAR_DIAG
         c_rdvld, c_ready, cnt_physt, c_rden, c_wren, cnt_reset, cnt_hp, cnt_u0, // [207:112] (upar diag in lfps / dpp_err)
+`elsif G1_UCLK
+        cnt_lfps, cnt_physt, g2_gen1 ? g1x_dbg2 : cnt_dpp_err, cnt_reset, cnt_hp, cnt_u0, // [207:112] (G1_UCLK, Gen1 on: [175:160] its credit wait diagnostics)
 `else
         cnt_lfps, cnt_physt, cnt_dpp_err, cnt_reset, cnt_hp, cnt_u0, // [207:112]
 `endif

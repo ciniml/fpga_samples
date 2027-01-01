@@ -52,6 +52,9 @@ module Usb3DualG1 #(
     //  or LFPS), [15:12] the last go_recovery cause (Usb3Link o_dbg_rec), [11:8] Recovery -> SS.Inactive (timeouts),
     //  [7:4] LBAD received, [3:0] header packets received with a bad CRC}
     o_dbg: output logic<32>,
+    // {[15:8] CREDIT_HP timeouts ignored (NO_CREDIT_TMO, saturating), [7:5] credits held (live), [4:0] Usb3Link live
+    //  {pending_on, retry, txb_cnt[2:0]}}
+    o_dbg2: output logic<16>,
 
     // the Gen2 core's protocol interface (Usb3ProtoCdc's device side)
     i_c_rx_hp_valid: input  logic    ,
@@ -119,6 +122,9 @@ module Usb3DualG1 #(
     var g_warm_reset : logic    ;
     var g_in_u0      : logic    ;
     var g_rec        : logic<4> ;
+    var g_link       : logic<8> ;
+    var g_cred       : logic<3> ;
+    var c_ctmo       : logic<8> ;
     var g_rx_ev      : logic<2> ;
     inst u_g1: Usb3Top #(
         CLK_HZ    : CLK_HZ    ,
@@ -169,7 +175,8 @@ module Usb3DualG1 #(
         o_hot_reset     : g_hot_reset         ,
         o_warm_reset    : g_warm_reset        ,
         o_configured                          ,
-        o_dbg_link      : _                   ,
+        o_dbg_link      : g_link              ,
+        o_dbg_cred      : g_cred              ,
         o_dbg_rec       : g_rec               ,
         o_dbg_rx        : g_rx_ev             ,
     );
@@ -184,7 +191,8 @@ module Usb3DualG1 #(
     var c_lbad  : logic<4>;
     var c_crc   : logic<4>;
     var last_rec: logic<4>;
-    assign o_dbg = {c_own, c_host, last_rec, c_inact, c_lbad, c_crc};
+    assign o_dbg  = {c_own, c_host, last_rec, c_inact, c_lbad, c_crc};
+    assign o_dbg2 = {c_ctmo, g_cred, g_link[4:0]};
     always_ff {
         if_reset {
             st_q     = 0;
@@ -195,6 +203,7 @@ module Usb3DualG1 #(
             c_lbad   = 0;
             c_crc    = 0;
             last_rec = 0;
+            c_ctmo   = 0;
         } else if !sel {
             st_q     = 0;
             own      = 31;
@@ -204,9 +213,14 @@ module Usb3DualG1 #(
             c_lbad   = 0;
             c_crc    = 0;
             last_rec = 0;
+            c_ctmo   = 0;
         } else {
             st_q = o_state;
-            if g_rec != 0 {
+            if g_rec == 4'd9 {
+                if c_ctmo != 8'hFF {
+                    c_ctmo += 1;
+                }
+            } else if g_rec != 0 {
                 own      = 0;
                 last_rec = g_rec;
             } else if own != 31 {
@@ -214,7 +228,7 @@ module Usb3DualG1 #(
             }
             // (Usb3Ltssm: U0 = 11, Inactive = 2, Recovery.Active / Config / Idle = 14 / 15 / 16)
             if st_q == 5'd11 && o_state == 5'd14 {
-                if own != 31 || g_rec != 0 {
+                if own != 31 || (g_rec != 0 && g_rec != 4'd9) {
                     if c_own != 8'hFF {
                         c_own += 1;
                     }

@@ -114,6 +114,9 @@ def main():
             print(f"gen1 recovery (G1_UCLK, t61+, since the hand-over): from_link={sat(b >> 24, 255)} from_host={sat(b >> 16 & 255, 255)}"
                   f" last_link_cause={b >> 12 & 15} (1 idle 1ms, 2 PENDING_HP, 3 CREDIT_HP, 4 LGOOD order, 5 LCRD2, 6 LCRD1, 7 3 bad hdrs, 8 hdr seq)"
                   f" to_Inactive={sat(b >> 8 & 15, 15)} LBAD_rx={sat(b >> 4 & 15, 15)} HP_crc_bad={sat(b & 15, 15)}")
+            c = s['dpp_err']   # t67+: the Gen1 core's credit wait diagnostics in place of the Gen2 link counters
+            print(f"gen1 credits (t67+): CREDIT_HP_timeouts_ignored={sat(c >> 8, 255)} credits_held={c >> 5 & 7}"
+                  f" pending_LGOOD={c >> 4 & 1} retry={c >> 3 & 1} tx_queue={c & 7}")
         print(f"dual g2 rx (since load): 10G_seen={b >> 16 & 1} locked_at_10G_seen={b >> 17 & 1} clocks_locked_at_10G={b & 0xFFFF}"
               f"{'+' if b & 0xFFFF == 0xFFFF else ''} PHY_RX_slips={b >> 24 & 0xFF} overruns={b >> 20 & 0xF}"
               f" pma_rx_lock={b >> 19 & 1} pma_lock_at_10G_seen={b >> 18 & 1}")
