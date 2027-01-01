@@ -111,7 +111,8 @@ if {$DUAL} {
 # G2ONLY=1 (with DUAL=1): no Gen1 core and no 8b/10b path in the PHY (a 10 Gb/s-only test build; a 5 Gb/s host does not connect)
 set G2ONLY [expr {$DUAL && [info exists ::env(G2ONLY)] && $::env(G2ONLY) eq "1"}]
 if {$G2ONLY} { append defs "`define G2_ONLY\n" }
-if {[info exists ::env(NO_TRACE)] && $::env(NO_TRACE) eq "1"} { append defs "`define NO_TRACE\n" }
+if {[info exists ::env(NO_DEBUG)] && $::env(NO_DEBUG) eq "1"} { append defs "`define NO_DEBUG\n`define NO_TRACE\n" } \
+elseif {[info exists ::env(NO_TRACE)] && $::env(NO_TRACE) eq "1"} { append defs "`define NO_TRACE\n" }
 # W16=1 (with DUAL=1): lane 3 at 16-bit width from configuration (5 Gb/s 16-bit x 1:2, 10 Gb/s 16-bit x 1:4, pclk 156.25 MHz
 # at both): the quad takes the rate / gear registers at run time but not the width (2026-12-25: with the 20-bit CSR the
 # 10 Gb/s words came as 20-bit x 1:4, 80 line bits per word). For now without the Gen1 path (G2ONLY).
@@ -126,6 +127,8 @@ if {$W16_10G} { append defs "`define OWNPHY_W16_10G\n" }
 # 5 Gb/s words at W16=2)
 set G1UCLK [expr {$W16_10G && !$G2ONLY && !([info exists ::env(G1_UCLK)] && $::env(G1_UCLK) eq "0")}]
 if {$G1UCLK} { append defs "`define G1_UCLK\n" }
+# the Gen2 PHY RX diagnostics (slip / overrun counters, header bit order): off in the product build (NO_DEBUG=1)
+set G2RXDIAG [expr {[info exists ::env(NO_DEBUG)] && $::env(NO_DEBUG) eq "1" ? 0 : 1}]
 if {[info exists ::env(G2_TRAIN_ALWAYS)] && $::env(G2_TRAIN_ALWAYS) eq "1"} { append defs "`define G2_TRAIN_ALWAYS\n" }
 if {[info exists ::env(G2_PHY_ONLY)] && $::env(G2_PHY_ONLY) eq "1"} { append defs "`define G2_PHY_ONLY\n" }
 if {[info exists ::env(FORCE_DET)] && $::env(FORCE_DET) eq "1"} { append defs "`define FORCE_DET\n" }
@@ -190,7 +193,7 @@ if {$OWNPHY} {
         # the dual-rate PHY in place of usb3_softphy, with the Gen2 bundle G2_i / G2_o through SerDes_Top
         # (G2_MAP as an instance parameter: usb3_dualphy.v is compiled before defines_gen.v)
         set g2map [expr {[info exists ::env(G2_MAP)] && $::env(G2_MAP) ne "" ? $::env(G2_MAP) : 0}]
-        if {[regsub {usb3_softphy #\(([^\n]*)\) USB3_0_PHY_Top_inst \(\n} $sv "usb3_dualphy #(\\1, .G2_MAP($g2map), .NO_G1($G2ONLY), .W16([expr {$W16_10G ? 2 : $W16}]), .G1_UCLK($G1UCLK)) USB3_0_PHY_Top_inst (\n    .G2_i(G2_i), .G2_o(G2_o), .G1_clk(G1_clk), .G1_sel(G1_sel), .G1_i(G1_i), .G1_o(G1_o),\n" sv] != 1} { error "DUAL: PHY instance" }
+        if {[regsub {usb3_softphy #\(([^\n]*)\) USB3_0_PHY_Top_inst \(\n} $sv "usb3_dualphy #(\\1, .G2_MAP($g2map), .NO_G1($G2ONLY), .W16([expr {$W16_10G ? 2 : $W16}]), .G1_UCLK($G1UCLK), .G2_RX_DIAG($G2RXDIAG)) USB3_0_PHY_Top_inst (\n    .G2_i(G2_i), .G2_o(G2_o), .G1_clk(G1_clk), .G1_sel(G1_sel), .G1_i(G1_i), .G1_o(G1_o),\n" sv] != 1} { error "DUAL: PHY instance" }
         if {[regsub {module SerDes_Top \(} $sv "module SerDes_Top (G2_i, G2_o, G1_clk, G1_sel, G1_i, G1_o, " sv] != 1} { error "DUAL: module header" }
         if {[regsub {\ninput USB3_0_PHY_Top_ref_clk;} $sv "\ninput \[75:0\] G2_i;\noutput \[101:0\] G2_o;\ninput G1_clk;\ninput G1_sel;\ninput \[40:0\] G1_i;\noutput \[41:0\] G1_o;\ninput USB3_0_PHY_Top_ref_clk;" sv] != 1} { error "DUAL: ports" }
         foreach f {usb3_g2_phy_tx usb3_g2_phy_rx usb3_g1_gear} { add_file -type verilog [file normalize ${RTL_DIR}/usb3/${f}.sv] }
@@ -321,7 +324,10 @@ if {$OWNPHY} {
         }
         # top.v debug: the trace mode (set over JTAG before an arm) and the status snapshot (every 1024 clocks)
         append sdc "set_multicycle_path -from \[get_regs {tmode_p*}\] -setup -end 2\nset_multicycle_path -from \[get_regs {tmode_p*}\] -hold -end 1\n"
-        append sdc "set_multicycle_path -to \[get_regs {snap*}\] -setup -end 2\nset_multicycle_path -to \[get_regs {snap*}\] -hold -end 1\n"
+        # (NO_DEBUG: no snapshot register)
+        if {!([info exists ::env(NO_DEBUG)] && $::env(NO_DEBUG) eq "1")} {
+            append sdc "set_multicycle_path -to \[get_regs {snap*}\] -setup -end 2\nset_multicycle_path -to \[get_regs {snap*}\] -hold -end 1\n"
+        }
         # the run-time diagnostics word (top.v diag_o, osc; set over JTAG while the link is down) into pclk
         append sdc "set_false_path -from \[get_regs {diag_o*}\] -to \[get_regs {diag_p0*}\]\n"
         # uclk: the protocol layer and the LA (125 MHz from the quad's 200 MHz reference), met by the link only

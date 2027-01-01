@@ -33,6 +33,7 @@ module usb3_dualphy #(
                             // change): the 64 line bits sit as eight bytes at [10g+7:10g] of the 80-bit words (the 8b/10b
                             // layout, [10g+9:10g+8] unused; 2026-12-25, raw words of the W16 builds), G2_i[72] gives the
                             // contiguous [63:0] instead
+    , parameter G2_RX_DIAG = 1 // 0 (NO_DEBUG product build): Usb3G2PhyRx without its diagnostics (slips / overruns 0, header bit order fixed)
     , parameter G1_UCLK = 0 // 1 (W16 = 2, with NO_G1 = 0): the Gen1 path in the protocol layer's clock G1_clk (125 MHz, Usb3DualG1):
                             // 8b/10b words of 40 bits at 125 MHz = 32 Gen1 bits at pclk, every bit twice on the 10 Gb/s line
                             // (Usb3G1GearTx / Usb3G1GearRx); the PIPE ports' Gen1 data path is then unused (G1_i / G1_o instead)
@@ -223,7 +224,7 @@ module usb3_dualphy #(
                      : g2_map1_r ? {serdes_rxdata_i[81:66], serdes_rxdata_i[59:44], serdes_rxdata_i[37:22], serdes_rxdata_i[15:0]}
                                  : serdes_rxdata_i[63:0];
     wire rxv2, locked2, rxst2; wire [63:0] rxd2; wire [3:0] rxsh2; wire [7:0] slips; wire [3:0] overruns;
-    Usb3G2PhyRx u_rx2 (.i_clk(rclk), .i_rst(r_g2rst), .i_rxdata(rxw2), .i_valid(serdes_rx_vld_i), .i_polarity(RxPolarity),
+    Usb3G2PhyRx #(.DIAG(G2_RX_DIAG)) u_rx2 (.i_clk(rclk), .i_rst(r_g2rst), .i_rxdata(rxw2), .i_valid(serdes_rx_vld_i), .i_polarity(RxPolarity),
         .i_hdr_rev(g2_hdr_rev), .o_valid(rxv2), .o_data(rxd2), .o_synchead(rxsh2), .o_start(rxst2), .o_locked(locked2),
         .o_slips(slips), .o_overruns(overruns));
     // raw (G2_i[73], a diagnostic): the SerDes words as they come (all 80 bits, every valid word, no block lock) take

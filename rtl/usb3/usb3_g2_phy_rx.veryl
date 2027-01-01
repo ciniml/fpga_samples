@@ -37,8 +37,12 @@
  *   good headers in a row = locked. Locked, headers within one bit of a
  *   valid one are corrected; 8 bad ones within 64 blocks = hunting again.
  * - With i_hdr_rev the header bits are taken in reverse order (diagnostic).
+ * - DIAG = 0 leaves the diagnostics out (about 100 LUTs and 12 registers):
+ *   i_hdr_rev is ignored, o_slips and o_overruns are 0.
  */
-module Usb3G2PhyRx (
+module Usb3G2PhyRx #(
+    param DIAG: bit = 1, // i_hdr_rev, o_slips, o_overruns
+) (
     i_clk     : input  clock    ,
     i_rst     : input  reset    ,
     i_rxdata  : input  logic<64>,
@@ -80,12 +84,10 @@ module Usb3G2PhyRx (
     var ad : logic<64>     ;
     var kd : logic<16 * KW>;
     var vd : logic         ;
-    #[sv("syn_preserve=1")]
-    var vd_k: logic<5>; // vd replicas, one per word of the kind window select (vd's fanout off the kp loop)
     // ---- stage 3: window and pointer
     var w : logic<256>    ;
     var kw: logic<64 * KW>;
-    var p : logic<7>      ; // 0..64
+    var p : logic<7>      ; // 0..64 (by construction: a read needs the room for it, rm16 / rm18)
     enum St: logic<2>       {
         Start,
         Second,
@@ -115,8 +117,8 @@ module Usb3G2PhyRx (
     assign o_synchead = osh;
     assign o_start    = ost;
     assign o_locked   = locked;
-    assign o_slips    = nphase;
-    assign o_overruns = novr;
+    assign o_slips    = if DIAG ? nphase : 8'd0;
+    assign o_overruns = if DIAG ? novr : 4'd0;
 
     // ---- kinds of the nibbles of ad1 (positions 0..15), with a as the next word
     function hdr_dist1 (
@@ -138,7 +140,7 @@ module Usb3G2PhyRx (
         nb = {a, ad1};
         for i in 0..16 {
             h = nb[i * 4+:4];
-            if rev_s2 {
+            if DIAG && rev_s2 {
                 h = {h[0], h[1], h[2], h[3]};
             }
             s0                = nb[i * 4 + 4+:8];
@@ -166,7 +168,6 @@ module Usb3G2PhyRx (
     var kp   : logic<KW> ; // kind at p
     var kv   : logic     ; // kp is known
     var rm16 : logic     ; // p + 16 <= nibbles present
-    var rm17 : logic     ;
     var rm18 : logic     ;
     var off  : logic<7>  ; // where the data of the word read this clock starts (p, or p + 1 at a block start)
     assign r_nib = {64'd0, ad, w};
@@ -176,11 +177,9 @@ module Usb3G2PhyRx (
     var pc  : logic<7>  [5];
     var ovc : logic     [5];
     var r16c: logic     [5];
-    var r17c: logic     [5];
     var r18c: logic     [5];
     always_comb {
         var rk1 : logic<144 * KW>;
-        var rk0 : logic<144 * KW>;
         var rg  : logic<48 * KW> ;
         var ix  : logic<6>       ;
         var ab  : logic<7>       ;
@@ -188,15 +187,21 @@ module Usb3G2PhyRx (
         var limn: logic<7>       ;
         var pn  : logic<8>       ;
         // (the word arriving next is left out: a position in it waits a clock, kv = 0; the read
-        // would wait for room there anyway)
+        // would wait for room there anyway. Without vd, positions 64.. hold kd all the same:
+        // they are not known then (kv = 0), and kp is not looked at with kv = 0.)
         rk1 = {448'd0, kd, kw}; // 448 = 64 * KW
-        rk0 = {560'd0, kw}; // 560 = 80 * KW
-        // the three words of kinds from word p[6:4] on (positions p + 0 .. p + 18 lie in them)
+        // the three words of kinds from word p[6:4] on (positions p + 0 .. p + 18 lie in them).
+        // p is at most 64: word 4 is only p = 64, whose candidates reach positions 64 and 72
+        // (80.. are not known yet).
         rg = 0;
-        for j in 0..5 {
+        for j in 0..4 {
             if p[6:4] == j {
-                rg = if vd_k[j] ? rk1[j * 16 * KW+:48 * KW] : rk0[j * 16 * KW+:48 * KW];
+                rg = rk1[j * 16 * KW+:48 * KW];
             }
+        }
+        if p[6:4] == 4 {
+            rg[0+:KW]      = kd[0+:KW];
+            rg[8 * KW+:KW] = kd[8 * KW+:KW];
         }
         top  = if vd ? 7'd80 : 7'd64;
         limn = if va ? 7'd80 : 7'd64;
@@ -210,12 +215,30 @@ module Usb3G2PhyRx (
                     kc[i] = rg[j * KW+:KW];
                 }
             }
+            // waiting (0 nibbles) keeps the kind at p: it is kp when known; unknown, p is 64
+            // (a position not yet known is at or above the top, 64 / 80, and p never passes
+            // 64), whose kind is kd's first once vd brings it in
+            if i == 0 {
+                kc[i] = if kv ? kp : kd[0+:KW];
+            }
+            // only the kind bits the next state looks at: 8 nibbles (the end of a SKP OS) go to
+            // Start, 18 (a slip) to Second, which only takes the header correction for e_sh
+            if i == 1 {
+                kc[i][K_E0] = 0;
+                kc[i][K_E8] = 0;
+            }
+            if i == 4 {
+                kc[i][K_HX] = 0;
+                kc[i][K_SS] = 0;
+                kc[i][K_SL] = 0;
+                kc[i][K_E0] = 0;
+                kc[i][K_E8] = 0;
+            }
             kvc[i]  = ab <: top;
             ovc[i]  = vd && ab <: 16;
             pc[i]   = ab - (if vd ? 7'd16 : 7'd0);
             pn      = {1'b0, pc[i]};
             r16c[i] = pn + 16 <= {1'b0, limn};
-            r17c[i] = pn + 17 <= {1'b0, limn};
             r18c[i] = pn + 18 <= {1'b0, limn};
         }
     }
@@ -295,6 +318,7 @@ module Usb3G2PhyRx (
     var pr_r: logic<128>;
     var pn_r: logic<4>  ;
     var dsel: logic<64> ;
+    var psh : logic<128>;
     always_comb {
         pr = 0;
         for j in 0..5 {
@@ -302,12 +326,9 @@ module Usb3G2PhyRx (
                 pr = r_nib[j * 64+:128];
             }
         }
-        dsel = 0;
-        for j in 0..16 {
-            if pn_r == j {
-                dsel = pr_r[j * 4+:64];
-            }
-        }
+        // (a shift: log stages share their partial results, a 16-way mux per bit does not)
+        psh  = pr_r >> {pn_r, 2'b00};
+        dsel = psh[63:0];
     }
 
     var sh: logic<128>;
@@ -345,14 +366,12 @@ module Usb3G2PhyRx (
             ad     = 0;
             kd     = 0;
             vd     = 0;
-            vd_k   = 0;
             w      = 0;
             kw     = 0;
             p      = 64;
             kp     = 0;
             kv     = 0;
             rm16   = 0;
-            rm17   = 0;
             rm18   = 0;
             off    = 64;
             st     = St::Start;
@@ -382,8 +401,7 @@ module Usb3G2PhyRx (
                 a    = sh[63:0];
             }
             // stage 2
-            vd   = va;
-            vd_k = {va repeat 5};
+            vd = va;
             if va {
                 ad  = ad1;
                 kd  = kn;
@@ -408,7 +426,6 @@ module Usb3G2PhyRx (
                 kp   = kc[cs];
                 kv   = kvc[cs];
                 rm16 = r16c[cs];
-                rm17 = r17c[cs];
                 rm18 = r18c[cs];
                 off  = pc[cs] + (if ns == St::Start ? 7'd1 : 7'd0);
                 st   = ns;

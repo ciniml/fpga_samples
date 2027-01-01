@@ -1151,6 +1151,20 @@ module top (
         end
     end
 `endif
+`ifdef NO_DEBUG
+    // NO_DEBUG=1 (product build): only the basic fields, unregistered (quasi-static; the counters, the snapshot and the
+    // state trace go; usb3_status.py shows zeros for the rest). [351:320]: the Gen1 Recovery counters (G1_UCLK, Gen1 on)
+`ifdef G1_UCLK
+    wire [31:0] nd_g1 = g2_gen1 ? g1x_dbg : 32'd0;
+`else
+    wire [31:0] nd_g1 = 32'd0;
+`endif
+    wire [307:0] snap = {nd_g1, 80'd0, 32'd0, 96'd0,                  // [351:112]
+        2'd0, g2_diag, 10'd0,                                   // [111:96]
+        8'd0, 1'b0, dev_address, 8'd0, 8'd0,                    // [95:64]
+        3'd0, ltssm_state, 8'd0,                                // [63:48]
+        dev_configured, link_configured, in_u0, prst};          // [47:44]
+`else
     reg [307:0] snap = 308'd0;
     wire [307:0] live = {
 `ifdef SSC_MON
@@ -1204,6 +1218,7 @@ module top (
         dbg_lane_stat[5], power_down, tx_elecidle, tx_detectrx, rx_termination, rx_polarity, rx_valid, // [55:48]
         dev_configured, link_configured, in_u0, prst};          // [47:44]
     always @(posedge pclk) begin snap_div <= snap_div + 10'd1; if (&snap_div) snap <= live; end
+`endif
 
     // pclk frequency: pclk / 16 edges per 2^22 osc cycles
     reg [3:0] pdiv = 4'd0 /* synthesis syn_preserve=1 */;
@@ -1256,6 +1271,8 @@ module top (
     // [399:384] COM count, [415:400] decode errors, [431:416] disparity errors (pclk, sampled as is)
 `ifdef LFPS_DIAG
     wire [431:0] cap = {ed_a5, ed_a0, ed_vld, up, snap, pf, pads_s, phy_resetn, ref_lock, 16'h5B31};
+`elsif NO_DEBUG
+    wire [431:0] cap = {48'd0, up, snap, pf, pads_s, phy_resetn, ref_lock, 16'h5B31};
 `else
     wire [431:0] cap = {cnt_disp, cnt_dec, cnt_com, up, snap, pf, pads_s, phy_resetn, ref_lock, 16'h5B31};
 `endif
@@ -1556,8 +1573,12 @@ module top (
 `ifdef HOST_MODE
                           tidx[9:3] == 7'h7E ? h_status : tidx[9] && !(&tidx[9:7]) ? {57'd0, hb_odd, hb_even} :   // 0x7F0 host status, 0x600..0x77F buffer word pairs
 `endif
+`ifdef NO_DEBUG
+                          &tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : 121'd0) : 121'd0;   // (NO_DEBUG: the register channel only)
+`else
                           &tidx[9:7] ? {80'd0, xdone_cnt, xtimeout_o, xrdata_o} : hlog[tidx[6:0]]) :
               tsel     ? {45'd0, 3'd0, txe[69], txe[68], txe[67:64], 1'b0, txe[69], txe[68], txe[63:0]} : {45'd0, tbuf[tidx[9:0]]};   // static once full
+`endif
         tq_idx <= tidx;
     end
     // ER2 (192 bits): [15:0] magic 0x5B33, [16] triggered, [17] full, [27:18] trace write pointer,
@@ -1575,6 +1596,9 @@ module top (
 
     // ---------------------------------------------------------------- UART status line once per second
     // "U3 st=<ltssm> max=<st_max> u0=<cnt_u0> hp=<cnt_hp> rst=<cnt_reset> cfg=<link,dev>\r\n"
+`ifdef NO_DEBUG
+    assign uart_tx = 1'b1;   // (NO_DEBUG: no UART status line)
+`else
     wire tx_ready;
     reg  utx_valid = 0;
     reg  [7:0] utx_data = 0;
@@ -1615,5 +1639,6 @@ module top (
             mpos <= 0;
         end
     end
+`endif
 endmodule
 `default_nettype wire

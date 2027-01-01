@@ -87,9 +87,13 @@ G2ONLY ?=
 DDR_BIST ?=
 # NO_TRACE=1: without the packet trace / header log (usb3_trace.py; ER2 status and DRP access stay) - area for the Gen1-included DUAL build
 NO_TRACE ?=
+# NO_DEBUG=1 (implies NO_TRACE): product build - the ER1 status keeps only its basic fields (state, configured, address,
+# rate flags, the Gen1 Recovery counters, pclk, uptime), no counters / snapshot / state trace / UART line; the ER2
+# writes (usb3_drp.py --diag, the register channel) stay
+NO_DEBUG ?=
 # W16=1 (with DUAL=1): lane 3 at 16-bit width from configuration (project.tcl)
 W16 ?=
-export DDR_BIST NO_TRACE DUAL G2ONLY W16 G2_LFPS_BYPASS G2_RXDET_ASSUME_US G2_MAP G2_HDR_REV DUAL_NS
+export DDR_BIST NO_TRACE NO_DEBUG DUAL G2ONLY W16 G2_LFPS_BYPASS G2_RXDET_ASSUME_US G2_MAP G2_HDR_REV DUAL_NS
 # HOST=1: downstream (host) port on the Gen1 PHY: Usb3Top DOWNSTREAM + Usb3Host driven over JTAG (host/usb3_hostctl.py); use with LANE=3 (port 1P)
 HOST ?=
 export HOST
@@ -115,7 +119,7 @@ ROUTE_OPT ?=
 PNR_EXTRA ?=
 TAG ?=
 export PLACE_OPT ROUTE_OPT PNR_EXTRA
-BUILD_SUFFIX := $(if $(filter 1,$(LA)),_la$(LA_TIMEOUT)$(if $(filter 1,$(LA_DDR)),_ddr))$(if $(filter 1,$(GPIO_REF)),_gref$(GPIO_SEL))$(if $(DRV_PINS),_drv$(DRV_PINS))$(if $(filter 1,$(SSC_MON)),_ssc)$(if $(filter 1,$(CLK_HUNT)),_hunt)$(if $(filter 1,$(FMEAS)),_fm)$(if $(FFE),_ffe$(FFE))$(if $(REF_MHZ),_ref$(REF_MHZ))$(if $(filter 1,$(TX_INV)),_txi)$(if $(filter 1,$(DDR_HIGH)),_dh)$(if $(P9_DIFF),_p9d)$(if $(filter 1,$(P9_MON)),_p9m)$(if $(REFMON),_rm$(REFMON))$(if $(filter 1,$(DBG_PINS)),_dbg)$(if $(filter 1,$(OSC_P9)),_p9)$(if $(filter 0,$(REFCLK)),_rc0)$(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 0 1,$(LANE)),_ln$(LANE))$(if $(filter 1,$(OWNPHY)),_own)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(DUAL)),_dual$(if $(filter 1,$(G2ONLY)),o)$(if $(filter 1,$(W16)),w)$(if $(filter 2,$(W16)),w10)$(if $(filter 1,$(G2_LFPS_BYPASS)),b)$(if $(G2_RXDET_ASSUME_US),a$(G2_RXDET_ASSUME_US))$(if $(G2_MAP),m$(G2_MAP))$(if $(filter 1,$(G2_HDR_REV)),h)$(if $(DUAL_NS),n$(DUAL_NS)))$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(filter 1,$(NO_TRACE)),_nt)$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
+BUILD_SUFFIX := $(if $(filter 1,$(LA)),_la$(LA_TIMEOUT)$(if $(filter 1,$(LA_DDR)),_ddr))$(if $(filter 1,$(GPIO_REF)),_gref$(GPIO_SEL))$(if $(DRV_PINS),_drv$(DRV_PINS))$(if $(filter 1,$(SSC_MON)),_ssc)$(if $(filter 1,$(CLK_HUNT)),_hunt)$(if $(filter 1,$(FMEAS)),_fm)$(if $(FFE),_ffe$(FFE))$(if $(REF_MHZ),_ref$(REF_MHZ))$(if $(filter 1,$(TX_INV)),_txi)$(if $(filter 1,$(DDR_HIGH)),_dh)$(if $(P9_DIFF),_p9d)$(if $(filter 1,$(P9_MON)),_p9m)$(if $(REFMON),_rm$(REFMON))$(if $(filter 1,$(DBG_PINS)),_dbg)$(if $(filter 1,$(OSC_P9)),_p9)$(if $(filter 0,$(REFCLK)),_rc0)$(if $(filter 1,$(REF)),_ref)$(if $(filter 3,$(LANE)),_ln3)$(if $(filter 0 1,$(LANE)),_ln$(LANE))$(if $(filter 1,$(OWNPHY)),_own)$(if $(filter 1,$(GEN2)),_g2)$(if $(filter 1,$(DUAL)),_dual$(if $(filter 1,$(G2ONLY)),o)$(if $(filter 1,$(W16)),w)$(if $(filter 2,$(W16)),w10)$(if $(filter 1,$(G2_LFPS_BYPASS)),b)$(if $(G2_RXDET_ASSUME_US),a$(G2_RXDET_ASSUME_US))$(if $(G2_MAP),m$(G2_MAP))$(if $(filter 1,$(G2_HDR_REV)),h)$(if $(DUAL_NS),n$(DUAL_NS)))$(if $(filter 1,$(HOST)),_host)$(if $(filter 2ln,$(LANE)),_2ln)$(if $(filter 1,$(FORCE_TX)),_ftx)$(if $(filter 1,$(FORCE_DET)),_fdet)$(if $(filter 1,$(LFPS_DIAG)),_lfd)$(if $(FREF_SEL),_fref$(FREF_SEL))$(if $(filter 1,$(FORCE_LFPS)),_flf)$(if $(filter 1,$(LFPS_BURST)),_bst)$(if $(LTSSM_LOW_PD),_pd$(LTSSM_LOW_PD)r$(LTSSM_RXDET_PD)l$(POLL_LFPS_P2)$(if $(filter-out 0,$(POLL_LFPS_BLIND_US)),b$(POLL_LFPS_BLIND_US)))$(if $(EI_RAW),_eir$(EI_RAW))$(if $(filter 1,$(NO_TRACE)),_nt)$(if $(filter 1,$(NO_DEBUG)),_nd)$(if $(PLACE_OPT),_p$(PLACE_OPT))$(if $(ROUTE_OPT),_r$(ROUTE_OPT))$(if $(TAG),_$(TAG))
 
 USB3_VERYL_SV := $(addprefix ../../rtl/usb3/,usb3_pkg.sv usb3_crc_pkg.sv usb3_scrambler.sv usb3_rx_fifo.sv usb3_rx_parser.sv usb3_tx_framer.sv usb3_ltssm.sv usb3_link.sv usb3_top.sv usb3_descriptor_rom.sv usb3_device.sv usb3_host.sv)
 
