@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: BSL-1.0
+// Copyright Kenta Ida 2027.
+// Distributed under the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE_1_0.txt or copy at
+//          https://www.boost.org/LICENSE_1_0.txt)
+/**
+ * @file usb3_dual_g1.veryl
+ * @brief The Gen1 core of the dual-rate port (Usb3DualTop G1_EXT) in the
+ *        protocol layer's clock (125 MHz, the Gen1 symbol rate / 4), and the
+ *        protocol multiplexer in front of Usb3Device.
+ *
+ * Usb3DualTop (the link clock) hands the port over with o_gen1 (i_sel here,
+ * synchronised): the Gen1 core leaves reset straight into Polling.RxEQ
+ * (START_RXEQ) and has the protocol interface; otherwise it is held in reset
+ * and the Gen2 core's interface (through Usb3ProtoCdc, i_c_* / o_c_*) goes
+ * through. Its state, link-up and configured go back to Usb3DualTop
+ * (asynchronous; Usb3DualTop ends the hand-over when the state is eSS.Disabled
+ * or Rx.Detect). The Gen1 PIPE (32 bits + K at 125 MHz) goes to the PHY's
+ * Gen1 path (usb3_dualphy.v G1_UCLK) directly; the payload comes from
+ * Usb3Device's second read port (G1_RD) in this clock.
+ */
+module Usb3DualG1 #(
+    param CLK_HZ    : u32 = 125_000_000,
+    param TSEQ_COUNT: u32 = 65536      ,
+) (
+    i_clk: input  clock,
+    i_rst: input  reset,
+    i_sel: input  logic, // Usb3DualTop o_gen1 (asynchronous)
+    o_sel: output logic, // i_sel in this clock (the Gen2 side's Usb3ProtoCdc is held in reset while it is set)
+
+    // Gen1 PIPE
+    o_tx_data       : output logic<32>,
+    o_tx_k          : output logic<4> ,
+    o_tx_elecidle   : output logic    ,
+    o_tx_detectrx   : output logic    ,
+    o_power_down    : output logic<2> ,
+    o_rx_polarity   : output logic    ,
+    o_rx_termination: output logic    ,
+    i_rx_data       : input  logic<32>,
+    i_rx_k          : input  logic<4> ,
+    i_rx_valid      : input  logic    ,
+    i_rx_status     : input  logic<3> ,
+    i_rx_elecidle   : input  logic    ,
+    i_phy_status    : input  logic    ,
+
+    // to Usb3DualTop (asynchronous there)
+    o_state     : output logic<5>,
+    o_in_u0     : output logic   ,
+    o_configured: output logic   ,
+    // Recovery diagnostics (saturating counters since the last hand-over to Gen1):
+    // {[31:24] U0 -> Recovery started here (Usb3Link go_recovery), [23:16] started by the host (no go_recovery: its TS1
+    //  or LFPS), [15:12] the last go_recovery cause (Usb3Link o_dbg_rec), [11:8] Recovery -> SS.Inactive (timeouts),
+    //  [7:4] LBAD received, [3:0] header packets received with a bad CRC}
+    o_dbg: output logic<32>,
+
+    // the Gen2 core's protocol interface (Usb3ProtoCdc's device side)
+    i_c_rx_hp_valid: input  logic    ,
+    i_c_rx_hp_hdr  : input  logic<96>,
+    i_c_dpp_start  : input  logic    ,
+    i_c_dpp_valid  : input  logic    ,
+    i_c_dpp_data   : input  logic<32>,
+    i_c_dpp_be     : input  logic<4> ,
+    i_c_dpp_end    : input  logic    ,
+    i_c_dpp_err    : input  logic    ,
+    i_c_hot_reset  : input  logic    ,
+    i_c_warm_reset : input  logic    ,
+    i_c_in_u0      : input  logic    ,
+    i_c_tx_hp_ready: input  logic    ,
+    o_c_tx_hp_valid: output logic    ,
+
+    // Usb3Device
+    o_rx_hp_valid: output logic    ,
+    o_rx_hp_hdr  : output logic<96>,
+    o_dpp_start  : output logic    ,
+    o_dpp_valid  : output logic    ,
+    o_dpp_data   : output logic<32>,
+    o_dpp_be     : output logic<4> ,
+    o_dpp_end    : output logic    ,
+    o_dpp_err    : output logic    ,
+    o_hot_reset  : output logic    ,
+    o_warm_reset : output logic    ,
+    o_in_u0_dev  : output logic    ,
+    i_tx_hp_valid: input  logic    ,
+    i_tx_hp_hdr  : input  logic<96>,
+    i_tx_dpp     : input  logic    ,
+    i_tx_dpp_len : input  logic<11>,
+    i_tx_dpp_base: input  logic<13>,
+    o_tx_hp_ready: output logic    ,
+    o_dpp_rd     : output logic    , // Usb3Device i_g1_rd / i_g1_addr / o_g1_data
+    o_dpp_addr   : output logic<13>,
+    i_dpp_data   : input  logic<32>,
+) {
+    // ---------------------------------------------------------------- hand-over, synchronised
+    var sel_s : logic<3>;
+    let sel   : logic    = sel_s[2];
+    var g1_rst: logic   ;
+    always_ff {
+        if_reset {
+            sel_s  = 0;
+            g1_rst = 1;
+        } else {
+            sel_s  = {sel_s[1:0], i_sel};
+            g1_rst = !sel;
+        }
+    }
+    assign o_sel = sel;
+
+    // ---------------------------------------------------------------- Gen1 core
+    var g_rx_hp_valid: logic    ;
+    var g_rx_hp_hdr  : logic<96>;
+    var g_dpp_start  : logic    ;
+    var g_dpp_valid  : logic    ;
+    var g_dpp_data   : logic<32>;
+    var g_dpp_be     : logic<4> ;
+    var g_dpp_end    : logic    ;
+    var g_dpp_err    : logic    ;
+    var g_tx_hp_ready: logic    ;
+    var g_hot_reset  : logic    ;
+    var g_warm_reset : logic    ;
+    var g_in_u0      : logic    ;
+    var g_rec        : logic<4> ;
+    var g_rx_ev      : logic<2> ;
+    inst u_g1: Usb3Top #(
+        CLK_HZ    : CLK_HZ    ,
+        TSEQ_COUNT: TSEQ_COUNT,
+        START_RXEQ: 1         ,
+        // (a Windows host with an AMD xHC holds its LCRD_x back for more than 5 ms now and then: at 5 Gb/s too,
+        // t61 2027-01-01, every Recovery was our CREDIT_HP timeout, with no LCRD out of order - as the Gen2 link
+        // does for Type 1 since t31, the timeout only stops transmission until the credit comes)
+        NO_CREDIT_TMO: 1,
+    ) (
+        i_clk                                 ,
+        i_rst           : g1_rst as reset     ,
+        i_rx_data                             ,
+        i_rx_k                                ,
+        i_rx_valid                            ,
+        i_rx_status                           ,
+        i_rx_elecidle                         ,
+        i_phy_status                          ,
+        i_power_present : 1'b1                ,
+        o_tx_data                             ,
+        o_tx_k                                ,
+        o_tx_elecidle                         ,
+        o_tx_detectrx                         ,
+        o_power_down                          ,
+        o_rx_polarity                         ,
+        o_rx_termination                      ,
+        o_rx_hp_valid   : g_rx_hp_valid       ,
+        o_rx_hp_hdr     : g_rx_hp_hdr         ,
+        o_dpp_start     : g_dpp_start         ,
+        o_dpp_valid     : g_dpp_valid         ,
+        o_dpp_data      : g_dpp_data          ,
+        o_dpp_be        : g_dpp_be            ,
+        o_dpp_end       : g_dpp_end           ,
+        o_dpp_err       : g_dpp_err           ,
+        i_tx_hp_valid   : i_tx_hp_valid && sel,
+        i_tx_hp_hdr                           ,
+        i_tx_dpp                              ,
+        i_tx_dpp_len                          ,
+        i_tx_dpp_base                         ,
+        o_tx_hp_ready   : g_tx_hp_ready       ,
+        o_tx_hp_idle    : _                   ,
+        o_dpp_rd                              ,
+        o_dpp_addr                            ,
+        i_dpp_data                            ,
+        o_ltssm_state   : o_state             ,
+        o_in_u0         : g_in_u0             ,
+        o_u0_entry      : _                   ,
+        o_hot_reset     : g_hot_reset         ,
+        o_warm_reset    : g_warm_reset        ,
+        o_configured                          ,
+        o_dbg_link      : _                   ,
+        o_dbg_rec       : g_rec               ,
+        o_dbg_rx        : g_rx_ev             ,
+    );
+    assign o_in_u0 = g_in_u0;
+
+    // ---------------------------------------------------------------- Recovery diagnostics
+    var st_q    : logic<5>;
+    var own     : logic<5>; // clocks since a go_recovery (saturating at 31): a Recovery entry within them is ours
+    var c_own   : logic<8>;
+    var c_host  : logic<8>;
+    var c_inact : logic<4>;
+    var c_lbad  : logic<4>;
+    var c_crc   : logic<4>;
+    var last_rec: logic<4>;
+    assign o_dbg = {c_own, c_host, last_rec, c_inact, c_lbad, c_crc};
+    always_ff {
+        if_reset {
+            st_q     = 0;
+            own      = 31;
+            c_own    = 0;
+            c_host   = 0;
+            c_inact  = 0;
+            c_lbad   = 0;
+            c_crc    = 0;
+            last_rec = 0;
+        } else if !sel {
+            st_q     = 0;
+            own      = 31;
+            c_own    = 0;
+            c_host   = 0;
+            c_inact  = 0;
+            c_lbad   = 0;
+            c_crc    = 0;
+            last_rec = 0;
+        } else {
+            st_q = o_state;
+            if g_rec != 0 {
+                own      = 0;
+                last_rec = g_rec;
+            } else if own != 31 {
+                own += 1;
+            }
+            // (Usb3Ltssm: U0 = 11, Inactive = 2, Recovery.Active / Config / Idle = 14 / 15 / 16)
+            if st_q == 5'd11 && o_state == 5'd14 {
+                if own != 31 || g_rec != 0 {
+                    if c_own != 8'hFF {
+                        c_own += 1;
+                    }
+                } else if c_host != 8'hFF {
+                    c_host += 1;
+                }
+            }
+            if (st_q == 5'd14 || st_q == 5'd15 || st_q == 5'd16) && o_state == 5'd2 && c_inact != 4'hF {
+                c_inact += 1;
+            }
+            if g_rx_ev[1] && c_lbad != 4'hF {
+                c_lbad += 1;
+            }
+            if g_rx_ev[0] && c_crc != 4'hF {
+                c_crc += 1;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- protocol multiplexer
+    assign o_c_tx_hp_valid = i_tx_hp_valid && !sel;
+    // the receive direction registered (Usb3Device's inputs: one level less at uclk, no backpressure on them);
+    // tx_hp_ready stays combinational (the request it answers is in this clock)
+    always_ff {
+        if_reset {
+            o_rx_hp_valid = 0;
+            o_rx_hp_hdr   = 0;
+            o_dpp_start   = 0;
+            o_dpp_valid   = 0;
+            o_dpp_data    = 0;
+            o_dpp_be      = 0;
+            o_dpp_end     = 0;
+            o_dpp_err     = 0;
+            o_hot_reset   = 0;
+            o_warm_reset  = 0;
+            o_in_u0_dev   = 0;
+        } else if sel {
+            o_rx_hp_valid = g_rx_hp_valid;
+            o_rx_hp_hdr   = g_rx_hp_hdr;
+            o_dpp_start   = g_dpp_start;
+            o_dpp_valid   = g_dpp_valid;
+            o_dpp_data    = g_dpp_data;
+            o_dpp_be      = g_dpp_be;
+            o_dpp_end     = g_dpp_end;
+            o_dpp_err     = g_dpp_err;
+            o_hot_reset   = g_hot_reset;
+            o_warm_reset  = g_warm_reset;
+            o_in_u0_dev   = g_in_u0;
+        } else {
+            o_rx_hp_valid = i_c_rx_hp_valid;
+            o_rx_hp_hdr   = i_c_rx_hp_hdr;
+            o_dpp_start   = i_c_dpp_start;
+            o_dpp_valid   = i_c_dpp_valid;
+            o_dpp_data    = i_c_dpp_data;
+            o_dpp_be      = i_c_dpp_be;
+            o_dpp_end     = i_c_dpp_end;
+            o_dpp_err     = i_c_dpp_err;
+            o_hot_reset   = i_c_hot_reset;
+            o_warm_reset  = i_c_warm_reset;
+            o_in_u0_dev   = i_c_in_u0;
+        }
+    }
+    assign o_tx_hp_ready = if sel ? g_tx_hp_ready : i_c_tx_hp_ready;
+}

@@ -15,8 +15,9 @@
  * (the memory read is registered: one BSRAM output stage).
  */
 module Usb3Afifo #(
-    param DW: u32 = 32,
-    param AW: u32 = 4 ,
+    param DW  : u32 = 32,
+    param AW  : u32 = 4 ,
+    param BRAM: bit = 0 , // 1: the memory in BSRAM whatever its size (GW5A has no LUT RAM: small ones become registers)
 ) (
     i_wclk : input  'w clock    ,
     i_wrst : input  'w reset    ,
@@ -49,8 +50,6 @@ module Usb3Afifo #(
         return (b >> 1) ^ b;
     }
 
-    var mem: 'w logic<DW> [2 ** AW];
-
     var wbin    : 'w logic<PW>;
     var wgray   : 'w logic<PW>;
     var rgray_w1: 'w logic<PW>;
@@ -70,6 +69,27 @@ module Usb3Afifo #(
     let load: 'r logic     = wb_r != rbin && (!rv || i_ready);
 
     unsafe (cdc) {
+        // the memory outside the reset blocks; BRAM = 1 asks for BSRAM (the small ones are registers otherwise;
+        // syn_ramstyle distributed_ram makes registers too: GW5A has no SSRAM, 2027-01-01)
+        var mrd: 'r logic<DW>;
+        if BRAM :g_bram {
+            #[sv("syn_ramstyle = \"block_ram\"")]
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        } else :g_auto {
+            var mem: 'w logic<DW> [2 ** AW];
+            always_ff (i_wclk) {
+                if i_wv {
+                    mem[wbin[AW - 1:0]] = i_wdata;
+                }
+            }
+            assign mrd = mem[rbin[AW - 1:0]];
+        }
         always_ff (i_wclk, i_wrst) {
             if_reset {
                 wbin     = 0;
@@ -79,9 +99,8 @@ module Usb3Afifo #(
                 wfull    = 0;
             } else {
                 if i_wv {
-                    mem[wbin[AW - 1:0]] = i_wdata;
-                    wbin                = wbin + 1;
-                    wgray               = bin2gray(wbin + 1);
+                    wbin  = wbin + 1;
+                    wgray = bin2gray(wbin + 1);
                 }
                 rgray_w1 = rgray;
                 rgray_w2 = rgray_w1;
@@ -99,7 +118,7 @@ module Usb3Afifo #(
                 wgray_r1 = wgray;
                 wgray_r2 = wgray_r1;
                 if load {
-                    rdata = mem[rbin[AW - 1:0]];
+                    rdata = mrd;
                     rbin  = rbin + 1;
                     rgray = bin2gray(rbin + 1);
                     rv    = 1;

@@ -43,6 +43,7 @@ module Usb3Device #(
     param PRODUCT_ID     : logic<16> = 16'h0001,
     param STREAM_FLUSH_US: u32       = 1000    ,
     param RD_ALWAYS      : bit       = 0       , // 1: the read port's word register loads every clock (no i_dpp_rd enable; Usb3G2Top's framer takes it only the clock after a read)
+    param G1_RD          : bit       = 0       , // 1: a second (32-bit) read port in i_clk for a Gen1 core on the device's clock (Usb3DualG1): the EP1 IN buffers kept twice
 ) (
     i_clk : input    clock,
     i_rst : input    reset,
@@ -72,6 +73,9 @@ module Usb3Device #(
     i_dpp_addr   : input  'r logic<13>,
     o_dpp_data   : output 'r logic<32>,
     o_dpp_data64 : output 'r logic<64>, // Gen2 framer: the 64-bit word starting at 32-bit word i_dpp_addr (unaligned for odd addresses)
+    i_g1_rd      : input     logic    , // G1_RD: the second read port (i_clk), as i_dpp_rd / i_dpp_addr / o_dpp_data
+    i_g1_addr    : input     logic<13>,
+    o_g1_data    : output    logic<32>,
 
     // ---- status ----
     o_configured: output logic    ,
@@ -116,6 +120,8 @@ module Usb3Device #(
     var in_ram_lo:    logic<32> [IN_BUFS * 128]; // EP1 IN packet buffers, even words
     var in_ram_hi:    logic<32> [IN_BUFS * 128]; // odd words (read together for the 64-bit port)
     var out_ram  :    logic<32> [256]          ; // EP1 OUT packet buffer
+    var g1_ram_lo:    logic<32> [IN_BUFS * 128]; // G1_RD: copies of in_ram_lo / in_ram_hi for the second read port
+    var g1_ram_hi:    logic<32> [IN_BUFS * 128];
     var rom_q    : 'r logic<32>                ;
     var rom_q_lo : 'r logic<32>                ;
     var rom_q_hi : 'r logic<32>                ;
@@ -160,6 +166,37 @@ module Usb3Device #(
                 }
             }
         }
+    }
+
+    // G1_RD: the second read port (i_clk; 32-bit words at i_g1_addr, the same map)
+    var rom_g1: logic<32>;
+    inst u_rom_g1: Usb3DescriptorRom #(
+        VENDOR_ID : VENDOR_ID ,
+        PRODUCT_ID: PRODUCT_ID,
+    ) (
+        i_addr: i_g1_addr[7:0],
+        o_data: rom_g1        ,
+    );
+    var g1_q  : logic<32>;
+    assign o_g1_data = g1_q;
+    if G1_RD :g_g1rd {
+        var g1_lo: logic<32>;
+        var g1_hi: logic<32>;
+        assign g1_lo = g1_ram_lo[i_g1_addr[11:1]];
+        assign g1_hi = g1_ram_hi[i_g1_addr[11:1]];
+        always_ff (i_clk) {
+            if i_g1_rd {
+                if i_g1_addr[12:11] == 2'b11 {
+                    g1_q = small_r;
+                } else if i_g1_addr[12] {
+                    g1_q = rom_g1;
+                } else {
+                    g1_q = if i_g1_addr[0] ? g1_hi : g1_lo;
+                }
+            }
+        }
+    } else {
+        assign g1_q = 0;
     }
 
     // ---------------------------------------------------------------- device state
@@ -716,10 +753,13 @@ module Usb3Device #(
             if tx_ww {
                 if in_wptr[2] {
                     in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                    if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_data; }
                 } else {
                     in_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data;
+                    if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = i_txw_data; }
                     if o_txw_two {
                         in_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_hi;
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = i_txw_hi; }
                     }
                 }
                 in_wptr  = in_wptr + (if o_txw_two ? 8 : 4);
@@ -730,8 +770,10 @@ module Usb3Device #(
                 if in_wptr[1:0] == 3 {
                     if in_wptr[2] {
                         in_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]}; }
                     } else {
                         in_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]};
+                        if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = {i_tx_data, in_word[23:0]}; }
                     }
                 }
                 in_wptr  = in_wptr + 1;
@@ -754,8 +796,10 @@ module Usb3Device #(
                 if in_wptr[1:0] != 0 {
                     if in_wptr[2] {
                         in_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; // partial last word
+                        if G1_RD { g1_ram_hi[{in_fill, in_wptr[9:3]}] = in_word; }
                     } else {
                         in_ram_lo[{in_fill, in_wptr[9:3]}] = in_word;
+                        if G1_RD { g1_ram_lo[{in_fill, in_wptr[9:3]}] = in_word; }
                     }
                 }
                 in_len[in_fill]   = in_wptr;

@@ -31,6 +31,9 @@ module Usb3DualTop #(
     param LFPS_BYPASS    : bit = 0          , // diagnostic (SerDes loopback at 10 Gb/s)
     param RXDET_ASSUME_US: u32 = 0          ,
     param G1             : bit = 1          , // 0: no Gen1 core (a 10 Gb/s-only test build; a Gen1 partner restarts Rx.Detect)
+    param G1_EXT         : bit = 0          , // 1 (with G1): the Gen1 core is outside, in the protocol layer's clock (Usb3DualG1):
+    //                                           here only the hand-over (o_gen1) and its state (i_g1_*, asynchronous);
+    //                                           the protocol and PIPE ports are the Gen2 core's alone
 ) (
     i_clk: input clock,
     i_rst: input reset,
@@ -89,6 +92,10 @@ module Usb3DualTop #(
     i_power_present : input  logic   ,
     i_diag          : input  logic<3>, // Usb3G2Ltssm i_diag (Gen2 core)
     i_no_credit_tmo : input  logic<2>, // Gen2 link diagnostics: [0] CREDIT_HP_TIMER timeouts ignored, [1] Type 1 sent without credits
+    // G1_EXT: the outside Gen1 core (Usb3DualG1, another clock; synchronised here)
+    i_g1_state     : input logic<5>,
+    i_g1_in_u0     : input logic   ,
+    i_g1_configured: input logic   ,
 
     // observations
     o_gen1       : output logic    , // the Gen1 core has the port
@@ -277,7 +284,7 @@ module Usb3DualTop #(
     var g1_term       : logic    ;
     var g1_pol        : logic    ;
     var g1_dbg_link   : logic<8> ;
-    if G1 :g_g1 {
+    if G1 && !G1_EXT :g_g1 {
         var g1_hi: logic;
         always_ff {
             if_reset {
@@ -333,8 +340,41 @@ module Usb3DualTop #(
             o_warm_reset    : g1_warm_reset  ,
             o_configured    : g1_configured  ,
             o_dbg_link      : g1_dbg_link    ,
+            o_dbg_rec       : _              ,
+            o_dbg_rx        : _              ,
         );
     } else {
+        // G1_EXT: the outside core's state, link up and configured, synchronised (the state taken only when two
+        // samples agree: a multi-bit change caught half-way must not look like Rx.Detect)
+        var st_s1: logic<5>;
+        var st_s2: logic<5>;
+        var st_s3: logic<5>;
+        var st_ok: logic<5>;
+        var u0_s : logic<3>;
+        var cf_s : logic<2>;
+        always_ff {
+            if_reset {
+                st_s1 = 0;
+                st_s2 = 0;
+                st_s3 = 0;
+                st_ok = 0;
+                u0_s  = 0;
+                cf_s  = 0;
+            } else {
+                st_s1 = if G1_EXT ? i_g1_state : 5'd0;
+                st_s2 = st_s1;
+                st_s3 = st_s2;
+                if st_s2 == st_s3 {
+                    st_ok = st_s3;
+                }
+                u0_s = {u0_s[1:0], G1_EXT && i_g1_in_u0};
+                cf_s = {cf_s[0], G1_EXT && i_g1_configured};
+            }
+        }
+        assign g1_st          = st_ok;
+        assign g1_in_u0       = u0_s[1];
+        assign g1_u0_entry    = u0_s[1] && !u0_s[2];
+        assign g1_configured  = cf_s[1];
         assign g1_dpp_rd      = 0;
         assign g1_dpp_addr    = 0;
         assign g1_rx_hp_valid = 0;
@@ -347,25 +387,22 @@ module Usb3DualTop #(
         assign g1_dpp_err     = 0;
         assign g1_tx_hp_ready = 0;
         assign g1_tx_hp_idle  = 1;
-        assign g1_u0_entry    = 0;
         assign g1_hot_reset   = 0;
         assign g1_warm_reset  = 0;
-        assign g1_configured  = 0;
-        assign g1_in_u0       = 0;
         assign g1_pd          = 0;
         assign g1_tx_ei       = 1;
         assign g1_det         = 0;
         assign g1_term        = 0;
         assign g1_pol         = 0;
         assign g1_dbg_link    = 0;
-        assign g1_st          = 0;
         assign o_g1_tx_data   = 0;
         assign o_g1_tx_k      = 0;
     }
 
     // ---------------------------------------------------------------- multiplexers
+    let use_g1: logic = g1_sel && !G1_EXT;
     always_comb {
-        if g1_sel {
+        if use_g1 {
             o_rx_hp_valid    = g1_rx_hp_valid;
             o_rx_hp_hdr      = g1_rx_hp_hdr;
             o_dpp_start      = g1_dpp_start;
@@ -417,6 +454,13 @@ module Usb3DualTop #(
             o_rate           = g2_rate;
             o_ltssm_state    = g2_st;
             o_dbg_link       = g2_dbg_link;
+        }
+        // G1_EXT: the observations follow the outside core (its protocol and PIPE ports bypass this module)
+        if g1_sel && G1_EXT {
+            o_ltssm_state = g1_st;
+            o_in_u0       = g1_in_u0;
+            o_configured  = g1_configured;
+            o_u0_entry    = g1_u0_entry;
         }
     }
 }

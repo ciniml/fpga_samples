@@ -46,9 +46,10 @@ module Usb3PhyRx (
     var din   : logic<40>;
     var v0    : logic    ;
     // ---- stage 1: two-word window, comma search
-    var prev  : logic<40>;
-    var w1    : logic<80>;
-    var v1    : logic    ;
+    var prev: logic<40>;
+    var w1  : logic<80>;
+    var h1  : logic<40>; // comma matches at the 40 positions of w1 (registered with it)
+    var v1  : logic    ;
     // ---- stage 2: alignment
     var cfound: logic    ;
     var cpos  : logic<4> ;
@@ -60,18 +61,18 @@ module Usb3PhyRx (
     var al    : logic<40>;
     var v3    : logic    ;
     // ---- stage 3: decoding
-    var rd    : logic    ;
-    var sym   : logic<44>; // 4 x {disp_err, code_err, k, data}
-    var v4    : logic    ;
+    var rd : logic    ;
+    var sym: logic<44>; // 4 x {disp_err, code_err, k, data}
+    var v4 : logic    ;
     // ---- stage 4: SKP removal
-    var res   : logic<22>; // residue: 2 symbols
-    var hv    : logic    ;
-    var cool  : logic<4> ;
-    var odata : logic<32>;
-    var ok    : logic<4> ;
-    var ost   : logic<3> ;
-    var ov    : logic    ;
-    var dropped: logic   ;
+    var res    : logic<22>; // residue: 2 symbols
+    var hv     : logic    ;
+    var cool   : logic<4> ;
+    var odata  : logic<32>;
+    var ok     : logic<4> ;
+    var ost    : logic<3> ;
+    var ov     : logic    ;
+    var dropped: logic    ;
 
     assign o_valid  = ov;
     assign o_data   = odata;
@@ -79,18 +80,27 @@ module Usb3PhyRx (
     assign o_status = ost;
     assign o_locked = locked;
 
-    // comma search over the window (combinational, on w1)
+    // comma search over the window: the 7-bit matches a stage early (on the next w1, registered as h1), the
+    // first match on w1 (156.25 MHz in usb3_dualphy.v G1_UCLK: the search in one clock was 9 to 11 levels)
+    var h_nx: logic<40>;
+    always_comb {
+        var wn: logic<80>;
+        var b : logic<7> ;
+        wn = {din, prev};
+        for i in 0..40 {
+            b       = wn[i+:7];
+            h_nx[i] = b == 7'b1111100 || b == 7'b0000011;
+        }
+    }
     var c_hit: logic   ;
     var c_pos: logic<4>;
     always_comb {
-        var b: logic<7>;
-        var m: logic<4>;
+        var m    : logic<4>;
         c_hit = 0;
         c_pos = 0;
         for i in 0..40 {
-            b = w1[i+:7];
             m = i % 10;
-            if !c_hit && (b == 7'b1111100 || b == 7'b0000011) {
+            if !c_hit && h1[i] {
                 c_hit = 1;
                 c_pos = m;
             }
@@ -101,8 +111,8 @@ module Usb3PhyRx (
     var dec_w : logic<44>;
     var dec_rd: logic    ;
     always_comb {
-        var r: logic    ;
-        var e: logic<12>;
+        var r    : logic    ;
+        var e    : logic<12>;
         r     = rd;
         dec_w = 0;
         for i in 0..4 {
@@ -136,8 +146,8 @@ module Usb3PhyRx (
         ce = 0;
         de = 0;
         for i in 0..4 {
-            d[i * 8+:8] = w[i * 11+:8];
-            k[i]        = w[i * 11 + 8];
+            d[i * 8+:8] =  w[i * 11+:8];
+            k[i]        =  w[i * 11 + 8];
             ce          |= w[i * 11 + 9];
             de          |= w[i * 11 + 10];
         }
@@ -151,7 +161,7 @@ module Usb3PhyRx (
     var g_hv  : logic    ;
     var g_drop: logic    ;
     always_comb {
-        var rem: logic<22>;
+        var rem   : logic<22>;
         g_v    = 0;
         g_w    = 0;
         g_res  = res;
@@ -193,6 +203,7 @@ module Usb3PhyRx (
             v0      = 0;
             prev    = 0;
             w1      = 0;
+            h1      = 0;
             v1      = 0;
             cfound  = 0;
             cpos    = 0;
@@ -223,6 +234,7 @@ module Usb3PhyRx (
             v1 = v0;
             if v0 {
                 w1   = {din, prev};
+                h1   = h_nx;
                 prev = din;
             }
 

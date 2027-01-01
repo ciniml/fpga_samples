@@ -33,6 +33,9 @@ module usb3_dualphy #(
                             // change): the 64 line bits sit as eight bytes at [10g+7:10g] of the 80-bit words (the 8b/10b
                             // layout, [10g+9:10g+8] unused; 2026-12-25, raw words of the W16 builds), G2_i[72] gives the
                             // contiguous [63:0] instead
+    , parameter G1_UCLK = 0 // 1 (W16 = 2, with NO_G1 = 0): the Gen1 path in the protocol layer's clock G1_clk (125 MHz, Usb3DualG1):
+                            // 8b/10b words of 40 bits at 125 MHz = 32 Gen1 bits at pclk, every bit twice on the 10 Gb/s line
+                            // (Usb3G1GearTx / Usb3G1GearRx); the PIPE ports' Gen1 data path is then unused (G1_i / G1_o instead)
 ) (
     input  wire        phy_resetn,
     input  wire        ref_clk,
@@ -56,6 +59,12 @@ module usb3_dualphy #(
     input  wire        ElasticityBufferMode,
     input  wire [75:0] G2_i,
     output wire [101:0] G2_o,
+    // G1_UCLK: the Gen1 PIPE in G1_clk, G1_i = {RxPolarity, PowerDown[1:0], TxDetectRx, TxElecIdle, TxDataK[3:0], TxData[31:0]},
+    // G1_o = {PhyStatus, RxElecIdle, RxStatus[2:0], RxDataValid, RxDataK[3:0], RxData[31:0]}; G1_sel (pclk) = Usb3DualTop o_gen1
+    input  wire        G1_clk,
+    input  wire        G1_sel,
+    input  wire [40:0] G1_i,
+    output wire [41:0] G1_o,
     input  wire        serdes_upar_clk_i,
     output wire        serdes_upar_wren_o,
     output wire [23:0] serdes_upar_addr_o,
@@ -145,7 +154,7 @@ module usb3_dualphy #(
     wire [39:0] txd1;
     wire [63:0] txd2;
     wire drive1, lfps1, drive2, lfps2, underrun;
-    generate if (NO_G1) begin : g_nog1_tx
+    generate if (NO_G1 || G1_UCLK) begin : g_nog1_tx
         // no 8b/10b, but the 5 Gb/s LFPS is still needed (Polling.LFPS with a real host happens at Rate 0): three words of
         // ones and three of zeros (40-bit words at 125 MHz: 20.8 MHz, 24 ns half period), the same conditions as Usb3PhyTx
         wire lf_on = (pd_r != 2'd0) ? !tx_ei_r : (tx_ei_r && tx_det_r);
@@ -174,8 +183,9 @@ module usb3_dualphy #(
                      : g2_map1 ? {4'd0, txd2[63:48], 4'd0, txd2[47:32], 4'd0, txd2[31:16], 4'd0, txd2[15:0]}
                                : {16'd0, txd2};
     // (NO_G1: txd1 is the LFPS level on every bit; spread over the whole word, the W16 layouts take all eight bytes)
-    wire [79:0] txw = rate_now ? txw2 : (NO_G1 ? {80{txd1[0]}} : {40'd0, txd1});
-    wire drive = rate_now ? drive2 : drive1;
+    wire [79:0] txw_g1; wire drive_g1; wire g1_p;   // (G1_UCLK, below)
+    wire [79:0] txw = (G1_UCLK && g1_p) ? txw_g1 : rate_now ? txw2 : ((NO_G1 || G1_UCLK) ? {80{txd1[0]}} : {40'd0, txd1});
+    wire drive = (G1_UCLK && g1_p) ? drive_g1 : rate_now ? drive2 : drive1;
 `ifdef OWNPHY_TX_INV
     // transmit polarity inverted in the fabric (SLogic32U3: the board swaps the lane 3 TX pair, 2026-12-24)
     assign serdes_txdata_o = ~txw;
@@ -192,7 +202,7 @@ module usb3_dualphy #(
     wire rxv, locked1, whigh;
     wire [31:0] rxd; wire [3:0] rxk; wire [2:0] rxst;
     wire rv1; wire [38:0] rword1;
-    generate if (NO_G1) begin : g_nog1_rx
+    generate if (NO_G1 || G1_UCLK) begin : g_nog1_rx
         assign rxv = 1'b0; assign locked1 = 1'b0; assign whigh = 1'b0; assign rxd = 32'd0; assign rxk = 4'd0;
         assign rxst = 3'd0; assign rv1 = 1'b0; assign rword1 = 39'd0;
     end else begin : g_g1_rx
@@ -225,6 +235,72 @@ module usb3_dualphy #(
         .i_wdata(g2_raw_r ? serdes_rxdata_i[79:0] : {11'd0, rxst2, rxsh2, rxd2}), .o_whigh(),
         .i_rclk(pclk), .i_rrst(p_g2rst), .i_run(pd_r == 2'd0), .o_rv(rv2), .o_rdata(rword2));
 
+    // ---- G1_UCLK: the Gen1 path in G1_clk (uclk), over the 10 Gb/s line
+    wire [1:0] pd_g1p;
+    generate if (G1_UCLK) begin : g_g1u
+        wire uclk = G1_clk;
+        // the hand-over in each domain; the path is held in reset without it
+        reg g1_pr = 1'b0; reg [2:0] g1_rs = 3'd0, g1_us = 3'd0;
+        always @(posedge pclk) g1_pr <= G1_sel && !prst;
+        always @(posedge rclk) g1_rs <= {g1_rs[1:0], G1_sel};
+        always @(posedge uclk) g1_us <= {g1_us[1:0], G1_sel};
+        assign g1_p = g1_pr;
+        wire p_rst = !g1_pr, r_rst = rrst || !g1_rs[2], u_rst = !g1_us[2];
+        // the Gen1 PIPE inputs registered (uclk)
+        reg [31:0] d_u = 32'd0; reg [3:0] k_u = 4'd0; reg ei_u = 1'b1, det_u = 1'b0, pol_u = 1'b0; reg [1:0] pd_u = 2'd2;
+        always @(posedge uclk) begin d_u <= G1_i[31:0]; k_u <= G1_i[35:32]; ei_u <= G1_i[36]; det_u <= G1_i[37]; pd_u <= G1_i[39:38]; pol_u <= G1_i[40]; end
+        reg [1:0] pd_s1 = 2'd2, pd_s2 = 2'd2;   // (quasi-static) into pclk for the register port
+        always @(posedge pclk) begin pd_s1 <= pd_u; pd_s2 <= pd_s1; end
+        assign pd_g1p = pd_s2;
+        // transmit: 8b/10b in uclk -> FIFO -> 32 bits a pclk, doubled -> the byte layout of the W16 words
+        wire [39:0] txu; wire drvu, lfpsu;
+        Usb3PhyTx u_tx1 (.i_clk(uclk), .i_rst(u_rst), .i_data(d_u), .i_k(k_u), .i_elecidle(ei_u), .i_detectrx(det_u),
+            .i_power_down(pd_u), .o_txdata(txu), .o_drive(drvu), .o_lfps(lfpsu));
+        wire f_rv, f_ready; wire [40:0] f_rdata;
+        Usb3Afifo #(.DW(41), .AW(4), .BRAM(1)) u_g1f (.i_wclk(uclk), .i_wrst(u_rst), .i_wv(1'b1), .i_wdata({drvu, txu}), .o_wfull(),
+            .i_rclk(pclk), .i_rrst(p_rst), .i_ready(f_ready), .o_rv(f_rv), .o_rdata(f_rdata));
+        wire [63:0] gl; wire gdrv, gund;
+        Usb3G1GearTx u_gtx (.i_clk(pclk), .i_rst(p_rst), .i_rv(f_rv), .i_rdata(f_rdata), .o_ready(f_ready),
+            .o_txdata(gl), .o_drive(gdrv), .o_underrun(gund));
+        wire [79:0] gb;
+        genvar gi;
+        for (gi = 0; gi < 8; gi = gi + 1) begin : g_gb
+            assign gb[10*gi+9:10*gi] = {2'b00, gl[8*gi+7:8*gi]};
+        end
+        assign txw_g1 = g2_map1 ? {16'd0, gl} : gb;
+        assign drive_g1 = gdrv;
+        // receive: the 64 line bits (as the Gen2 path takes them) -> one of each pair, 40-bit words -> 8b/10b ->
+        // the elastic buffer into uclk
+        wire [39:0] g40; wire gv, gphase;
+        Usb3G1GearRx u_grx (.i_clk(rclk), .i_rst(r_rst), .i_data(rxw2), .i_valid(serdes_rx_vld_i), .o_data(g40), .o_valid(gv), .o_phase(gphase));
+        wire rv_r, lk_r, wh_r; wire [31:0] rd_r; wire [3:0] rk_r; wire [2:0] rs_r;
+        Usb3PhyRx u_rx1 (.i_clk(rclk), .i_rst(r_rst), .i_rxdata(g40), .i_valid(gv), .i_polarity(pol_u), .i_drop(wh_r),
+            .o_valid(rv_r), .o_data(rd_r), .o_k(rk_r), .o_status(rs_r), .o_locked(lk_r));
+        wire rv_u; wire [38:0] rw_u;
+        Usb3PhyEb #(.BRAM(1)) u_eb1 (.i_wclk(rclk), .i_wrst(r_rst), .i_wv(rv_r), .i_wdata({rs_r, rk_r, rd_r}), .o_whigh(wh_r),
+            .i_rclk(uclk), .i_rrst(u_rst), .i_run(pd_u == 2'd0), .o_rv(rv_u), .o_rdata(rw_u));
+        // PHY control for the Gen1 core (uclk): P-state changes and RxElecIdle; it never detects a receiver (the
+        // Gen2 core does Rx.Detect; Rx.Detect in the Gen1 LTSSM ends the hand-over): the request answers itself,
+        // "present" (SS.Inactive's detection then keeps the LTSSM there until the host's Warm Reset, as it should)
+        wire ureq, uphyst, urxei; wire [2:0] udetst;
+        wire ugood = rv_u && rw_u[38:36] != 3'd4 && rw_u[38:36] != 3'd7;
+        Usb3PhyCtl u_ctl1 (.i_clk(uclk), .i_rst(u_rst), .i_power_down(pd_u), .i_elecidle(ei_u), .i_detectrx(det_u),
+            .i_sig(serdes_rxelecidle_i), .i_rx_good(ugood), .i_det_done(ureq), .i_det_res(1'b1),
+            .o_det_req(ureq), .o_phy_status(uphyst), .o_det_status(udetst), .o_rx_elecidle(urxei));
+        reg o_physt_u = 1'b0, o_rv_u = 1'b0, o_ei_u = 1'b1; reg [31:0] o_d_u = 32'd0; reg [3:0] o_k_u = 4'd0; reg [2:0] o_st_u = 3'd0;
+        always @(posedge uclk) begin
+            o_physt_u <= uphyst || u_rst;
+            o_rv_u    <= rv_u;
+            o_d_u     <= rv_u ? rw_u[31:0] : 32'd0;
+            o_k_u     <= rv_u ? rw_u[35:32] : 4'd0;
+            o_st_u    <= uphyst ? udetst : (rv_u ? rw_u[38:36] : 3'd0);
+            o_ei_u    <= urxei;
+        end
+        assign G1_o = {o_physt_u, o_ei_u, o_st_u, o_rv_u, o_k_u, o_d_u};
+    end else begin : g_nog1u
+        assign g1_p = 1'b0; assign pd_g1p = 2'd2; assign txw_g1 = 80'd0; assign drive_g1 = 1'b0; assign G1_o = 42'd0;
+    end endgenerate
+
     // ---- control (pclk) and the register port (dclk)
     wire det_req, det_done, det_res, phy_status;
     wire [2:0] det_status;
@@ -244,7 +320,7 @@ module usb3_dualphy #(
 `ifdef OWNPHY_FFE
         , .FFE_P0(`OWNPHY_FFE)
 `endif
-    ) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down(pd_r), .i_det_req(det_req),
+    ) u_drp (.i_clk(dclk), .i_rst(drst), .i_drive(drive), .i_power_down((G1_UCLK && g1_p) ? pd_g1p : pd_r), .i_det_req(det_req),
         .i_rate(g2_rate_req), .o_rate(rate_d),
         .i_rxdet(serdes_rxdet_result_i), .o_det_done(det_done), .o_det_res(det_res), .o_rd_last(),
         .o_wren(serdes_upar_wren_o), .o_rden(serdes_upar_rden_o), .o_addr(serdes_upar_addr_o),

@@ -230,6 +230,7 @@ module Usb3Ltssm #(
     var ts8_cfg : logic<8> ;
     var ts2_rst0: logic<2> ; // consecutive TS2 with Reset=0 (Hot Reset.Active)
     var ts1_seen: logic    ; // a TS1 arrived in U0 -> Recovery
+    var pol_hold: logic<7> ; // clocks after a polarity change in which the hints are ignored (words still on their way through the PHY)
 
     // ---------------------------------------------------------------- PIPE handshakes
     var pd       : logic<2>;
@@ -385,6 +386,7 @@ module Usb3Ltssm #(
             ts8_cfg         = 0;
             ts2_rst0        = 0;
             ts1_seen        = 0;
+            pol_hold        = 0;
             o_rx_polarity   = 0;
             o_u0_entry      = 0;
             o_from_recovery = 0;
@@ -465,12 +467,18 @@ module Usb3Ltssm #(
                     ts1_seen = 1;
                 }
                 // polarity: TS1 fillers seen as D21.5
-                if i_ts_inv && (state == State::PollingRxEq || state == State::PollingActive) {
+                if i_ts_inv && pol_hold == 0 && (state == State::PollingRxEq || state == State::PollingActive) {
                     o_rx_polarity = !o_rx_polarity;
+                    pol_hold      = 7'd127;
                 }
             }
-            if i_pol_inv_hint && (state == State::PollingRxEq || state == State::PollingActive) {
+            // (after a change, the words received before it still come through the PHY's pipeline and elastic buffer
+            // for a dozen clocks and more: without the hold-off their hints flipped it back, and on and on, 2027-01-01)
+            if i_pol_inv_hint && pol_hold == 0 && (state == State::PollingRxEq || state == State::PollingActive) {
                 o_rx_polarity = !o_rx_polarity;
+                pol_hold      = 7'd127;
+            } else if pol_hold != 0 {
+                pol_hold -= 1;
             }
             if i_idle8 {
                 idle_rx = 1;

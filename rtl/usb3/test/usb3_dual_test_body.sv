@@ -9,7 +9,9 @@
 // to the Gen1 core, which starts in Polling.RxEQ; then the host test of usb3_host_test_body:
 // enumeration, bulk OUT / IN through the EP1 loopback.
 `timescale 1ns/1ps
-module usb3_dual_test_body #(parameter bit RUN = 0, parameter bit CDC = 0);
+module usb3_dual_test_body #(parameter bit RUN = 0, parameter bit CDC = 0, parameter bit EXT = 0);
+    // EXT: the Gen1 core outside Usb3DualTop (G1_EXT), as Usb3DualG1 between the link side and Usb3Device (the
+    // device's second read port G1_RD), its PIPE selected in front of the wire model while it has the port
     logic dclk_c = 0;
     always #3.95 dclk_c = ~dclk_c;   // CDC: the device clock, 126.6 MHz (beats against clk)
     logic clk = 0;
@@ -70,20 +72,29 @@ module usb3_dual_test_body #(parameter bit RUN = 0, parameter bit CDC = 0);
     // on its own clock dclk, its DPP read port in the link clock)
     logic l_rx_hp_valid, l_dpp_start, l_dpp_valid, l_dpp_end, l_dpp_err, l_tx_hp_valid, l_tx_dpp, l_tx_hp_ready, l_hot_reset, l_warm_reset, l_in_u0;
     logic [95:0] l_rx_hp_hdr, l_tx_hp_hdr; logic [31:0] l_dpp_data; logic [3:0] l_dpp_be; logic [10:0] l_tx_dpp_len; logic [12:0] l_tx_dpp_base;
-    Usb3DualTop #(.CLK_HZ(125_000_000), .CLK_G1_HZ(125_000_000), .TSEQ_COUNT(64), .G1_TSEQ(64)) dev_top(.i_clk(clk), .i_rst(rst),
+    logic [31:0] t_tx_data; logic [3:0] t_tx_k; logic t_tx_elecidle, t_tx_detectrx, t_rx_polarity, t_rx_termination; logic [1:0] t_power_down;
+    logic [31:0] x_tx_data; logic [3:0] x_tx_k; logic x_tx_elecidle, x_tx_detectrx, x_rx_polarity, x_rx_termination; logic [1:0] x_power_down;
+    logic [4:0] x_state; logic x_in_u0, x_configured;
+    Usb3DualTop #(.CLK_HZ(125_000_000), .CLK_G1_HZ(125_000_000), .TSEQ_COUNT(64), .G1_TSEQ(64), .G1_EXT(EXT)) dev_top(.i_clk(clk), .i_rst(rst),
+        .i_g1_state(x_state), .i_g1_in_u0(x_in_u0), .i_g1_configured(x_configured),
         .o_rx_hp_valid(l_rx_hp_valid), .o_rx_hp_hdr(l_rx_hp_hdr),
         .o_dpp_start(l_dpp_start), .o_dpp_valid(l_dpp_valid), .o_dpp_data(l_dpp_data), .o_dpp_be(l_dpp_be), .o_dpp_end(l_dpp_end), .o_dpp_err(l_dpp_err),
         .i_tx_hp_valid(l_tx_hp_valid), .i_tx_hp_hdr(l_tx_hp_hdr), .i_tx_dpp(l_tx_dpp), .i_tx_dpp_len(l_tx_dpp_len), .i_tx_dpp_base(l_tx_dpp_base),
         .o_tx_hp_ready(l_tx_hp_ready), .o_tx_hp_idle(d_tx_hp_idle),
         .o_dpp_rd(d_dpp_rd), .o_dpp_addr(d_dpp_addr), .i_dpp_data64(d_dpp_rdata64),
         .o_u0_entry(d_u0_entry), .o_hot_reset(l_hot_reset), .o_warm_reset(l_warm_reset), .o_configured(d_configured), .o_in_u0(l_in_u0),
-        .o_g1_tx_data(d_tx_data), .o_g1_tx_k(d_tx_k), .i_g1_rx_data(d_rx_data), .i_g1_rx_k(d_rx_k), .i_g1_rx_valid(d_rx_valid),
+        .o_g1_tx_data(t_tx_data), .o_g1_tx_k(t_tx_k), .i_g1_rx_data(d_rx_data), .i_g1_rx_k(d_rx_k), .i_g1_rx_valid(d_rx_valid),
         .o_g2_tx_data(), .o_g2_tx_synchead(), .o_g2_tx_startblock(), .o_g2_tx_datavalid(),
         .i_g2_rx_data(64'd0), .i_g2_rx_synchead(4'd0), .i_g2_rx_startblock(1'b0), .i_g2_rx_datavalid(1'b0),
-        .o_power_down(d_power_down), .o_tx_elecidle(d_tx_elecidle), .o_tx_detectrx(d_tx_detectrx), .o_rx_termination(d_rx_termination),
-        .o_rx_polarity(d_rx_polarity), .o_rate(), .i_rate_now(1'b0),
+        .o_power_down(t_power_down), .o_tx_elecidle(t_tx_elecidle), .o_tx_detectrx(t_tx_detectrx), .o_rx_termination(t_rx_termination),
+        .o_rx_polarity(t_rx_polarity), .o_rate(), .i_rate_now(1'b0),
         .i_phy_status(d_phy_status), .i_rx_status(d_rx_status), .i_rx_elecidle(d_rx_elecidle), .i_power_present(1'b1), .i_diag(3'b000),
         .o_gen1(d_gen1), .o_ltssm_state(d_state), .o_g2_state(), .o_lfps_dbg(), .o_lfps_mon(), .o_dbg_link(), .o_dbg_lc(), .o_dbg_parser());
+    wire pipe_x = EXT && d_gen1;
+    assign d_tx_data = pipe_x ? x_tx_data : t_tx_data; assign d_tx_k = pipe_x ? x_tx_k : t_tx_k;
+    assign d_tx_elecidle = pipe_x ? x_tx_elecidle : t_tx_elecidle; assign d_tx_detectrx = pipe_x ? x_tx_detectrx : t_tx_detectrx;
+    assign d_power_down = pipe_x ? x_power_down : t_power_down; assign d_rx_termination = pipe_x ? x_rx_termination : t_rx_termination;
+    assign d_rx_polarity = pipe_x ? x_rx_polarity : t_rx_polarity;
     if (CDC) begin : g_cdc
         Usb3ProtoCdc u_cdc(.i_lclk(clk), .i_lrst(rst), .i_dclk(dclk), .i_drst(rst),
             .i_rx_hp_valid(l_rx_hp_valid), .i_rx_hp_hdr(l_rx_hp_hdr), .i_dpp_start(l_dpp_start), .i_dpp_valid(l_dpp_valid), .i_dpp_data(l_dpp_data),
@@ -109,12 +120,38 @@ module usb3_dual_test_body #(parameter bit RUN = 0, parameter bit CDC = 0);
     logic wstream = 0, txw_ready, txw_two_ok; logic [31:0] wcnt = 0;
     wire  txw_two = wcnt[5] == 1'b0 || wcnt[2:0] == 3'd5;
     always @(posedge dclk) if (wstream && txw_ready) wcnt <= wcnt + (txw_two_ok ? 32'd2 : 32'd1);
-    Usb3Device #(.STREAM_FLUSH_US(20)) dev(.i_clk(dclk), .i_rst(rst), .i_rclk(clk),
-        .i_ssp(1'b0), .i_in_u0(d_in_u0), .i_hot_reset(d_hot_reset), .i_warm_reset(d_warm_reset),
-        .i_rx_hp_valid(d_rx_hp_valid), .i_rx_hp_hdr(d_rx_hp_hdr),
-        .i_dpp_start(d_dpp_start), .i_dpp_valid(d_dpp_valid), .i_dpp_data(d_dpp_data), .i_dpp_be(d_dpp_be), .i_dpp_end(d_dpp_end), .i_dpp_err(d_dpp_err),
-        .o_tx_hp_valid(d_tx_hp_valid), .o_tx_hp_hdr(d_tx_hp_hdr), .o_tx_dpp(d_tx_dpp), .o_tx_dpp_len(d_tx_dpp_len), .o_tx_dpp_base(d_tx_dpp_base),
-        .i_tx_hp_ready(d_tx_hp_ready), .i_dpp_rd(d_dpp_rd), .i_dpp_addr(d_dpp_addr), .o_dpp_data(d_dpp_rdata), .o_dpp_data64(d_dpp_rdata64),
+    // device side of the link: straight to Usb3Device, or (EXT) through Usb3DualG1 (the Gen1 core and the multiplexer)
+    logic e_rx_hp_valid, e_dpp_start, e_dpp_valid, e_dpp_end, e_dpp_err, e_hot_reset, e_warm_reset, e_in_u0, e_tx_hp_valid, e_tx_hp_ready;
+    logic [95:0] e_rx_hp_hdr; logic [31:0] e_dpp_data; logic [3:0] e_dpp_be;
+    logic x_dpp_rd; logic [12:0] x_dpp_addr; logic [31:0] x_dpp_rdata;
+    if (EXT) begin : g_ext
+        Usb3DualG1 #(.TSEQ_COUNT(64)) u_dg1(.i_clk(dclk), .i_rst(rst), .i_sel(d_gen1), .o_sel(),
+            .o_tx_data(x_tx_data), .o_tx_k(x_tx_k), .o_tx_elecidle(x_tx_elecidle), .o_tx_detectrx(x_tx_detectrx), .o_power_down(x_power_down),
+            .o_rx_polarity(x_rx_polarity), .o_rx_termination(x_rx_termination),
+            .i_rx_data(d_rx_data), .i_rx_k(d_rx_k), .i_rx_valid(d_rx_valid), .i_rx_status(d_rx_status), .i_rx_elecidle(d_rx_elecidle), .i_phy_status(d_phy_status),
+            .o_state(x_state), .o_in_u0(x_in_u0), .o_configured(x_configured),
+            .i_c_rx_hp_valid(d_rx_hp_valid), .i_c_rx_hp_hdr(d_rx_hp_hdr), .i_c_dpp_start(d_dpp_start), .i_c_dpp_valid(d_dpp_valid), .i_c_dpp_data(d_dpp_data),
+            .i_c_dpp_be(d_dpp_be), .i_c_dpp_end(d_dpp_end), .i_c_dpp_err(d_dpp_err), .i_c_hot_reset(d_hot_reset), .i_c_warm_reset(d_warm_reset), .i_c_in_u0(d_in_u0),
+            .i_c_tx_hp_ready(d_tx_hp_ready), .o_c_tx_hp_valid(d_tx_hp_valid),
+            .o_rx_hp_valid(e_rx_hp_valid), .o_rx_hp_hdr(e_rx_hp_hdr), .o_dpp_start(e_dpp_start), .o_dpp_valid(e_dpp_valid), .o_dpp_data(e_dpp_data),
+            .o_dpp_be(e_dpp_be), .o_dpp_end(e_dpp_end), .o_dpp_err(e_dpp_err), .o_hot_reset(e_hot_reset), .o_warm_reset(e_warm_reset), .o_in_u0_dev(e_in_u0),
+            .i_tx_hp_valid(e_tx_hp_valid), .i_tx_hp_hdr(d_tx_hp_hdr), .i_tx_dpp(d_tx_dpp), .i_tx_dpp_len(d_tx_dpp_len), .i_tx_dpp_base(d_tx_dpp_base),
+            .o_tx_hp_ready(e_tx_hp_ready), .o_dpp_rd(x_dpp_rd), .o_dpp_addr(x_dpp_addr), .i_dpp_data(x_dpp_rdata));
+    end else begin : g_noext
+        assign e_rx_hp_valid = d_rx_hp_valid; assign e_rx_hp_hdr = d_rx_hp_hdr; assign e_dpp_start = d_dpp_start; assign e_dpp_valid = d_dpp_valid;
+        assign e_dpp_data = d_dpp_data; assign e_dpp_be = d_dpp_be; assign e_dpp_end = d_dpp_end; assign e_dpp_err = d_dpp_err;
+        assign e_hot_reset = d_hot_reset; assign e_warm_reset = d_warm_reset; assign e_in_u0 = d_in_u0;
+        assign d_tx_hp_valid = e_tx_hp_valid; assign e_tx_hp_ready = d_tx_hp_ready;
+        assign x_tx_data = 0; assign x_tx_k = 0; assign x_tx_elecidle = 1; assign x_tx_detectrx = 0; assign x_power_down = 2;
+        assign x_rx_polarity = 0; assign x_rx_termination = 0; assign x_state = 0; assign x_in_u0 = 0; assign x_configured = 0;
+        assign x_dpp_rd = 0; assign x_dpp_addr = 0;
+    end
+    Usb3Device #(.STREAM_FLUSH_US(20), .G1_RD(EXT)) dev(.i_clk(dclk), .i_rst(rst), .i_rclk(clk),
+        .i_ssp(1'b0), .i_in_u0(e_in_u0), .i_hot_reset(e_hot_reset), .i_warm_reset(e_warm_reset),
+        .i_rx_hp_valid(e_rx_hp_valid), .i_rx_hp_hdr(e_rx_hp_hdr),
+        .i_dpp_start(e_dpp_start), .i_dpp_valid(e_dpp_valid), .i_dpp_data(e_dpp_data), .i_dpp_be(e_dpp_be), .i_dpp_end(e_dpp_end), .i_dpp_err(e_dpp_err),
+        .o_tx_hp_valid(e_tx_hp_valid), .o_tx_hp_hdr(d_tx_hp_hdr), .o_tx_dpp(d_tx_dpp), .o_tx_dpp_len(d_tx_dpp_len), .o_tx_dpp_base(d_tx_dpp_base),
+        .i_tx_hp_ready(e_tx_hp_ready), .i_dpp_rd(d_dpp_rd), .i_dpp_addr(d_dpp_addr), .o_dpp_data(d_dpp_rdata), .o_dpp_data64(d_dpp_rdata64), .i_g1_rd(x_dpp_rd), .i_g1_addr(x_dpp_addr), .o_g1_data(x_dpp_rdata),
         .o_configured(dev_configured), .o_address(dev_address), .o_reset(dev_reset), .o_dbg_event(), .o_dbg_strobe(), .o_dbg_state(),
         .o_vendor_reg(vendor_reg), .i_vendor_status(32'hCAFE1234),
         .o_reg_wr(reg_wr), .o_reg_addr(reg_addr), .o_reg_wdata(reg_wdata), .i_reg_rdata(32'd0),

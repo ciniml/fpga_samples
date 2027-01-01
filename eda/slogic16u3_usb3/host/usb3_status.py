@@ -109,6 +109,11 @@ def main():
         g = s['g2']
         print(f"dual: rate_now={'10G' if g >> 3 & 1 else '5G'} gen1_core={g >> 2 & 1} g2_rx_locked={g >> 1 & 1} scd_rx={g & 1}")
         b = s['bytes']   # DUAL builds: Gen2 receive diagnostics in place of the byte count (top.v cnt_bytes)
+        if g >> 2 & 1:   # G1_UCLK builds (t61+) with the Gen1 core on: its Recovery counters there instead (Usb3DualG1 o_dbg)
+            sat = lambda v, m: f"{v}{'+' if v == m else ''}"
+            print(f"gen1 recovery (G1_UCLK, t61+, since the hand-over): from_link={sat(b >> 24, 255)} from_host={sat(b >> 16 & 255, 255)}"
+                  f" last_link_cause={b >> 12 & 15} (1 idle 1ms, 2 PENDING_HP, 3 CREDIT_HP, 4 LGOOD order, 5 LCRD2, 6 LCRD1, 7 3 bad hdrs, 8 hdr seq)"
+                  f" to_Inactive={sat(b >> 8 & 15, 15)} LBAD_rx={sat(b >> 4 & 15, 15)} HP_crc_bad={sat(b & 15, 15)}")
         print(f"dual g2 rx (since load): 10G_seen={b >> 16 & 1} locked_at_10G_seen={b >> 17 & 1} clocks_locked_at_10G={b & 0xFFFF}"
               f"{'+' if b & 0xFFFF == 0xFFFF else ''} PHY_RX_slips={b >> 24 & 0xFF} overruns={b >> 20 & 0xF}"
               f" pma_rx_lock={b >> 19 & 1} pma_lock_at_10G_seen={b >> 18 & 1}")
